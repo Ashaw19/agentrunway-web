@@ -287,7 +287,14 @@ export function computePipelineForecast(
   }
 
   // ── 3. Map buyer clients ───────────────────────────────────────────
+  // A buyer client who already has an open deal (a buyer prospect or any
+  // active deal linked to them) is that deal's row: listing them again would
+  // count the same purchase twice in the weighted total (2026-11-30).
+  const clientsWithOpenDeal = new Set(
+    activeDeals.map((d) => d.client_id).filter((id): id is string => !!id),
+  );
   for (const buyer of input.buyerClients) {
+    if (clientsWithOpenDeal.has(buyer.id)) continue;
     const prob = BUYER_PROBABILITIES[buyer.status] ?? 0.10;
     const gci = buyer.budget * input.defaultCommissionPct;
     items.push({
