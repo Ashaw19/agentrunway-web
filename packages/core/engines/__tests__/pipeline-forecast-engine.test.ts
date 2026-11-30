@@ -736,3 +736,29 @@ describe("row names", () => {
     expect(byId.b.name).toBe("Unnamed deal");
   });
 });
+
+// ── A buyer with an open deal is counted once (2026-11-30) ──────────────────
+describe("buyer client with an open deal", () => {
+  const input = (deals: PipelineDeal[]): PipelineForecastInput => ({
+    pipelineDeals: deals,
+    listingAppointments: [],
+    buyerClients: [makeBuyer({ id: "c1", status: "boarding", budget: 600_000 })],
+    closedTransactions: [],
+    defaultCommissionPct: DEFAULT_COMMISSION,
+  });
+
+  it("shows only the deal, not the client row too", () => {
+    const r = computePipelineForecast(input([makeDeal({ id: "d1", stage: "lead", estimated_price: 600_000, client_id: "c1" })]));
+    expect(r.items.map((i) => i.source)).toEqual(["deal"]);
+  });
+
+  it("still shows the client when their only deal is closed or lost, or links someone else", () => {
+    for (const deals of [
+      [makeDeal({ id: "d1", stage: "lost", estimated_price: 1, client_id: "c1" })],
+      [makeDeal({ id: "d2", stage: "closed", estimated_price: 1, client_id: "c1" })],
+      [makeDeal({ id: "d3", stage: "lead", estimated_price: 1, client_id: "someone-else" })],
+    ]) {
+      expect(computePipelineForecast(input(deals)).items.some((i) => i.source === "buyer" && i.id === "c1")).toBe(true);
+    }
+  });
+});
