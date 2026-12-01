@@ -390,6 +390,12 @@ These are unified into the 5 main pipeline stages for the Transactions page.
 
 Buyer "scheduled" is the deferred-intent state from the 4-stage CRM redesign — a buyer client who has flagged a future date for action. Conversion probability is intentionally lower than Boarding because the lead is parked, not actively shopping.
 
+### A buyer client with an open deal is one row (pipeline-forecast-engine.ts; since 2026-11-30)
+- A client in Boarding, Scheduled or In-Flight with a pre-approval amount or a buyer budget on their CRM profile shows on the Pipeline page as a buyer row: budget × the default commission % × the stage odds above.
+- When an open pipeline deal is linked to that client (a Buyer Prospect, or any deal that is not closed or lost), only the deal row shows and counts. The deal's own price, commission % and odds apply, not the client's budget.
+- Before 2026-11-30 both rows counted, so the weighted total held the same purchase twice.
+- The buyer row shows again when the client's only linked deal is closed or lost. A deal linked to a different client doesn't hide them.
+
 ### Forecast Accuracy Tracking (pipeline-forecast-engine.ts)
 The pipeline tracks how accurate past price estimates were once deals close:
 - **Listing accuracy**: Estimated list price vs actual sale price for sold listings
@@ -454,6 +460,7 @@ Conversion rate = count at stage N ÷ count at stage N−1. Null for the first s
 3. Check commission % — may be blank or incorrect
 4. Multiple deals at same stage → adds up (sometimes surprises users)
 5. Closed/lost rows are excluded from all pipeline totals and counts (2026-07 fix) — if a total or deal count dropped without any deal edits, terminal rows that previously inflated it are the likely cause; the current number is correct
+6. A buyer client's row went away, or the total dropped, after a Buyer Prospect was added for them: since 2026-11-30 a buyer client with an open linked deal is counted once, as the deal row (see "A buyer client with an open deal is one row" above)
 
 **"I converted a deal but my GCI didn't change"**
 1. Check if the converted deal has the correct sale price and commission
