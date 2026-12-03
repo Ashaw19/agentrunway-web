@@ -436,6 +436,7 @@ Three tabs: Listing Appointment, Buyer Prospect and Referral. Each client box ta
 - The Pipeline table's first column is "Client". A deal or listing appointment linked to a client shows the client's current name from the CRM, so renaming the client renames the row. No address line shows under the name.
 - With no client linked, the row falls back to the name stored on the deal, then the property address, then "Unnamed deal" (or "Listing appointment").
 - If the client names don't load, rows fall back the same way; a refresh tries again.
+- Opportunity cards are named by the linked client too. With no client linked, a listing appointment card shows the property address, and a buyer prospect card shows the name stored on the deal, then the address. A referral card shows the referred person's name.
 
 ### Editing or deleting an opportunity (Pipeline → opportunity cards; since 2026-11-26)
 - Every open opportunity card has Edit and Delete beside close odds and Promote / Advance / Lost.
