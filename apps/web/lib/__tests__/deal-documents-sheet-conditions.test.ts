@@ -5,6 +5,7 @@ import type { DealCondition, DealDocument } from "@agent-runway/core/types/datab
 import {
   READING_APS_LINE,
   apsReadingLine,
+  conditionCardLayout,
   conditionStatusChip,
   documentNote,
   shortDate,
@@ -64,5 +65,21 @@ describe("deal documents sheet: conditions view", () => {
     expect(documentNote(doc({ read_status: "pending" }))).toBe("Reading…");
     expect(documentNote(doc({ summary: "Offer on 12 Elm St." }))).toBe("Offer on 12 Elm St.");
     expect(documentNote(doc({}))).toBeNull();
+  });
+
+  it("puts supporting and waiver documents in the card and hides the duplicate rows", () => {
+    const docs = [
+      doc({ id: "d1", doc_type: "home_inspection" }),
+      doc({ id: "d2", doc_type: "fulfillment_waiver" }),
+      doc({ id: "d3", doc_type: "fulfillment_waiver" }),
+    ] as DealDocument[];
+    const r = conditionRows(
+      [cond({ status: "fulfilled", satisfied_on: "2026-03-12", satisfied_by_document_id: "d2" })],
+      ["home_inspection"],
+    );
+    const layout = conditionCardLayout(r, docs);
+    expect(layout.hiddenItemIds.has("home_inspection")).toBe(true);
+    expect(layout.docsByCondition.get("c1")?.map((d) => d.id)).toEqual(["d1", "d2"]);
+    expect(layout.claimedDocIds.has("d3")).toBe(false);
   });
 });

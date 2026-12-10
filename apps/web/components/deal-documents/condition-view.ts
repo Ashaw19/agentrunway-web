@@ -43,3 +43,45 @@ export function documentNote(d: Pick<DealDocument, "read_status" | "summary">): 
   if (d.read_status === "pending") return "Reading…";
   return d.summary?.trim() ? d.summary : null;
 }
+
+export type ConditionCardLayout = {
+  /** Conditions-folder checklist items the cards already cover. */
+  hiddenItemIds: Set<string>;
+  /** Documents shown inside each condition card, by condition id. */
+  docsByCondition: Map<string, DealDocument[]>;
+  /** Ids of documents that appear in a card, so they are not listed again. */
+  claimedDocIds: Set<string>;
+};
+
+/**
+ * With conditions read, a condition card is the one place for its supporting
+ * document type, and for the fulfillment or waiver document that satisfied it.
+ * A document type shared by two conditions sits in the first card only.
+ */
+export function conditionCardLayout(rows: ConditionRow[], documents: DealDocument[]): ConditionCardLayout {
+  const hiddenItemIds = new Set<string>();
+  const docsByCondition = new Map<string, DealDocument[]>();
+  const claimedDocIds = new Set<string>();
+  const typeOwner = new Map<string, string>();
+  for (const r of rows) {
+    if (r.supportingDocType) {
+      hiddenItemIds.add(r.supportingDocType);
+      if (!typeOwner.has(r.supportingDocType)) typeOwner.set(r.supportingDocType, r.condition.id);
+    }
+  }
+  for (const r of rows) {
+    const mine = documents.filter(
+      (d) =>
+        (r.supportingDocType !== null &&
+          d.doc_type === r.supportingDocType &&
+          typeOwner.get(r.supportingDocType) === r.condition.id) ||
+        (d.doc_type === "fulfillment_waiver" &&
+          r.condition.satisfied_by_document_id !== null &&
+          d.id === r.condition.satisfied_by_document_id &&
+          !claimedDocIds.has(d.id)),
+    );
+    docsByCondition.set(r.condition.id, mine);
+    for (const d of mine) claimedDocIds.add(d.id);
+  }
+  return { hiddenItemIds, docsByCondition, claimedDocIds };
+}

@@ -48,7 +48,7 @@ import {
   type DealFileView,
 } from "@/lib/actions/deal-file-actions";
 import { ALLOWED_DEAL_DOC_MIME, MAX_DEAL_DOC_BYTES, inferDealDocMime } from "@/lib/deal-upload";
-import { apsReadingLine, conditionStatusChip, documentNote, supportingLine } from "./condition-view";
+import { apsReadingLine, conditionCardLayout, conditionStatusChip, documentNote, supportingLine } from "./condition-view";
 import { dealBackfillLine, type DealBackfillSummary } from "@/lib/mail/deal-backfill-summary";
 
 export interface DealDocumentsApi extends DealPeopleApi {
@@ -292,7 +292,8 @@ export function DealDocumentsSheet({
   const required = checklist.filter((c) => c.item.required && c.status !== "not_needed");
   const presentCount = required.filter((c) => c.status === "present").length;
   const checklistIds = new Set(checklist.map((c) => c.item.id));
-  const strays = docs.filter((d) => !checklistIds.has(d.doc_type));
+  const cardLayout = view?.apsRead ? conditionCardLayout(view.conditionRows, docs) : null;
+  const strays = docs.filter((d) => !checklistIds.has(d.doc_type) && !cardLayout?.claimedDocIds.has(d.id));
   const targets = (moveTargets ?? []).filter((t) => refKey(t.ref) !== key);
 
   function docRow(d: DealDocument) {
@@ -509,7 +510,9 @@ export function DealDocumentsSheet({
               />
 
               {DEAL_FOLDERS.map((folder) => {
-                const rows = checklist.filter((c) => c.item.folder === folder.id);
+                const rows = checklist.filter(
+                  (c) => c.item.folder === folder.id && !(cardLayout && cardLayout.hiddenItemIds.has(c.item.id)),
+                );
                 const isConditions = folder.id === "conditions";
                 const condRows = isConditions && view.apsRead ? view.conditionRows : [];
                 const readingLine = isConditions ? apsReadingLine(view.apsRead, docs) : null;
@@ -551,12 +554,18 @@ export function DealDocumentsSheet({
                                       variant="outline"
                                       className="h-8"
                                       disabled={busy}
+                                      aria-label={`Upload ${docTypeLabel(row.supportingDocType)}`}
                                       onClick={() => chooseFor(row.supportingDocType as string)}
                                     >
                                       Upload
                                     </Button>
                                   )}
                                 </div>
+                              )}
+                              {(cardLayout?.docsByCondition.get(row.condition.id) ?? []).length > 0 && (
+                                <ul className="mt-2 space-y-2">
+                                  {(cardLayout?.docsByCondition.get(row.condition.id) ?? []).map(docRow)}
+                                </ul>
                               )}
                               <details className="mt-2">
                                 <summary className="cursor-pointer text-xs text-muted-foreground">Clause</summary>
