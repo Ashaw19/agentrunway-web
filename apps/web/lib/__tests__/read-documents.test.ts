@@ -145,6 +145,7 @@ const APS = reading({
   summary: "Agreement of Purchase and Sale for 10 Example Court, $400,000.",
   docDate: "2026-03-01",
   acceptanceDate: "2026-03-01",
+  coSigned: true,
   conditions: [
     {
       kind: "inspection",
@@ -369,6 +370,8 @@ describe("runDocumentReading", () => {
       "amend-1.pdf",
       reading({
         docType: "aps",
+        docDate: "2026-03-02",
+        coSigned: true,
         conditions: [{ ...APS.conditions[1]!, label: "Mortgage", deadline: "2026-03-30" }],
         changes: [
           { kind: "inspection", label: "Home inspection", field: "deadline", from: "2026-03-10", to: "2026-03-14", quote: "Extended to March 14." },
@@ -391,7 +394,7 @@ describe("runDocumentReading", () => {
     db.docs.push(doc("amend-1", { received_at: "2026-03-01T10:00:00Z", doc_type: "amendment", doc_type_source: "user" }));
     db.docs.push(doc("aps-1", { received_at: "2026-03-01T11:00:00Z" }));
     readings.set("amend-1.pdf", {
-      ...reading({ docType: "other" }),
+      ...reading({ docType: "other", docDate: "2026-03-02", coSigned: true }),
       changes: [
         { kind: "inspection", label: "Home inspection", field: "deadline", from: "2026-03-10", to: "2026-03-14", quote: "Extended." },
       ],
@@ -452,6 +455,7 @@ describe("runDocumentReading", () => {
     const amendment = reading({
       docType: "amendment",
       docDate: "2026-03-04",
+      coSigned: true,
       changes: [
         {
           kind: "inspection",
@@ -499,6 +503,8 @@ describe("runDocumentReading", () => {
       "amend-1.pdf",
       reading({
         docType: "amendment",
+        docDate: "2026-03-04",
+        coSigned: true,
         conditions: [{ ...APS.conditions[0]!, deadline: "2026-03-14", deadlineText: "on or before March 14, 2026" }],
         changes: [
           { kind: "inspection", label: "Home inspection", field: "deadline", from: "2026-03-10", to: "2026-03-14", quote: "Extended to March 14." },
@@ -617,6 +623,7 @@ describe("runDocumentReading", () => {
     reading({
       docType: "amendment",
       docDate,
+      coSigned: true,
       changes: [{ kind: "inspection", label, field: "deadline", from: "2026-03-10", to, quote: `Extended to ${to}.` }],
     });
 
@@ -736,5 +743,303 @@ describe("runDocumentReading", () => {
     expect(res.failed).toBe(1);
     expect(db.docs[0]).toMatchObject({ read_status: "pending", read_attempts: 1 });
     vi.mocked(console.warn).mockRestore();
+  });
+
+  // ── The governing agreement ──
+
+  /** A later signed APS: accepted 5 Mar, financing only, with a new deadline. */
+  const APS_B = reading({
+    docType: "aps",
+    summary: "Agreement of Purchase and Sale for 10 Example Court, $395,000.",
+    docDate: "2026-03-05",
+    acceptanceDate: "2026-03-05",
+    coSigned: true,
+    conditions: [{ ...APS.conditions[1]!, deadline: "2026-03-15", deadlineText: "on or before March 15, 2026" }],
+  });
+
+  /** An unsigned counter-offer: later date, other conditions. */
+  const DRAFT = reading({
+    docType: "aps",
+    summary: "Counter-offer for 10 Example Court, $410,000, not signed by the seller.",
+    docDate: "2026-03-06",
+    acceptanceDate: "2026-03-06",
+    coSigned: false,
+    conditions: [
+      { ...APS.conditions[0]!, deadline: "2026-03-20" },
+      { ...APS.conditions[1]!, kind: "survey", label: "Survey", deadline: "2026-03-21" },
+    ],
+  });
+
+  const condRows = () => db.conds.map((c) => [c.kind, c.status, c.source_document_id, c.deadline]);
+
+  it("a signed APS then an unsigned draft read later: the conditions stay, the draft writes none", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("draft-1", { received_at: "2026-03-06T10:00:00Z" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set("draft-1.pdf", DRAFT);
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res).toMatchObject({ read: 2, conditions: 2 });
+    expect(condRows()).toEqual([
+      ["inspection", "open", "aps-1", "2026-03-10"],
+      ["financing", "open", "aps-1", "2026-03-12"],
+    ]);
+    const draftRows = ledgerRows().filter((r) => r.tool_call_id === "doc:draft-1:reading");
+    expect(draftRows.map((r) => r.table_name)).toEqual(["deal_documents"]);
+  });
+
+  it("an unsigned draft read before the signed APS: only the signed one writes", async () => {
+    db.docs.push(doc("draft-1", { received_at: "2026-03-01T09:00:00Z" }));
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    readings.set("draft-1.pdf", DRAFT);
+    readings.set("aps-1.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(condRows()).toEqual([
+      ["inspection", "open", "aps-1", "2026-03-10"],
+      ["financing", "open", "aps-1", "2026-03-12"],
+    ]);
+  });
+
+  it("with only an unsigned APS on file no condition is written", async () => {
+    db.docs.push(doc("draft-1"));
+    readings.set("draft-1.pdf", DRAFT);
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res).toMatchObject({ read: 1, conditions: 0 });
+    expect(db.conds).toHaveLength(0);
+    expect(db.docs[0]).toMatchObject({ read_status: "read", doc_type: "aps" });
+  });
+
+  it("a later signed APS governs: a condition it drops is replaced, one it repeats is carried", async () => {
+    db.docs.push(doc("aps-a", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("aps-b", { received_at: "2026-03-05T10:00:00Z" }));
+    readings.set("aps-a.pdf", APS);
+    readings.set("aps-b.pdf", APS_B);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 1 });
+    db.conds.find((c) => c.kind === "financing")!.alert_sent_at = "2026-03-04T12:00:00Z";
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 1 });
+
+    expect(res).toMatchObject({ read: 1, conditions: 0 });
+    expect(db.conds).toHaveLength(2);
+    expect(condRows()).toEqual([
+      ["inspection", "replaced", "aps-a", "2026-03-10"],
+      ["financing", "open", "aps-b", "2026-03-15"],
+    ]);
+    expect(db.conds.find((c) => c.kind === "financing")).toMatchObject({
+      alert_sent_at: null,
+      deadline_text: "on or before March 15, 2026",
+    });
+    const rows = ledgerRows().filter((r) => r.tool_call_id === "doc:aps-b:reading");
+    expect(rows.map((r) => [r.table_name, r.action])).toEqual([
+      ["deal_documents", "update"],
+      ["deal_conditions", "update"],
+      ["deal_conditions", "update"],
+    ]);
+    expect(rows[2]).toMatchObject({
+      before_image: expect.objectContaining({ kind: "inspection", status: "open" }),
+      after_image: expect.objectContaining({ kind: "inspection", status: "replaced" }),
+    });
+  });
+
+  it("the earlier signed APS read after the later one changes nothing", async () => {
+    db.docs.push(doc("aps-b", { received_at: "2026-03-01T09:00:00Z" }));
+    db.docs.push(doc("aps-a", { received_at: "2026-03-01T10:00:00Z" }));
+    readings.set("aps-b.pdf", APS_B);
+    readings.set("aps-a.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(condRows()).toEqual([["financing", "open", "aps-b", "2026-03-15"]]);
+  });
+
+  it("a condition fulfilled under the old agreement and repeated stays fulfilled; one dropped is replaced", async () => {
+    db.docs.push(doc("aps-a", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("waiver-1", { received_at: "2026-03-03T10:00:00Z" }));
+    db.docs.push(doc("aps-b", { received_at: "2026-03-05T10:00:00Z" }));
+    readings.set("aps-a.pdf", APS);
+    readings.set(
+      "waiver-1.pdf",
+      reading({
+        docType: "fulfillment_waiver",
+        docDate: "2026-03-03",
+        satisfies: [
+          { kind: "financing", label: null, outcome: "fulfilled" },
+          { kind: "inspection", label: null, outcome: "waived" },
+        ],
+      }),
+    );
+    readings.set("aps-b.pdf", APS_B);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.find((c) => c.kind === "financing")).toMatchObject({
+      status: "fulfilled",
+      source_document_id: "aps-b",
+      satisfied_by_document_id: "waiver-1",
+      satisfied_on: "2026-03-03",
+    });
+    expect(db.conds.find((c) => c.kind === "inspection")).toMatchObject({ status: "replaced", source_document_id: "aps-a" });
+  });
+
+  it("an amendment dated before the governing agreement's acceptance moves nothing", async () => {
+    db.docs.push(doc("aps-a", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("aps-b", { received_at: "2026-03-05T10:00:00Z" }));
+    db.docs.push(doc("amend-1", { received_at: "2026-03-06T10:00:00Z" }));
+    readings.set("aps-a.pdf", APS);
+    readings.set("aps-b.pdf", APS_B);
+    readings.set(
+      "amend-1.pdf",
+      reading({
+        docType: "amendment",
+        docDate: "2026-03-03",
+        coSigned: true,
+        conditions: [{ ...APS.conditions[0]!, kind: "water", label: "Water test", deadline: "2026-03-18" }],
+        changes: [{ kind: "financing", label: null, field: "deadline", from: "2026-03-12", to: "2026-03-25", quote: "Extended." }],
+      }),
+    );
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(condRows()).toEqual([
+      ["inspection", "replaced", "aps-a", "2026-03-10"],
+      ["financing", "open", "aps-b", "2026-03-15"],
+    ]);
+    expect(db.flags).toHaveLength(0);
+  });
+
+  it("an amendment to the old agreement read before the new one: the new one's deadline wins", async () => {
+    db.docs.push(doc("aps-a", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("amend-1", { received_at: "2026-03-03T10:00:00Z" }));
+    db.docs.push(doc("aps-b", { received_at: "2026-03-05T10:00:00Z" }));
+    readings.set("aps-a.pdf", APS);
+    readings.set(
+      "amend-1.pdf",
+      reading({
+        docType: "amendment",
+        docDate: "2026-03-03",
+        coSigned: true,
+        changes: [{ kind: "financing", label: null, field: "deadline", from: "2026-03-12", to: "2026-03-25", quote: "Extended." }],
+      }),
+    );
+    readings.set("aps-b.pdf", APS_B);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 2 });
+    expect(db.conds.find((c) => c.kind === "financing")!.deadline).toBe("2026-03-25");
+    expect(db.flags).toHaveLength(1);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    expect(db.conds.find((c) => c.kind === "financing")).toMatchObject({ deadline: "2026-03-15", source_document_id: "aps-b" });
+  });
+
+  it("an amendment that isn't co-signed moves nothing and adds nothing", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("amend-1", { received_at: "2026-03-02T10:00:00Z" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set(
+      "amend-1.pdf",
+      reading({
+        docType: "amendment",
+        docDate: "2026-03-04",
+        coSigned: false,
+        conditions: [{ ...APS.conditions[0]!, kind: "water", label: "Water test", deadline: "2026-03-18" }],
+        changes: [{ kind: "inspection", label: null, field: "deadline", from: "2026-03-10", to: "2026-03-14", quote: "Extended." }],
+      }),
+    );
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(condRows()).toEqual([
+      ["inspection", "open", "aps-1", "2026-03-10"],
+      ["financing", "open", "aps-1", "2026-03-12"],
+    ]);
+    expect(db.flags).toHaveLength(0);
+  });
+
+  it("an older amendment read after a newer one leaves the newer deadline and raises no flag", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("amend-late", { received_at: "2026-03-02T10:00:00Z" }));
+    db.docs.push(doc("amend-early", { received_at: "2026-03-03T10:00:00Z" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set("amend-late.pdf", amendment("2026-03-20", "2026-03-06"));
+    readings.set("amend-early.pdf", amendment("2026-03-14", "2026-03-04"));
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 2 });
+    expect(db.flags).toHaveLength(1);
+    db.conds.find((c) => c.kind === "inspection")!.alert_sent_at = "2026-03-05T12:00:00Z";
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.find((c) => c.kind === "inspection")).toMatchObject({
+      deadline: "2026-03-20",
+      alert_sent_at: "2026-03-05T12:00:00Z",
+    });
+    expect(db.flags).toHaveLength(1);
+    const rows = ledgerRows().filter((r) => r.tool_call_id === "doc:amend-early:reading");
+    expect(rows.map((r) => r.table_name)).toEqual(["deal_documents"]);
+  });
+
+  it("a former APS the agent retypes as an offer stops governing: its conditions are replaced, not deleted", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    Object.assign(db.docs[0]!, { doc_type: "offer", doc_type_source: "user", read_status: "pending", read_attempts: 0 });
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(condRows()).toEqual([
+      ["inspection", "replaced", "aps-1", "2026-03-10"],
+      ["financing", "replaced", "aps-1", "2026-03-12"],
+    ]);
+  });
+
+  it("a condition already replaced is left alone, and a read that changes nothing writes no condition", async () => {
+    db.docs.push(doc("aps-a", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("aps-b", { received_at: "2026-03-05T10:00:00Z" }));
+    db.docs.push(doc("draft-1", { received_at: "2026-03-06T10:00:00Z" }));
+    readings.set("aps-a.pdf", APS);
+    readings.set("aps-b.pdf", APS_B);
+    readings.set("draft-1.pdf", DRAFT);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 2 });
+    const before = structuredClone(db.conds);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds).toEqual(before);
+    const rows = ledgerRows().filter((r) => r.tool_call_id === "doc:draft-1:reading");
+    expect(rows.map((r) => r.table_name)).toEqual(["deal_documents"]);
+  });
+
+  it("conditions replaced while no signed agreement was on file come back, closed again by their waivers", async () => {
+    // An older stored reading has no coSigned: it counts as unsigned until read again.
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("waiver-1", { received_at: "2026-03-02T10:00:00Z" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set("waiver-1.pdf", WAIVER);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    const { coSigned: _c, ...older } = db.docs[0]!.reading as Record<string, unknown>;
+    db.docs[0]!.reading = older;
+    db.docs.push(doc("draft-1", { received_at: "2026-03-06T10:00:00Z" }));
+    readings.set("draft-1.pdf", DRAFT);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    expect(db.conds.map((c) => c.status)).toEqual(["replaced", "replaced"]);
+
+    Object.assign(db.docs[0]!, { read_status: "pending", read_attempts: 0 });
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds).toHaveLength(2);
+    expect(db.conds.find((c) => c.kind === "inspection")).toMatchObject({
+      status: "fulfilled",
+      source_document_id: "aps-1",
+      satisfied_by_document_id: "waiver-1",
+    });
+    expect(db.conds.find((c) => c.kind === "financing")).toMatchObject({
+      status: "open",
+      source_document_id: "aps-1",
+      satisfied_by_document_id: null,
+    });
   });
 });
