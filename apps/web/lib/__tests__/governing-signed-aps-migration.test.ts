@@ -37,9 +37,17 @@ describe("migration 00206 deal_conditions status", () => {
 });
 
 describe("migration 00206 re-read of agreements", () => {
-  it("sets read APS and amendment documents back to pending with no attempts", () => {
-    expect(code()).toMatch(
-      /update public\.deal_documents set read_status = 'pending', read_attempts = 0 where read_status = 'read' and doc_type in \('aps', 'amendment'\)/,
+  it("sets APS and amendment documents with a reading from before coSigned back to pending with no attempts", () => {
+    expect(code()).toContain(
+      "update public.deal_documents set read_status = 'pending', read_attempts = 0 " +
+        "where doc_type in ('aps', 'amendment') and read_status in ('read', 'failed') " +
+        "and reading is not null and not (reading ? 'cosigned');",
     );
+  });
+
+  it("is safe to run again: only readings without coSigned are queued", () => {
+    const update = code().slice(code().indexOf("update public.deal_documents"));
+    expect(update).toContain("not (reading ? 'cosigned')");
+    expect(update).not.toMatch(/where read_status = 'read' and doc_type/);
   });
 });

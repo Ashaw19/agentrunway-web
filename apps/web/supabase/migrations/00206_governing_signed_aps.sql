@@ -10,10 +10,12 @@
 -- was created inline in 00205, so Postgres named it
 -- deal_conditions_status_check.
 --
--- Every APS and amendment already read goes back to the read queue once, so
+-- Every APS and amendment whose stored reading is from before coSigned goes
+-- back to the read queue once (read, or failed with the reading it kept), so
 -- its reading carries coSigned. read_attempts restarts at 0 so the re-read
--- gets its full tries. Running this twice queues them again, which only
--- costs another read.
+-- gets its full tries. Until it is read again its deal file is held: the read
+-- queue writes no conditions there and alerts go out as before. Applied after
+-- the code deploys; safe to run again (a reading with coSigned is left alone).
 -- ============================================================================
 
 -- ── deal_conditions: add 'replaced' ─────────────────────────────────────────
@@ -28,5 +30,7 @@ ALTER TABLE public.deal_conditions
 UPDATE public.deal_documents
    SET read_status = 'pending',
        read_attempts = 0
- WHERE read_status = 'read'
-   AND doc_type IN ('aps', 'amendment');
+ WHERE doc_type IN ('aps', 'amendment')
+   AND read_status IN ('read', 'failed')
+   AND reading IS NOT NULL
+   AND NOT (reading ? 'coSigned');

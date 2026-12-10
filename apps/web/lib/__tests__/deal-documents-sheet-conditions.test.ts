@@ -99,4 +99,13 @@ describe("deal documents sheet: governing agreement lines", () => {
     expect(noSignedApsLine(null, [doc({ doc_type: "amendment", read_status: "read" })])).toBeNull();
     expect(noSignedApsLine({}, [doc({ doc_type: "aps", read_status: "read" })])).toBeNull();
   });
+
+  it("says nothing while the file is held: an agreement read before waits to be read again", () => {
+    const unsigned = doc({ doc_type: "aps", read_status: "read", reading: { coSigned: false } });
+    expect(noSignedApsLine(null, [unsigned])).toBe("No signed Agreement of Purchase and Sale on file yet.");
+    const waiting = doc({ id: "d2", doc_type: "aps", read_status: "pending", reading: { coSigned: true } });
+    expect(noSignedApsLine(null, [unsigned, waiting])).toBeNull();
+    const legacy = doc({ id: "d3", doc_type: "amendment", read_status: "failed", reading: { acceptanceDate: "2026-02-11" } });
+    expect(noSignedApsLine(null, [unsigned, legacy])).toBeNull();
+  });
 });

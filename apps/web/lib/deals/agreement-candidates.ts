@@ -41,6 +41,30 @@ export function countsForAgreement(d: Pick<DealDocument, "read_status" | "readin
   return d.read_status === "read" || (d.read_status === "failed" && d.reading !== null && d.reading !== undefined);
 }
 
+/** The deal document columns the hold check needs. */
+export type HoldDocument = Pick<DealDocument, "doc_type" | "doc_type_source" | "read_status" | "reading">;
+
+/**
+ * An APS or an amendment whose stored reading is out of date: it was read
+ * before and now waits to be read again (pending), or its reading is from
+ * before coSigned (00206), whether read or failed. Until it is read again
+ * the file is held: the read queue writes no conditions, the deal file shows
+ * the conditions it has, and alerts go out as before 00206.
+ */
+export function waitingToBeRead(d: HoldDocument): boolean {
+  const reading = d.reading;
+  if (reading === null || reading === undefined) return false;
+  const type = effectiveDocType(d, reading.docType);
+  if (type !== "aps" && type !== "amendment") return false;
+  if (d.read_status === "pending") return true;
+  return (d.read_status === "read" || d.read_status === "failed") && !("coSigned" in reading);
+}
+
+/** Whether a deal file is held: any of its documents waits to be read again. */
+export function fileHeld(docs: HoldDocument[]): boolean {
+  return docs.some(waitingToBeRead);
+}
+
 /** The governing choice's view of a document. A reading without coSigned (an older one) is unsigned. */
 export function agreementCandidate(d: CandidateDocument): AgreementCandidate {
   return {

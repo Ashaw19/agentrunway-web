@@ -243,4 +243,23 @@ describe("sendConditionAlerts", () => {
       expect(create).not.toHaveBeenCalled();
     }
   });
+
+  it("while the file is held (an agreement waits to be read again), any document still on it alerts", async () => {
+    // d2, a newer signed APS, waits to be re-read: d1's condition alerts as before 00206.
+    const { admin } = fakeAdmin({ extra: [doc("d2", { read_status: "pending" })] });
+    const create = vi.fn(async () => ({}) as never);
+    expect(await run(admin, create)).toEqual({ sent: 1, errors: 0 });
+
+    // A reading from before coSigned holds it too.
+    const legacy = fakeAdmin({ extra: [doc("d2", { reading: { acceptanceDate: "2026-12-05" } })] });
+    const create2 = vi.fn(async () => ({}) as never);
+    expect(await run(legacy.admin, create2)).toEqual({ sent: 1, errors: 0 });
+  });
+
+  it("while the file is held, a condition whose source left the file still never alerts", async () => {
+    const { admin } = fakeAdmin({ source: { deal_file_id: "f2" }, extra: [doc("d2", { read_status: "pending" })] });
+    const create = vi.fn();
+    await run(admin, create);
+    expect(create).not.toHaveBeenCalled();
+  });
 });

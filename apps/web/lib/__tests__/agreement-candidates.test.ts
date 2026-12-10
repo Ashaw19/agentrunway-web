@@ -46,7 +46,7 @@ describe("one agreement-candidate rule", () => {
     const conds: DealCondition[] = [];
     const db = {
       pending: async () => [
-        { id: "amend", user_id: USER, deal_file_id: FILE, doc_type: "amendment", doc_type_source: "assistant", file_name: "a.pdf", storage_path: "p", mime_type: "application/pdf", size_bytes: 10, read_status: "pending", read_attempts: 0, read_at: null, summary: null, doc_date: null, received_at: "2026-12-06T12:00:00Z" },
+        { id: "amend", user_id: USER, deal_file_id: FILE, doc_type: "amendment", doc_type_source: "assistant", file_name: "a.pdf", storage_path: "p", mime_type: "application/pdf", size_bytes: 10, read_status: "pending", read_attempts: 0, read_at: null, summary: null, doc_date: null, received_at: "2026-12-06T12:00:00Z", reading: null },
       ],
       readsSince: async () => 0,
       updateDocument: async () => true,
@@ -84,7 +84,8 @@ describe("one agreement-candidate rule", () => {
         { id: "x1", user_id: USER, deal_file_id: FILE, kind: "inspection", label: "New inspection", status: "open", deadline: "2026-12-15", alert_sent_at: null, source_document_id: "aps-new" },
         { id: "x2", user_id: USER, deal_file_id: FILE, kind: "financing", label: "Old financing", status: "open", deadline: "2026-12-15", alert_sent_at: null, source_document_id: "aps-old" },
       ],
-      deal_documents: FILE_DOCS.map((d) => ({ ...d, user_id: USER, deal_file_id: FILE })),
+      // pend-aps would hold the file (alerts as before 00206), tested on its own.
+      deal_documents: FILE_DOCS.filter((d) => d.read_status !== "pending").map((d) => ({ ...d, user_id: USER, deal_file_id: FILE })),
       deal_files: [{ id: FILE, user_id: USER, transaction_id: "t1", pipeline_deal_id: null }],
       transactions: [{ id: "t1", user_id: USER, address: "12 Elm St" }],
     };

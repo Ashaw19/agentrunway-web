@@ -45,8 +45,9 @@ import {
   conditionRows,
   type ConditionRow,
 } from "@agent-runway/core/lib/deal-documents/conditions";
-import { agreementCandidates } from "@/lib/deals/agreement-candidates";
+import { agreementCandidate, agreementCandidates, fileHeld } from "@/lib/deals/agreement-candidates";
 import { governingAgreement } from "@/lib/deals/governing-agreement";
+import { recomputeFromStored } from "@/lib/deals/read-documents";
 import type { DealCondition, DealDocument, DealFile, DealParty, WorkContact } from "@agent-runway/core/types/database";
 
 export type ActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -56,9 +57,17 @@ export type DealFileView = {
   documents: DealDocument[];
   parties: (DealParty & { work_contact: WorkContact | null })[];
   checklist: ReturnType<typeof checklistStatus>;
-  /** True once a co-signed Agreement of Purchase and Sale on the file has been read: `governing !== null`. */
+  /**
+   * True once the conditions are in: a co-signed Agreement of Purchase and
+   * Sale on the file has been read, or the file is held (an agreement waits
+   * to be read again) and shows the conditions it has.
+   */
   apsRead: boolean;
-  /** The agreement that governs the deal's conditions, or null when no signed one is on file. */
+  /**
+   * The agreement that governs the deal's conditions, or null when no signed
+   * one is on file. While the file is held with none known, the latest APS
+   * read before that isn't known to be unsigned, with no acceptance date.
+   */
   governing: { documentId: string; acceptanceDate: string | null } | null;
   conditionRows: ConditionRow[];
 };
@@ -102,11 +111,22 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
     if (docs.error || parties.error) return FAILED("load the deal file");
 
     const documents = (docs.data ?? []) as DealDocument[];
+    const held = fileHeld(documents);
     const governingDoc = governingAgreement(agreementCandidates(documents));
-    const governing = governingDoc
+    let governing = governingDoc
       ? { documentId: governingDoc.documentId, acceptanceDate: governingDoc.acceptanceDate }
       : null;
-    const apsRead = governing !== null;
+    if (!governing && held) {
+      // Held: the conditions on file stay as they were, so the heading names
+      // the latest APS read before ("Conditions from the signed agreement").
+      const latest = governingAgreement(
+        documents
+          .filter((d) => d.reading != null && d.reading.coSigned !== false)
+          .map((d) => ({ ...agreementCandidate(d), coSigned: true })),
+      );
+      if (latest) governing = { documentId: latest.documentId, acceptanceDate: null };
+    }
+    const apsRead = governing !== null || held;
     let conditions: DealCondition[] | null = null;
     if (apsRead) {
       const found = await supabase
@@ -146,6 +166,8 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
 const KNOWN_DOC_TYPES = new Set<string>([...DOC_TYPES.map((t) => t.id), OTHER_DOC_TYPE]);
 /** Types whose reading writes or closes conditions. */
 const CONDITION_DOC_TYPES = new Set<string>(["aps", "amendment", "fulfillment_waiver"]);
+/** Types that decide which agreement governs, or close its conditions. */
+const RECOMPUTE_DOC_TYPES = new Set<string>(["aps", "amendment", "offer", "fulfillment_waiver"]);
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -224,6 +246,8 @@ async function relinkMovedDocument(userId: string, documentId: string, fromFileI
   }
   await reopenSatisfiedBy(admin, userId, documentId, fromFileId);
   await requeueDocument(admin, userId, documentId);
+  // The file it left: its conditions follow what is still on it.
+  await recomputeFromStored(admin, userId, fromFileId, documentId);
 }
 
 export async function setDealDocType(documentId: string, docType: string): Promise<ActionResult> {
@@ -248,6 +272,14 @@ export async function setDealDocType(documentId: string, docType: string): Promi
         await requeueDocument(admin, me.userId, documentId);
       } catch (err) {
         console.warn("[deal-file-actions] retype follow-up failed:", err instanceof Error ? err.message : "unknown");
+      }
+    }
+    if (before.doc_type !== docType && (RECOMPUTE_DOC_TYPES.has(before.doc_type) || RECOMPUTE_DOC_TYPES.has(docType))) {
+      // Its conditions follow the new type at once, from the readings on file.
+      try {
+        await recomputeFromStored(createAdminClient(), me.userId, before.deal_file_id, documentId);
+      } catch (err) {
+        console.warn("[deal-file-actions] retype recompute failed:", err instanceof Error ? err.message : "unknown");
       }
     }
     return { ok: true };

@@ -9,7 +9,9 @@
  * and only while the document it came from is the deal file's governing
  * agreement (the latest co-signed APS) or one of that agreement's eligible
  * amendments, so a replaced agreement, or a document moved or retyped, never
- * alerts on the wrong deal. alert_sent_at is stamped
+ * alerts on the wrong deal. While the file is held (an agreement waits to be
+ * read again) its conditions alert as before 00206: from any document still
+ * on the file. alert_sent_at is stamped
  * first (only one run can stamp it), then the alert is created; if Outlook
  * refuses, the stamp is cleared so the next run tries again. A user with no
  * Outlook connection is skipped silently. Nothing is ever emailed.
@@ -19,7 +21,7 @@ import { CONDITION_KIND_LABELS, deadlineLabel } from "@agent-runway/core/lib/dea
 import { addDaysISO, atlanticISODate, atlanticWallClock } from "@agent-runway/core/lib/local-date";
 import type { DealCondition } from "@agent-runway/core/types/database";
 import type { createAlert } from "@/lib/microsoft/alert-calendar";
-import { agreementCandidates, CANDIDATE_COLUMNS, type CandidateDocument } from "./agreement-candidates";
+import { agreementCandidates, CANDIDATE_COLUMNS, fileHeld, type CandidateDocument } from "./agreement-candidates";
 import { eligibleAmendments, governingAgreement } from "./governing-agreement";
 
 /** The earliest alert time: 5 minutes from now, so the phone still pops it. */
@@ -90,18 +92,20 @@ async function dealInfo(admin: SupabaseClient, userId: string, dealFileId: strin
 
 /**
  * The documents a deal file's alerts may come from: its governing agreement
- * and that agreement's eligible amendments, from the same documents the read queue weighs (read, or failed with the
- * reading it kept).
+ * and that agreement's eligible amendments, from the same documents the read
+ * queue weighs (read, or failed with the reading it kept). While the file is
+ * held, every document on it.
  */
 async function alertableDocuments(admin: SupabaseClient, userId: string, dealFileId: string): Promise<Set<string>> {
   const { data, error } = await admin
     .from("deal_documents")
     .select(CANDIDATE_COLUMNS)
     .eq("user_id", userId)
-    .eq("deal_file_id", dealFileId)
-    .in("read_status", ["read", "failed"]);
+    .eq("deal_file_id", dealFileId);
   if (error) throw new Error(`deal_documents: ${error.message}`);
-  const candidates = agreementCandidates((data ?? []) as CandidateDocument[]);
+  const docs = (data ?? []) as CandidateDocument[];
+  if (fileHeld(docs)) return new Set(docs.map((d) => d.id));
+  const candidates = agreementCandidates(docs);
   const governing = governingAgreement(candidates);
   const ids = new Set<string>();
   if (governing) {
