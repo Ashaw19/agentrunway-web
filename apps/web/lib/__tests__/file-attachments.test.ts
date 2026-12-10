@@ -46,7 +46,7 @@ function run(attachments: ReturnType<typeof att>[], names: string[], getBytes?: 
     { admin: makeAdmin() as never, graph: graph as never, accessToken: "tok" },
     {
       userId: "u1", dealRef: { pipelineDealId: "d1" }, message: msg(attachments),
-      documents: names.map((attachmentName) => ({ attachmentName, docType: "purchase_agreement" })),
+      documents: names.map((attachmentName) => ({ attachmentName, docType: "listing_agreement" })),
     },
   );
 }
@@ -67,7 +67,7 @@ describe("fileEmailAttachments", () => {
     const r = await run([att("PA.pdf")], ["PA.pdf"]);
     expect(r).toEqual({ filed: 1, duplicates: 0, skipped: [] });
     expect(uploads[0].opts).toEqual({ contentType: "application/pdf", upsert: false });
-    expect(addDoc.mock.calls[0][2]).toMatchObject({ dealFileId: "f1", fileName: "PA.pdf", source: "email", sourceMessageId: "m1", receivedAt: "2026-12-01T10:00:00Z", docType: "purchase_agreement" });
+    expect(addDoc.mock.calls[0][2]).toMatchObject({ dealFileId: "f1", fileName: "PA.pdf", source: "email", sourceMessageId: "m1", receivedAt: "2026-12-01T10:00:00Z", docType: "listing_agreement" });
     expect(record).toHaveBeenCalledTimes(1);
     expect(record.mock.calls[0][3]).toBe("documents");
     expect(record.mock.calls[0][4].map((w: { table: string }) => w.table)).toEqual(["deal_documents"]);
