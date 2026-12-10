@@ -20,7 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Check, Sparkles, ExternalLink, Loader2, Car, Landmark, RefreshCw, Trash2, Clock, Info, AlertCircle, XCircle, Building2, User, TrendingDown, Home, Mail, Receipt } from "lucide-react";
+import { Bell, Check, Sparkles, ExternalLink, Loader2, Car, Landmark, RefreshCw, Trash2, Clock, Info, AlertCircle, XCircle, Building2, User, TrendingDown, Home, Mail, Receipt } from "lucide-react";
 import { TaxDisclaimer } from "@/components/tax-disclaimer";
 import {
   BROKERAGE_HST_WITHHOLDING,
@@ -86,6 +86,7 @@ import {
   computeAgentGoalsCompleted,
 } from "@agent-runway/core/agent-goals";
 import { cn } from "@/lib/utils";
+import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
 import {
   type IncomeGoalRow,
   incomeGoalCurrentYear,
@@ -213,11 +214,20 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
     try {
       const res = await fetch("/api/microsoft/alerts/test", { method: "POST" });
       const data = await res.json().catch(() => ({}));
-      const message = data?.message ?? data?.error ?? (res.ok ? "Test alert sent." : "Test alert failed.");
-      if (res.ok) toast.success(message);
-      else toast.error(message);
-    } catch {
-      toast.error("Test alert failed.");
+      if (res.ok) {
+        const when = new Date(data?.at ?? Date.now() + 2 * 60 * 1000).toLocaleTimeString("en-CA", {
+          timeZone: APP_TIME_ZONE,
+          hour: "numeric",
+          minute: "2-digit",
+        });
+        toast.success(`Test alert set for ${when}. It should pop up on your phone in about 2 minutes.`);
+      } else {
+        console.error("[settings] test alert failed:", data?.error ?? res.status);
+        toast.error("Couldn't set the test alert. Check that Outlook is connected.");
+      }
+    } catch (err) {
+      console.error("[settings] test alert failed:", err);
+      toast.error("Couldn't set the test alert. Check that Outlook is connected.");
     } finally {
       setMsTestingAlert(false);
     }
@@ -2617,7 +2627,7 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
                 {msTestingAlert ? (
                   <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
                 ) : (
-                  <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+                  <Bell className="h-3.5 w-3.5 mr-1.5" />
                 )}
                 Send a test alert to my phone
               </Button>
