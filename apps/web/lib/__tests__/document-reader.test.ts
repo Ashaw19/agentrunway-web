@@ -36,6 +36,7 @@ function raw(over: Record<string, unknown> = {}) {
     docType: "aps",
     summary: "Agreement of Purchase and Sale for 12 Sample Street.",
     docDate: "2026-02-20",
+    acceptanceDate: null,
     conditions: [],
     satisfies: [],
     changes: [],
@@ -116,6 +117,21 @@ describe("validateReading", () => {
     expect(r.summary.length).toBeLessThanOrEqual(200);
   });
 
+  it("recomputes a deadline counted from acceptance", () => {
+    const rel = condition({ deadline: "2026-03-20", deadlineText: "within 7 days after acceptance" });
+    const r = validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [rel] }));
+    expect(r.acceptanceDate).toBe("2026-03-02");
+    expect(r.conditions[0]!.deadline).toBe("2026-03-09");
+    expect(validateReading(raw({ acceptanceDate: null, conditions: [rel] })).conditions[0]!.deadline).toBeNull();
+    const words = condition({ deadline: null, deadlineText: "within seven (7) days of acceptance" });
+    expect(validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [words] })).conditions[0]!.deadline).toBe("2026-03-09");
+  });
+
+  it("gives null for banking days after acceptance", () => {
+    const rel = condition({ deadline: "2026-03-09", deadlineText: "within 5 banking days after acceptance" });
+    expect(validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [rel] })).conditions[0]!.deadline).toBeNull();
+  });
+
   it("caps conditions at 20", () => {
     const many = Array.from({ length: 25 }, (_, i) => condition({ kind: "other", label: `Condition ${i + 1}` }));
     expect(validateReading(raw({ conditions: many })).conditions).toHaveLength(20);
@@ -139,7 +155,7 @@ describe("readDealDocument", () => {
       fileName: "APS 12 Sample Street.pdf",
       side: "buyer",
     });
-    expect(model).toBe("claude-sonnet-5-5");
+    expect(model).toBe((models.mailUnderstand as unknown as { modelId: string }).modelId);
     expect(reading.conditions).toHaveLength(1);
     const args = generateObjectMock.mock.calls[0]![0] as Record<string, unknown>;
     expect(args.model).toBe(models.mailUnderstand);

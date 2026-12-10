@@ -18,6 +18,7 @@ import {
   DEAL_CONDITION_KINDS,
 } from "@agent-runway/core/lib/deal-documents/conditions";
 import type { DealConditionKind } from "@agent-runway/core/types/database";
+import { addDaysISO } from "@agent-runway/core/lib/local-date";
 import { aiCallHeaders, models } from "../ai/provider";
 import { MAIL_STRUCTURED_OUTPUT, isIsoDate, stripDashes } from "../mail/understanding";
 
@@ -39,6 +40,7 @@ export const documentReadingSchema = z.object({
   docType: z.string().describe("One of the document type ids listed, or \"other\""),
   summary: z.string().describe("One plain line, under 200 characters"),
   docDate: isoOrNull,
+  acceptanceDate: isoOrNull.describe("The date the offer was accepted, as shown on the form; null if not shown"),
   conditions: z.array(
     z.object({
       kind: conditionKind,
@@ -87,9 +89,11 @@ docType is one of these ids, or "other" when none fits:
 ${DOC_TYPE_LINES}
 Use "aps" for the Agreement of Purchase and Sale form itself, signed or not. Use "offer" only for a separate offer or counter-offer that is not the full agreement. Use "amendment" for a form that changes an agreement already made. Use "fulfillment_waiver" for a notice that fulfills or waives conditions.
 
-summary is one plain line saying what the document is and what it is about, for example "Agreement of Purchase and Sale for 12 Sample Street, $350,000, closing 15 Apr 2026." No em dashes. Under 200 characters.
+summary is one plain line saying what the document is and what it is about, for example "Agreement of Purchase and Sale for [address], $[price], closing [date]." No em dashes. Under 200 characters.
 
 docDate is the document's own date as YYYY-MM-DD: the date it was accepted or signed for an agreement, amendment or waiver, the report date for a report, the letter date for a letter. Null when the document shows no date.
+
+acceptanceDate is the date the offer was accepted, as YYYY-MM-DD, as shown on the form (usually in the acceptance section beside the signatures). Null if the document doesn't show it.
 
 Conditions (only when docType is "aps" or "amendment"; otherwise leave the list empty):
 - In an NB agreement, conditions sit in the conditions section or a schedule, as check boxes or typed clauses. Each one says who it benefits (usually "for the sole benefit of the Buyer") and when it must be met: a date and time, or a number of days after acceptance.
@@ -98,7 +102,7 @@ Conditions (only when docType is "aps" or "amendment"; otherwise leave the list 
 ${KIND_LINES}
 - label is a short name such as "Home inspection" or "Financing". Two conditions of the same kind need different labels, such as "Water test" and "Water quantity test".
 - benefits is "buyer", "seller" or "both", as the clause says. If the clause doesn't say, use "both".
-- deadline is the date the condition must be met by, as YYYY-MM-DD. When the clause gives a number of days after acceptance, work out the date only if the acceptance date is shown in the document; count calendar days unless the clause says otherwise. If you can't be sure of the date, deadline is null.
+- deadline is the date the condition must be met by, as YYYY-MM-DD. When the clause gives a number of days after acceptance, work out the date only if the acceptance date is shown in the document; count calendar days. If the clause counts banking days or business days, deadline is null. If you can't be sure of the date, deadline is null.
 - deadlineText is the deadline wording as printed, such as "on or before 5:00 p.m. on March 3, 2026" or "within 7 days of acceptance". Null if the clause has no deadline.
 - clauseQuote is the condition's wording as printed in the document. Copy it; do not reword it or summarise it. For a check box, quote the printed text beside the box together with any filled-in blanks.
 - In an amendment, list in conditions only conditions the amendment adds.
@@ -155,6 +159,27 @@ function textOrNull(s: string | null | undefined, max: number): string | null {
   return t || null;
 }
 
+/** "within 7 days after acceptance", "seven (7) calendar days of acceptance". */
+const RELATIVE_TO_ACCEPTANCE = /\b(\d+)\)?\s*(?:(calendar|banking|business|working)\s+)?days?\b[^.]*accept/i;
+
+/**
+ * A deadline counted from acceptance is recomputed here rather than trusted:
+ * acceptance date plus N calendar days when the acceptance date is real, else
+ * null. Banking or business days aren't counted here, so they give null.
+ * Any other deadline is kept when it is a real date.
+ */
+function conditionDeadline(
+  deadline: string | null,
+  deadlineText: string | null,
+  acceptanceDate: string | null,
+): string | null {
+  const m = deadlineText ? RELATIVE_TO_ACCEPTANCE.exec(deadlineText) : null;
+  if (!m) return dateOrNull(deadline);
+  const unit = m[2]?.toLowerCase();
+  if (!acceptanceDate || (unit && unit !== "calendar")) return null;
+  return dateOrNull(addDaysISO(acceptanceDate, Number(m[1])));
+}
+
 /**
  * Two conditions with the same kind and label would collide on the table's
  * unique key, so a repeat gets " 2", " 3".
@@ -169,27 +194,32 @@ function distinctLabel(kind: string, label: string, seen: Set<string>): string {
 /**
  * Shape-check the model's object, then keep only what the rules allow:
  * a known docType (else "other"), a one-line summary without em dashes,
- * real dates in 2000..2100, conditions with clause wording (at most 20, each
+ * real dates in 2000..2100, deadlines counted from acceptance recomputed,
+ * conditions with clause wording (at most 20, each
  * kind and label distinct), and the lists that belong to the docType.
  */
 export function validateReading(raw: unknown): DocumentReading {
   const r = documentReadingSchema.parse(raw);
   const docType = DOC_TYPE_IDS.has(r.docType) ? r.docType : OTHER_DOC_TYPE;
   const takesConditions = docType === "aps" || docType === "amendment";
+  const acceptanceDate = dateOrNull(r.acceptanceDate);
 
   const seen = new Set<string>();
   const conditions = takesConditions
     ? r.conditions
         .filter((c) => KIND_IDS.has(c.kind) && c.clauseQuote.trim() !== "")
         .slice(0, MAX_CONDITIONS)
-        .map((c) => ({
-          kind: c.kind,
-          label: distinctLabel(c.kind, oneLine(c.label, MAX_LABEL) || CONDITION_KIND_LABELS[c.kind], seen),
-          benefits: c.benefits,
-          deadline: dateOrNull(c.deadline),
-          deadlineText: textOrNull(c.deadlineText, MAX_TEXT),
-          clauseQuote: c.clauseQuote.trim().slice(0, MAX_QUOTE),
-        }))
+        .map((c) => {
+          const deadlineText = textOrNull(c.deadlineText, MAX_TEXT);
+          return {
+            kind: c.kind,
+            label: distinctLabel(c.kind, oneLine(c.label, MAX_LABEL) || CONDITION_KIND_LABELS[c.kind], seen),
+            benefits: c.benefits,
+            deadline: conditionDeadline(c.deadline, deadlineText, acceptanceDate),
+            deadlineText,
+            clauseQuote: c.clauseQuote.trim().slice(0, MAX_QUOTE),
+          };
+        })
     : [];
 
   const changes =
@@ -220,6 +250,7 @@ export function validateReading(raw: unknown): DocumentReading {
     docType,
     summary: oneLine(r.summary, MAX_SUMMARY),
     docDate: dateOrNull(r.docDate),
+    acceptanceDate,
     conditions,
     satisfies,
     changes,
