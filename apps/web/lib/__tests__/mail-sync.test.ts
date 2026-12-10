@@ -417,4 +417,46 @@ describe("runMailSync", () => {
     await runMailSync(deps(db, graph, understand as never), { maxUnderstand: 0 });
     expect(db.messages[0]).toMatchObject({ folder: "sent", status: "pending", skip_reason: null });
   });
+
+  it("a database outage on insert keeps the old delta link so the next run retries", async () => {
+    const db = new FakeDb();
+    await db.createSyncState(USER, "inbox", "2026-12-10T00:00:00.000Z");
+    await db.saveSyncState(USER, "inbox", { delta_link: "old-inbox" });
+    const realInsert = db.insertMessages.bind(db);
+    db.insertMessages = async () => {
+      throw new Error("connection refused");
+    };
+    const pages = () => ({
+      inbox: [{ messages: [gm("a"), gm("b")], nextLink: "page-2" }, { messages: [gm("c")], deltaLink: "new-inbox" }],
+      sent: [{ messages: [gm("s1")], deltaLink: "new-sent" }],
+    });
+    const first = fakeGraph(pages());
+    const res = await runMailSync(deps(db, first.graph));
+    expect(res.errors).toBe(2);
+    expect(res.stored).toBe(0);
+    expect(db.states.get(`${USER}:inbox`)!.delta_link).toBe("old-inbox");
+    expect(db.states.get(`${USER}:sent`)!.delta_link).toBeNull();
+    expect(db.messages).toHaveLength(0);
+
+    db.insertMessages = realInsert;
+    const second = fakeGraph(pages());
+    const again = await runMailSync(deps(db, second.graph));
+    expect(second.calls[0]).toMatchObject({ folder: "inbox", deltaLink: "old-inbox" });
+    expect(again).toMatchObject({ stored: 4, errors: 0 });
+    expect(db.states.get(`${USER}:inbox`)!.delta_link).toBe("new-inbox");
+  });
+
+  it("a single bad row on a one-message page with a working fallback still advances", async () => {
+    const db = new FakeDb();
+    const realInsert = db.insertMessages.bind(db);
+    db.insertMessages = async (rows: NewMailRow[]) => {
+      if (rows.some((r) => r.status !== "error")) throw new Error("invalid byte sequence");
+      return realInsert(rows);
+    };
+    const { graph } = fakeGraph({ inbox: [{ messages: [gm("bad")], deltaLink: "d-next" }], sent: [] });
+    const res = await runMailSync(deps(db, graph));
+    expect(db.states.get(`${USER}:inbox`)!.delta_link).toBe("d-next");
+    expect(db.messages[0]).toMatchObject({ graph_id: "bad", status: "error" });
+    expect(res.errors).toBe(1);
+  });
 });

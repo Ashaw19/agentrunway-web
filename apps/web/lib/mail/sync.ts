@@ -33,8 +33,8 @@ const DIRECTORY_MONTHS = 18;
 const UNDERSTAND_TIMEOUT_MS = 60_000;
 /** Graph ids per `.in()` lookup, to keep the request URL short. */
 const LOOKUP_CHUNK = 20;
-/** Directory rows read per table. */
-const DIRECTORY_LIMIT = 5000;
+/** Directory rows read per request; tables are paged until a short page. */
+const DIRECTORY_PAGE = 1000;
 
 export interface MailSyncConnection {
   id: string;
@@ -214,8 +214,11 @@ async function attachmentsFor(deps: MailSyncDeps, token: string, graphId: string
 
 /**
  * Insert a page's rows. If the batch fails, insert one by one; a row that
- * still fails is stored without its text as status 'error', or logged and
- * dropped, so one bad message never holds up the page.
+ * still fails is stored without its text as status 'error', so one bad
+ * message never holds up the page. Throws (so the caller keeps its old
+ * delta link and the next run retries the page) when a fallback insert also
+ * fails, or when every row of a multi-row page failed: that is the database,
+ * not the mail.
  */
 async function insertRows(db: MailSyncDb, rows: NewMailRow[]): Promise<{ inserted: Set<string>; errors: number }> {
   try {
@@ -245,9 +248,12 @@ async function insertRows(db: MailSyncDb, rows: NewMailRow[]): Promise<{ inserte
           },
         ]);
       } catch (err2) {
-        console.error(`[mail-sync] a message could not be stored:`, message, messageOf(err2));
+        throw new Error(`mail_messages insert failed: ${message}; fallback: ${messageOf(err2)}`);
       }
     }
+  }
+  if (rows.length > 1 && errors === rows.length) {
+    throw new Error(`mail_messages insert failed for all ${rows.length} rows`);
   }
   return { inserted, errors };
 }
@@ -344,6 +350,20 @@ function monthsAgoISODate(now: Date, months: number): string {
   const d = new Date(now);
   d.setUTCMonth(d.getUTCMonth() - months);
   return d.toISOString().slice(0, 10);
+}
+
+/** Read every row of a query, DIRECTORY_PAGE at a time, ordered by id. */
+async function selectAll(
+  label: string,
+  page: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
+): Promise<unknown[]> {
+  const rows: unknown[] = [];
+  for (let from = 0; ; from += DIRECTORY_PAGE) {
+    const { data, error } = await page(from, from + DIRECTORY_PAGE - 1);
+    if (error) throw new Error(`${label}: ${error.message}`);
+    rows.push(...(data ?? []));
+    if ((data ?? []).length < DIRECTORY_PAGE) return rows;
+  }
 }
 
 /** The production db over the service-role client. Every read is filtered by user_id. */
@@ -449,51 +469,59 @@ export function supabaseMailSyncDb(admin: SupabaseClient): MailSyncDb {
     async loadDirectory(userId, now) {
       const since = monthsAgoISODate(now, DIRECTORY_MONTHS);
       const [clients, contacts, deals, txs] = await Promise.all([
-        admin
-          .from("clients")
-          .select("id, name, email")
-          .eq("user_id", userId)
-          .not("email", "is", null)
-          .is("merged_into_client_id", null)
-          .range(0, DIRECTORY_LIMIT - 1),
-        admin
-          .from("work_contacts")
-          .select("id, name, email, role")
-          .eq("user_id", userId)
-          .range(0, DIRECTORY_LIMIT - 1),
-        admin
-          .from("pipeline_deals")
-          .select("id, address, client_name")
-          .eq("user_id", userId)
-          .not("stage", "in", "(closed,lost)")
-          .range(0, DIRECTORY_LIMIT - 1),
-        admin
-          .from("transactions")
-          .select("id, address, client_name")
-          .eq("user_id", userId)
-          .neq("status", "fallen")
-          .gte("date", since)
-          .range(0, DIRECTORY_LIMIT - 1),
+        selectAll("clients", (from, to) =>
+          admin
+            .from("clients")
+            .select("id, name, email")
+            .eq("user_id", userId)
+            .not("email", "is", null)
+            .is("merged_into_client_id", null)
+            .order("id")
+            .range(from, to),
+        ),
+        selectAll("work_contacts", (from, to) =>
+          admin
+            .from("work_contacts")
+            .select("id, name, email, role")
+            .eq("user_id", userId)
+            .order("id")
+            .range(from, to),
+        ),
+        selectAll("pipeline_deals", (from, to) =>
+          admin
+            .from("pipeline_deals")
+            .select("id, address, client_name")
+            .eq("user_id", userId)
+            .not("stage", "in", "(closed,lost)")
+            .order("id")
+            .range(from, to),
+        ),
+        selectAll("transactions", (from, to) =>
+          admin
+            .from("transactions")
+            .select("id, address, client_name")
+            .eq("user_id", userId)
+            .neq("status", "fallen")
+            .gte("date", since)
+            .order("id")
+            .range(from, to),
+        ),
       ]);
-      fail("clients", clients.error);
-      fail("work_contacts", contacts.error);
-      fail("pipeline_deals", deals.error);
-      fail("transactions", txs.error);
       type Named = { id: string; name: string | null; email: string | null };
       type DealRow = { id: string; address: string | null; client_name: string | null };
       return {
-        clients: ((clients.data ?? []) as Named[]).map((c) => ({ id: c.id, name: c.name ?? "", email: c.email })),
-        workContacts: ((contacts.data ?? []) as (Named & { role: string | null })[]).map((c) => ({
+        clients: (clients as Named[]).map((c) => ({ id: c.id, name: c.name ?? "", email: c.email })),
+        workContacts: (contacts as (Named & { role: string | null })[]).map((c) => ({
           id: c.id,
           name: c.name ?? "",
           email: c.email,
           role: c.role ?? "",
         })),
         deals: [
-          ...((deals.data ?? []) as DealRow[])
+          ...(deals as DealRow[])
             .filter((d) => d.address)
             .map((d) => ({ ref: { pipelineDealId: d.id }, address: d.address!, clientName: d.client_name })),
-          ...((txs.data ?? []) as DealRow[])
+          ...(txs as DealRow[])
             .filter((t) => t.address)
             .map((t) => ({ ref: { transactionId: t.id }, address: t.address!, clientName: t.client_name })),
         ],
