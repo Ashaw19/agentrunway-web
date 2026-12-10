@@ -18,17 +18,20 @@
  *   2. the eligible amendments (co-signed, dated on or after the governing
  *      acceptance), oldest first: the conditions they add and the deadlines
  *      they move. Only the amendment just read raises document_change flags;
- *   3. every other condition becomes "replaced". Nothing is ever deleted;
+ *   3. every other row becomes "replaced", including one the governing APS
+ *      no longer lists. Nothing is ever deleted;
  *   4. the waivers dated on or after the governing acceptance, again.
  * With no governing APS on the file, every condition is "replaced". A
  * replaced condition the governing APS or an amendment lists again opens
  * again, and its waivers close it again. A Fulfillment and/or Waiver closes
- * the open conditions it names.
+ * the open conditions it names when it is dated on or after the governing
+ * acceptance; one read before the agreement is applied when that is read.
  *
  * While an APS or an amendment on the file that was read before waits to be
  * read again (00206 re-queued them all), its reading is out of date, so the
  * conditions are left as they are; the last of them to be read works them
- * out once. A document whose re-read failed counts with its stored reading.
+ * out once. A failed re-read of a reading from before coSigned holds them too;
+ * any other document whose re-read failed counts with its stored reading.
  *
  * What a read does follows the document's type: the one the agent chose when
  * they chose one (doc_type_source "user"), else the one the model read. A
@@ -524,8 +527,14 @@ async function processDocument(
       // An offer too: it may be a former APS the agent retyped.
       added = await recomputeConditions(db, doc, docType, reading, writes, satisfiedOn);
     } else if (docType === "fulfillment_waiver" && reading.satisfies.length > 0) {
-      const conds = await db.conditions(userId, doc.deal_file_id);
-      await applySatisfies(db, userId, conds, reading.satisfies, doc.id, satisfiedOn(reading.docDate), writes);
+      // Only a waiver of the governing agreement closes its conditions. One
+      // read before that agreement is applied when the agreement is read.
+      const stored = await db.readDocumentsOnFile(userId, doc.deal_file_id, doc.id);
+      const from = governingFrom(governingDocuments(stored.filter(countsForAgreement).map(onFileOf)));
+      if (from !== null && waiverDate(reading.docDate, doc.received_at) >= from) {
+        const conds = await db.conditions(userId, doc.deal_file_id);
+        await applySatisfies(db, userId, conds, reading.satisfies, doc.id, satisfiedOn(reading.docDate), writes);
+      }
     }
   } catch (err) {
     // Put the document back in the queue so the next run writes its conditions.
@@ -557,9 +566,7 @@ async function recomputeConditions(
 ): Promise<number> {
   const userId = doc.user_id;
   const stored = await db.readDocumentsOnFile(userId, doc.deal_file_id, doc.id);
-  const waiting = (o: StoredReading) =>
-    o.read_status === "pending" && (storedType(o) === "aps" || storedType(o) === "amendment");
-  if (stored.some(waiting)) return 0;
+  if (stored.some(waitingToBeRead)) return 0;
   const others = stored.filter(countsForAgreement);
   const conds = await db.conditions(userId, doc.deal_file_id);
   const self: OnFile = {
@@ -576,31 +583,50 @@ async function recomputeConditions(
     conditions: docType === "aps" || docType === "amendment" ? reading.conditions : [],
     changes: docType === "amendment" ? reading.changes : [],
   };
-  const onFile = [
-    self,
-    ...others.map((o): OnFile => ({
-      id: o.id,
-      candidate: agreementCandidate(o),
-      conditions: storedConditions(o),
-      changes: storedChanges(o),
-    })),
-  ];
-  const governing = governingDocuments(onFile);
-  const keep = new Set(governing ? [governing.aps.id, ...governing.amendments.map((a) => a.id)] : []);
-  const added = governing ? await writeGoverningConditions(db, doc, governing, conds, keep, writes) : 0;
-  await replaceUngoverned(db, userId, conds, keep, writes);
-  // Waivers dated (else received) on or after the governing acceptance, so an
-  // older agreement's waiver never closes a condition of the governing one.
-  // With an undated governing APS there is nothing to compare with: none.
-  const from = governing ? (governing.aps.candidate.acceptanceDate ?? governing.aps.candidate.docDate) : null;
-  if (from === null) return added;
+  const governing = governingDocuments([self, ...others.map(onFileOf)]);
+  const written = governing
+    ? await writeGoverningConditions(db, doc, governing, conds, writes)
+    : { added: 0, rowIds: new Set<string>() };
+  await replaceUnclaimed(db, userId, conds, written.rowIds, writes);
+  const from = governingFrom(governing);
+  if (from === null) return written.added;
   for (const w of others) {
-    const dated = isoDateOrNull(w.doc_date) ?? atlanticISODate(new Date(w.received_at));
-    if (dated < from) continue;
+    if (waiverDate(w.doc_date, w.received_at) < from) continue;
     await applySatisfies(db, userId, conds, storedSatisfies(w), w.id, satisfiedOn(w.doc_date), writes);
   }
-  return added;
+  return written.added;
 }
+
+/**
+ * An APS or an amendment read before that waits to be read again: pending,
+ * or failed with a reading from before coSigned (00206 re-queued it). Its
+ * reading is out of date, so the conditions are left as they are.
+ */
+function waitingToBeRead(o: StoredReading): boolean {
+  const type = storedType(o);
+  if (type !== "aps" && type !== "amendment") return false;
+  if (o.read_status === "pending") return true;
+  return o.read_status === "failed" && o.reading !== null && !("coSigned" in o.reading);
+}
+
+/** A stored document as the recompute uses it. */
+function onFileOf(o: StoredReading): OnFile {
+  return { id: o.id, candidate: agreementCandidate(o), conditions: storedConditions(o), changes: storedChanges(o) };
+}
+
+/**
+ * The date a waiver must be on or after to count: the governing acceptance,
+ * else its document date. Null (no waiver counts) with no governing APS or an
+ * undated one, as nothing can be compared with it. So an older agreement's
+ * waiver never closes a condition of the governing one.
+ */
+function governingFrom(governing: { aps: OnFile } | null): string | null {
+  return governing ? (governing.aps.candidate.acceptanceDate ?? governing.aps.candidate.docDate) : null;
+}
+
+/** A waiver's date: its own, else the Atlantic day it arrived. */
+const waiverDate = (docDate: string | null, receivedAt: string) =>
+  isoDateOrNull(docDate) ?? atlanticISODate(new Date(receivedAt));
 
 /** The governing APS on the file and its eligible amendments, oldest first; null when no APS is co-signed. */
 function governingDocuments(onFile: OnFile[]): { aps: OnFile; amendments: OnFile[] } | null {
@@ -696,19 +722,22 @@ function buildWants(governing: { aps: OnFile; amendments: OnFile[] }, conds: Dea
  * opens again with its satisfied fields cleared and its alert_sent_at kept:
  * the waivers re-applied after this close it again. A new deadline clears
  * alert_sent_at. A deadline the amendment just read moved raises its flag.
- * Returns how many rows were added. `conds` is kept up to date.
+ * Returns how many rows were added and the ids of every row a governing
+ * condition is. `conds` is kept up to date.
  */
 async function writeGoverningConditions(
   db: ReadDocumentsDb,
   doc: PendingDocument,
   governing: { aps: OnFile; amendments: OnFile[] },
   conds: DealCondition[],
-  keep: Set<string>,
   writes: AssistantWrite[],
-): Promise<number> {
+): Promise<{ added: number; rowIds: Set<string> }> {
+  const keep = new Set([governing.aps.id, ...governing.amendments.map((a) => a.id)]);
+  const rowIds = new Set<string>();
   let added = 0;
   for (const w of buildWants(governing, conds)) {
     const existing = w.row;
+    if (existing) rowIds.add(existing.id);
     if (!existing) {
       const row = await db.insertCondition({
         user_id: doc.user_id,
@@ -721,8 +750,14 @@ async function writeGoverningConditions(
         clause_quote: w.clauseQuote,
         source_document_id: w.source,
       });
-      if (!row) continue;
+      if (!row) {
+        // The exact (kind, label) row is there after all: it is this condition.
+        const there = conds.find((x) => x.kind === w.kind && x.label === w.label);
+        if (there) rowIds.add(there.id);
+        continue;
+      }
       conds.push(row);
+      rowIds.add(row.id);
       writes.push({ table: "deal_conditions", rowId: row.id, action: "insert", before: null, after: { ...row } });
       added++;
       continue;
@@ -752,7 +787,7 @@ async function writeGoverningConditions(
       await raiseMovedFlag(db, doc, existing.label, existing.deadline ?? w.movedBy.change.from, w.movedBy.change, writes);
     }
   }
-  return added;
+  return { added, rowIds };
 }
 
 /** The conditions a change or a satisfy names: by kind, and by label (any case) when given. */
@@ -787,19 +822,19 @@ async function raiseMovedFlag(
 }
 
 /**
- * Every condition not from the governing APS or an eligible amendment (`keep`)
- * becomes "replaced", whatever its status; one already replaced is left alone.
+ * Every row that isn't one of the governing conditions (`rowIds`) becomes
+ * "replaced", whatever its status, including a row of the governing APS that
+ * its reading no longer lists; one already replaced is left alone.
  */
-async function replaceUngoverned(
+async function replaceUnclaimed(
   db: ReadDocumentsDb,
   userId: string,
   conds: DealCondition[],
-  keep: Set<string>,
+  rowIds: Set<string>,
   writes: AssistantWrite[],
 ): Promise<void> {
   for (const [i, existing] of conds.entries()) {
-    if (existing.status === "replaced") continue;
-    if (existing.source_document_id !== null && keep.has(existing.source_document_id)) continue;
+    if (existing.status === "replaced" || rowIds.has(existing.id)) continue;
     const updated = await db.updateCondition(userId, existing.id, { status: "replaced" });
     conds[i] = updated;
     writes.push({ table: "deal_conditions", rowId: existing.id, action: "update", before: { ...existing }, after: { ...updated } });
