@@ -2539,5 +2539,56 @@ export interface DealParty {
   updated_at:       string;
 }
 
+// ── Mail intake (migration 00198) ───────────────────────────────────────────
+// Only the service role writes these tables; a signed-in user reads own rows.
+
+export type MailFolder = "inbox" | "sent";
+export type MailMessageStatus = "pending" | "skipped" | "understood" | "error";
+
+/** One attachment's metadata, as Graph lists it. The file itself is not stored. */
+export interface MailAttachmentMeta {
+  id:           string;
+  name:         string;
+  contentType:  string;
+  size:         number;
+  isInline:     boolean;
+}
+
+export interface MailMessage {
+  id:               string;
+  user_id:          string;
+  /** Graph message id. Unique per account. */
+  graph_id:         string;
+  conversation_id:  string | null;
+  folder:           MailFolder;
+  from_address:     string | null;
+  from_name:        string | null;
+  to_addresses:     string[];
+  cc_addresses:     string[];
+  subject:          string | null;
+  received_at:      string;
+  body_text:        string | null;
+  has_attachments:  boolean;
+  attachments:      MailAttachmentMeta[];
+  status:           MailMessageStatus;
+  skip_reason:      string | null;
+  /** The Zod-validated understanding object; null until understood. */
+  understanding:    unknown | null;
+  model:            string | null;
+  error:            string | null;
+  understood_at:    string | null;
+  created_at:       string;
+}
+
+export interface MailSyncState {
+  user_id:      string;
+  folder:       MailFolder;
+  /** Graph delta link for the next page; null before the first full pass. */
+  delta_link:   string | null;
+  /** Mail received before this is never pulled. */
+  started_at:   string;
+  last_run_at:  string | null;
+}
+
 // ── Organization types (re-export from dedicated module) ────────────────────
 export * from "./organizations";
