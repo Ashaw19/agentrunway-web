@@ -68,7 +68,7 @@ describe("recordAssistantWrites", () => {
 
   it("leaves ai_run_id null when no recent mail-understanding run exists", async () => {
     const { admin, inserted, runQuery } = fakeAdmin({ runId: null });
-    await recordAssistantWrites(admin, "user-1", "m", "documents", writes);
+    await recordAssistantWrites(admin, "user-1", "m", "documents", docs);
     expect(inserted[0][0].ai_run_id).toBeNull();
     expect(runQuery.eq).toHaveBeenCalledWith("feature", "mail-understanding");
   });
@@ -81,8 +81,8 @@ describe("recordAssistantWrites", () => {
 
   it("never throws when the insert fails or throws", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await expect(recordAssistantWrites(fakeAdmin({ insertError: true }).admin, "u", "m", "documents", writes)).resolves.toBeUndefined();
-    await expect(recordAssistantWrites(fakeAdmin({ insertThrows: true }).admin, "u", "m", "documents", writes)).resolves.toBeUndefined();
+    await expect(recordAssistantWrites(fakeAdmin({ insertError: true }).admin, "u", "m", "documents", docs)).resolves.toBeUndefined();
+    await expect(recordAssistantWrites(fakeAdmin({ insertThrows: true }).admin, "u", "m", "documents", docs)).resolves.toBeUndefined();
     warn.mockRestore();
   });
 
