@@ -218,7 +218,6 @@ export const UNDO_TABLES: ReadonlySet<string> = new Set([
   // excluded) still points at it. No trigger writes another table.
   "work_contacts",
   "deal_parties",
-  "assistant_flags",
 ]);
 
 /**
@@ -245,6 +244,8 @@ export const UNDO_EXCLUDED: Readonly<Record<string, string>> = {
   statement_lines:
     "a statement line goes back with \"Back to review\" on Expenses → Imports, which also removes the expense it added",
   imported_statements: "an import is removed on Expenses → Imports",
+  // Assistant flags (00203): dismissed, never deleted (no DELETE grant).
+  assistant_flags: "a flag is cleared with Done on the Assistant page",
   // Deal documents (00195) are kept at least seven years: no DELETE policy.
   deal_documents:
     "a filed document is kept for the record; change its type or move it to another deal in the deal's Documents panel",

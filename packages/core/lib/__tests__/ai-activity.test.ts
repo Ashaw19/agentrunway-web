@@ -188,9 +188,10 @@ describe("actionUndoBlocker", () => {
   });
 
   it("the email assistant's people and flags can be undone; a filed document cannot", () => {
-    for (const t of ["work_contacts", "deal_parties", "assistant_flags"]) {
+    for (const t of ["work_contacts", "deal_parties"]) {
       expect(undoTableBlocker(t), t).toBeNull();
     }
+    expect(undoTableBlocker("assistant_flags")).toMatch(/Done on the Assistant page/);
     expect(undoTableBlocker("deal_documents")).toMatch(/kept for the record.*Documents panel/);
   });
 });
