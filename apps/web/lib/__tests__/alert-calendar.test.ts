@@ -47,16 +47,16 @@ describe("buildAlertEvent", () => {
   it("sets reminder fields", () => {
     expect(ev.subject).toBe("Text Pat: how was the tournament?");
     expect(ev.isReminderOn).toBe(true);
-    expect(ev.reminderMinutesBeforeStart).toBe(15);
+    expect(ev.reminderMinutesBeforeStart).toBe(5);
     expect(ev.showAs).toBe("busy");
   });
   it("is labelled Agent Runway", () => {
     expect(ALERT_CATEGORY).toBe("Agent Runway");
     expect(ev.categories).toEqual(["Agent Runway"]);
   });
-  it("starts 15 minutes after the alert time, so the reminder fires at it, and lasts 15 minutes", () => {
+  it("starts 5 minutes after the alert time, so the reminder fires at it, and lasts 15 minutes", () => {
     // at = 13:00Z = 09:00 Atlantic (AST, UTC-4 in December)
-    expect(ev.start.dateTime).toBe("2026-12-14T09:15:00");
+    expect(ev.start.dateTime).toBe("2026-12-14T09:05:00");
     const ms =
       new Date(ev.end.dateTime + "Z").getTime() -
       new Date(ev.start.dateTime + "Z").getTime();
