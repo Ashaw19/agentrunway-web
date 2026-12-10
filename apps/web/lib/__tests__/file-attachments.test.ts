@@ -12,6 +12,7 @@ vi.mock("@agent-runway/core/lib/deal-documents/deal-files", async (orig) => ({
 vi.mock("../mail/assistant-writes", () => ({ recordAssistantWrites: (...a: unknown[]) => record(...a) }));
 
 import { fileEmailAttachments } from "../mail/file-attachments";
+import { fakeSupabase } from "@/lib/ai/__tests__/helpers/fake-supabase";
 
 const KB = 1024;
 let existingFile: unknown;
@@ -84,6 +85,22 @@ describe("fileEmailAttachments", () => {
     expect(r).toEqual({ filed: 1, duplicates: 1, skipped: [] });
     expect(getBytes).toHaveBeenCalledTimes(1);
     expect(getBytes.mock.calls[0]).toEqual(["tok", "m1", "id-Other.pdf"]);
+  });
+
+  it("skips a document already filed from this message when the transaction's file sits on its pipeline deal", async () => {
+    const { client } = fakeSupabase({
+      transactions: [{ id: "t1", user_id: "u1", pipeline_deal_id: "pd1" }],
+      deal_files: [{ id: "f-pd", user_id: "u1", pipeline_deal_id: "pd1", transaction_id: null }],
+      deal_documents: [{ id: "doc-0", user_id: "u1", deal_file_id: "f-pd", source_message_id: "m1", file_name: "PA.pdf" }],
+    });
+    const getBytes = vi.fn();
+    const r = await fileEmailAttachments(
+      { admin: client, graph: { getAttachmentBytes: getBytes }, accessToken: "tok" },
+      { userId: "u1", dealRef: { transactionId: "t1" }, message: msg([att("PA.pdf")]), documents: [{ attachmentName: "PA.pdf", docType: "listing_agreement" }] },
+    );
+    expect(r).toEqual({ filed: 0, duplicates: 1, skipped: [] });
+    expect(getBytes).not.toHaveBeenCalled();
+    expect(getOrCreate).not.toHaveBeenCalled();
   });
 
   it("files an attachment and records the write", async () => {

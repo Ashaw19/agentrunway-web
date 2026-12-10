@@ -3,7 +3,12 @@
  * the mail that differs from the deal, and a signing notice whose signed copy
  * is only reachable through a link. Flags only; nothing on the deal changes.
  * The pure checks come first, then raiseFlags, which writes assistant_flags
- * (once per message and title) and records each new row in the ledger.
+ * (once per deal file, kind and title, whichever email raised it first) and
+ * records each new row in the ledger.
+ *
+ * Only a lawyer, a brokerage admin or a lender speaks for the deal's price
+ * and closing date. Offers and counter-offers from agents and clients carry
+ * other prices and dates on purpose, so their facts are never compared.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { recordAssistantWrites, type AssistantWrite } from "./assistant-writes";
@@ -33,11 +38,21 @@ function dayLabel(day: string): string {
   return `${Number(d)} ${MONTHS[Number(m) - 1]} ${y}`;
 }
 
+/** Senders whose price and closing date are compared with the deal. */
+export const AUTHORITATIVE_SENDERS: ReadonlySet<MailUnderstanding["senderRole"]> = new Set([
+  "lawyer",
+  "brokerage_admin",
+  "lender",
+]);
+
+const SUFFIX: Record<string, number> = { k: 1_000, m: 1_000_000 };
+
+/** "$360,000" -> 360000, "$360k" -> 360000, "1.2M" -> 1200000; the first amount only. */
 function parsePrice(value: string): number | null {
-  const cleaned = value.replace(/[^0-9.]/g, "");
-  if (!cleaned) return null;
-  const n = Number(cleaned);
-  return Number.isFinite(n) ? n : null;
+  const m = value.match(/(\d[\d,]*(?:\.\d+)?)\s*([kKmM])?(?![A-Za-z])/);
+  if (!m) return null;
+  const n = Number(m[1]!.replace(/,/g, "")) * (m[2] ? SUFFIX[m[2].toLowerCase()]! : 1);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 }
 
 function moneyLabel(n: number): string {
@@ -47,9 +62,9 @@ function moneyLabel(n: number): string {
 export function dealDiscrepancies(
   deal: DealForCompare,
   facts: MailUnderstanding["facts"],
-  // Kept for the caller's signature; the checks compare against the deal only.
-  _emailDate: string,
+  senderRole: MailUnderstanding["senderRole"],
 ): DiscrepancyFlag[] {
+  if (!AUTHORITATIVE_SENDERS.has(senderRole)) return [];
   const dealDay = calendarDay(deal.kind === "transaction" ? deal.date : deal.expectedCloseDate);
   const dealPrice = deal.kind === "transaction" ? deal.salePrice : deal.estimatedPrice;
   const out: DiscrepancyFlag[] = [];
@@ -100,14 +115,38 @@ export type RaisableFlag = {
   details: Record<string, unknown>;
 };
 
-/** Inserts the flags (a repeat is ignored), records the new rows, returns how many were new. Never throws. */
+const flagKey = (kind: string, title: string) => `${kind}\u0000${title}`;
+
+/**
+ * Inserts the flags, records the new rows, returns how many were new. A flag
+ * the deal file already has with the same kind and title (open or dismissed,
+ * from any email) is skipped, so the same difference is raised once. Never throws.
+ */
 export async function raiseFlags(
   deps: { admin: SupabaseClient },
   input: { userId: string; dealFileId: string; mailMessageId: string; messageGraphId: string; flags: RaisableFlag[] },
 ): Promise<number> {
   if (input.flags.length === 0) return 0;
   try {
-    const rows = input.flags.map((f) => ({
+    const { data: existing, error: readError } = await deps.admin
+      .from("assistant_flags")
+      .select("kind, title")
+      .eq("user_id", input.userId)
+      .eq("deal_file_id", input.dealFileId)
+      .in("kind", [...new Set(input.flags.map((f) => f.kind))]);
+    if (readError) {
+      console.warn("[deal-flags] lookup failed:", readError.code ?? "", readError.message);
+      return 0;
+    }
+    const taken = new Set(((existing ?? []) as { kind: string; title: string }[]).map((r) => flagKey(r.kind, r.title)));
+    const fresh = input.flags.filter((f) => {
+      const k = flagKey(f.kind, f.title);
+      if (taken.has(k)) return false;
+      taken.add(k);
+      return true;
+    });
+    if (fresh.length === 0) return 0;
+    const rows = fresh.map((f) => ({
       user_id: input.userId,
       kind: f.kind,
       deal_file_id: input.dealFileId,

@@ -16,7 +16,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { MailAttachmentMeta, MailFolder, MailMessage } from "@agent-runway/core/types/database";
-import { getOrCreateDealFile } from "@agent-runway/core/lib/deal-documents/deal-files";
+import { findDealFile, getOrCreateDealFile } from "@agent-runway/core/lib/deal-documents/deal-files";
 import {
   toStoredMessage,
   type GraphMessage,
@@ -42,9 +42,18 @@ const MIN_CALL_WINDOW_MS = 15_000;
 /** The model call's timeout leaves this much before the deadline. */
 const DEADLINE_MARGIN_MS = 10_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** A transaction's window: from 150 days before its date to 60 days after. */
+/**
+ * A transaction's window: from 150 days before its date to 90 days after
+ * (deposit and commission EFTs arrive weeks after closing).
+ */
 const TX_DAYS_BEFORE = 150;
-const TX_DAYS_AFTER = 60;
+const TX_DAYS_AFTER = 90;
+/**
+ * Search hits read per run. The phrase search has no date bound (Graph's
+ * $search does not reliably combine a quoted phrase with a received range),
+ * so the window is applied here and the cap is high enough for a busy street.
+ */
+const SEARCH_MAX_RESULTS = 500;
 /** A pipeline deal's window (and a transaction without a date): the last 180 days. */
 const RECENT_DAYS = 180;
 /** Graph ids per `.in()` lookup, to keep the request URL short. */
@@ -132,6 +141,7 @@ export interface DealBackfillDb {
   claim(userId: string, id: string, claimedAt: string): Promise<MailMessage | null>;
   markUnderstood(id: string, patch: { understanding: unknown; model: string; understood_at: string }): Promise<void>;
   markError(id: string, error: string): Promise<void>;
+  /** True when the deal has a file, including one still on its pipeline deal. */
   dealFileExists(userId: string, ref: DealRef): Promise<boolean>;
   /**
    * True when an earlier run already wrote for this message on this deal: the
@@ -140,11 +150,6 @@ export interface DealBackfillDb {
    */
   alreadyApplied(userId: string, ref: DealRef, graphId: string): Promise<boolean>;
 }
-
-const refCol = (ref: DealRef) =>
-  "pipelineDealId" in ref
-    ? { col: "pipeline_deal_id", id: ref.pipelineDealId }
-    : { col: "transaction_id", id: ref.transactionId };
 
 /** The production db over the service-role client. Every read is filtered by user_id. */
 export function supabaseDealBackfillDb(admin: SupabaseClient): DealBackfillDb {
@@ -224,15 +229,7 @@ export function supabaseDealBackfillDb(admin: SupabaseClient): DealBackfillDb {
     markUnderstood: (id, patch) => sync.markUnderstood(id, patch),
     markError: (id, message) => sync.markError(id, message),
     async dealFileExists(userId, ref) {
-      const { col, id } = refCol(ref);
-      const { data, error } = await admin
-        .from("deal_files")
-        .select("id")
-        .eq("user_id", userId)
-        .eq(col, id)
-        .maybeSingle();
-      fail("deal_files", error);
-      return !!data;
+      return !!(await findDealFile(admin as never, userId, ref));
     },
     async alreadyApplied(userId, ref, graphId) {
       const ids = (["documents", "people", "flags"] as const).map((part) => assistantToolCallId(graphId, part));
@@ -245,20 +242,15 @@ export function supabaseDealBackfillDb(admin: SupabaseClient): DealBackfillDb {
         .limit(1);
       fail("ai_run_writes", writesError);
       if ((writes ?? []).length > 0) return true;
-      const { col, id } = refCol(ref);
-      const { data: file, error: fileError } = await admin
-        .from("deal_files")
-        .select("id")
-        .eq("user_id", userId)
-        .eq(col, id)
-        .maybeSingle();
-      fail("deal_files", fileError);
+      // The same lookup getOrCreateDealFile uses, so a closed deal whose
+      // file still sits on its pipeline deal finds that file.
+      const file = await findDealFile(admin as never, userId, ref);
       if (!file) return false;
       const { data: docs, error: docsError } = await admin
         .from("deal_documents")
         .select("id")
         .eq("user_id", userId)
-        .eq("deal_file_id", (file as { id: string }).id)
+        .eq("deal_file_id", file.id)
         .eq("source_message_id", graphId)
         .limit(1);
       fail("deal_documents", docsError);
@@ -360,7 +352,7 @@ export async function runDealBackfill(
 
   // 1. Search, then keep mail that names this address inside the window.
   const window = windowFor(deal, deps.now());
-  const hits = await deps.graph.searchMessages(accessToken, query);
+  const hits = await deps.graph.searchMessages(accessToken, query, { maxResults: SEARCH_MAX_RESULTS });
   const seen = new Set<string>();
   const matches: GraphMessage[] = [];
   for (const m of hits) {
@@ -397,12 +389,13 @@ export async function runDealBackfill(
   let dealFileId: string | null = null;
   const ensureDealFile = async (graphId: string): Promise<string> => {
     if (dealFileId) return dealFileId;
+    // dealFileExists looks where getOrCreateDealFile looks (a transaction's
+    // file may still sit on its pipeline deal), so a file it did not find was
+    // created here.
     const existed = await db.dealFileExists(userId, dealRef);
     const file = await getOrCreateDealFile(deps.admin as never, userId, dealRef);
     dealFileId = file.id;
-    // A transaction's file may be the one already on its pipeline deal: only a
-    // file that now exists under this ref, and did not before, was created here.
-    if (!existed && (await db.dealFileExists(userId, dealRef))) {
+    if (!existed) {
       await recordAssistantWrites(deps.admin, userId, graphId, "documents", [
         { table: "deal_files", rowId: file.id, action: "insert", before: null, after: file as unknown as Record<string, unknown> },
       ]);
@@ -556,7 +549,7 @@ export async function runDealBackfill(
       result.peopleCreated += people.created;
       result.peopleLinked += people.linked;
 
-      const flags: RaisableFlag[] = dealDiscrepancies(dealForCompare, understanding.facts ?? [], row.received_at).map(
+      const flags: RaisableFlag[] = dealDiscrepancies(dealForCompare, understanding.facts ?? [], understanding.senderRole).map(
         (f) => ({ kind: "discrepancy", title: f.title, details: f.details }),
       );
       // A signed copy already on file (filed now or on an earlier run) needs no flag.

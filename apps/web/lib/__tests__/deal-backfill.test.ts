@@ -24,12 +24,17 @@ vi.mock("@agent-runway/core/lib/deal-documents/deal-files", async (orig) => ({
   ...(await orig<typeof import("@agent-runway/core/lib/deal-documents/deal-files")>()),
   getOrCreateDealFile: (...a: unknown[]) => getOrCreate(...a),
 }));
-vi.mock("../mail/assistant-writes", () => ({ recordAssistantWrites: (...a: unknown[]) => record(...a) }));
+vi.mock("../mail/assistant-writes", async (orig) => ({
+  ...(await orig<typeof import("../mail/assistant-writes")>()),
+  recordAssistantWrites: (...a: unknown[]) => record(...a),
+}));
 
+import { fakeSupabase } from "@/lib/ai/__tests__/helpers/fake-supabase";
 import {
   dealSearchQuery,
   mentionsDeal,
   runDealBackfill,
+  supabaseDealBackfillDb,
   type BackfillDeal,
   type BackfillRow,
   type DealBackfillDb,
@@ -190,6 +195,25 @@ beforeEach(() => {
   raise.mockImplementation(async (_d: unknown, input: { flags: unknown[] }) => input.flags.length);
 });
 
+describe("supabaseDealBackfillDb, a transaction whose file sits on its pipeline deal", () => {
+  const PD = "00000000-0000-4000-8000-0000000000d9";
+  const tables = () => ({
+    transactions: [{ id: (TX as { transactionId: string }).transactionId, user_id: USER, pipeline_deal_id: PD }],
+    deal_files: [{ id: "file-pd", user_id: USER, pipeline_deal_id: PD, transaction_id: null }],
+    deal_documents: [{ id: "doc-1", user_id: USER, deal_file_id: "file-pd", source_message_id: "m1" }],
+    ai_run_writes: [],
+  });
+  it("finds the file through the pipeline deal", async () => {
+    const db = supabaseDealBackfillDb(fakeSupabase(tables()).client);
+    expect(await db.dealFileExists(USER, TX)).toBe(true);
+  });
+  it("sees a document already filed from the message", async () => {
+    const db = supabaseDealBackfillDb(fakeSupabase(tables()).client);
+    expect(await db.alreadyApplied(USER, TX, "m1")).toBe(true);
+    expect(await db.alreadyApplied(USER, TX, "m2")).toBe(false);
+  });
+});
+
 describe("dealSearchQuery", () => {
   it("is the leading number and the first street word", () => {
     expect(dealSearchQuery("10 Example Court")).toBe("10 Example");
@@ -245,16 +269,24 @@ describe("runDealBackfill", () => {
     expect((await run()).found).toBe(1);
   });
 
-  it("uses date - 150 to date + 60 days for a transaction", async () => {
+  it("uses date - 150 to date + 90 days for a transaction", async () => {
     const { db, run } = setup([
       gm("before", { receivedDateTime: "2026-02-15T00:00:00Z" }),
       gm("in", { receivedDateTime: "2026-07-01T00:00:00Z" }),
-      gm("after", { receivedDateTime: "2026-10-01T00:00:00Z" }),
+      // A commission EFT 80 days after closing is still this deal's mail.
+      gm("eft", { receivedDateTime: "2026-10-20T00:00:00Z" }),
+      gm("after", { receivedDateTime: "2026-11-05T00:00:00Z" }),
     ], { u: () => understanding({ deal: { ref: TX, evidence: "" } }) });
     db.deal = { kind: "transaction", address: "10 Example Court", closeDate: "2026-08-01", price: 400000, clientName: null };
     const r = await run({ dealRef: TX });
-    expect(r.found).toBe(1);
-    expect(r.filed).toBe(1);
+    expect(r.found).toBe(2);
+    expect(r.filed).toBe(2);
+  });
+
+  it("asks the search for up to 500 messages", async () => {
+    const { graph, run } = setup([gm("m1")]);
+    await run();
+    expect(graph.searchMessages).toHaveBeenCalledWith("tok", "10 Example", { maxResults: 500 });
   });
 
   it("writes nothing for an understanding that points at another deal", async () => {
@@ -386,6 +418,38 @@ describe("runDealBackfill", () => {
     const input = raise.mock.calls[0][1] as { flags: { kind: string }[]; mailMessageId: string; messageGraphId: string; dealFileId: string };
     expect(input.flags.map((f) => f.kind)).toEqual(["discrepancy", "signing_link"]);
     expect(input).toMatchObject({ mailMessageId: "row-1", messageGraphId: "m1", dealFileId: "file-1" });
+  });
+
+  it("raises no discrepancy for a co-op agent's offer at another price and date", async () => {
+    const { run } = setup([gm("m1", { from: { emailAddress: { address: "coop@example.test", name: "Cory Coop" } } })], {
+      u: () => understanding({
+        senderRole: "co_op_agent",
+        documents: [],
+        facts: [
+          { kind: "price", value: "$385,000", quote: "offer of $385,000" },
+          { kind: "closing_date", value: "2027-02-01", quote: "closing February 1" },
+        ],
+      }),
+    });
+    const r = await run();
+    expect(r.flags).toBe(0);
+    const flags = (raise.mock.calls[0]?.[1] as { flags: unknown[] } | undefined)?.flags ?? [];
+    expect(flags).toEqual([]);
+  });
+
+  it("raises the closing-date flag for a lawyer's confirmation on another date", async () => {
+    const { run } = setup([gm("m1")], {
+      u: () => understanding({
+        senderRole: "lawyer",
+        documents: [],
+        facts: [{ kind: "closing_date", value: "2027-01-20", quote: "closing is confirmed for January 20" }],
+      }),
+    });
+    const r = await run();
+    expect(r.flags).toBe(1);
+    const input = raise.mock.calls[0][1] as { flags: { kind: string; details: { field: string } }[] };
+    expect(input.flags).toHaveLength(1);
+    expect(input.flags[0]).toMatchObject({ kind: "discrepancy", details: { field: "closing_date" } });
   });
 
   it("records the deal file in the ledger when it creates it", async () => {

@@ -9,6 +9,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   addDealDocument,
   dealDocumentPath,
+  findDealFile,
   getOrCreateDealFile,
   type DealRef,
 } from "@agent-runway/core/lib/deal-documents/deal-files";
@@ -75,11 +76,12 @@ function isAlreadyStored(err: { message?: string; statusCode?: string | number; 
   );
 }
 
+/**
+ * The deal's file id, found the way getOrCreateDealFile finds it (so a closed
+ * deal whose file still sits on its pipeline deal resolves to that file).
+ */
 async function existingDealFileId(admin: SupabaseClient, userId: string, ref: DealRef): Promise<string | null> {
-  const col = "pipelineDealId" in ref ? "pipeline_deal_id" : "transaction_id";
-  const id = "pipelineDealId" in ref ? ref.pipelineDealId : ref.transactionId;
-  const { data } = await admin.from("deal_files").select("*").eq("user_id", userId).eq(col, id).maybeSingle();
-  return (data as { id?: string } | null)?.id ?? null;
+  return (await findDealFile(admin as never, userId, ref))?.id ?? null;
 }
 
 /** Names of documents already filed on this deal file from this message. */
@@ -113,20 +115,19 @@ export async function fileEmailAttachments(
   const skip = (name: string, reason: SkipReason) => result.skipped.push({ name, reason });
   const writes: AssistantWrite[] = [];
 
-  let dealFileId: string | null = null;
+  // Filed from this message on an earlier run: count it, skip the download.
+  const fileIdBefore = await existingDealFileId(admin, userId, dealRef);
+
+  let dealFileId: string | null = fileIdBefore;
   const ensureFile = async (): Promise<string> => {
     if (dealFileId) return dealFileId;
-    const existed = !!(await existingDealFileId(admin, userId, dealRef));
+    // No file was found the way getOrCreateDealFile looks, so this creates it.
     const file = await getOrCreateDealFile(admin as never, userId, dealRef);
     dealFileId = file.id;
-    if (!existed && (await existingDealFileId(admin, userId, dealRef))) {
-      writes.push({ table: "deal_files", rowId: file.id, action: "insert", before: null, after: file as unknown as Record<string, unknown> });
-    }
+    writes.push({ table: "deal_files", rowId: file.id, action: "insert", before: null, after: file as unknown as Record<string, unknown> });
     return dealFileId;
   };
 
-  // Filed from this message on an earlier run: count it, skip the download.
-  const fileIdBefore = await existingDealFileId(admin, userId, dealRef);
   const alreadyFiled = fileIdBefore
     ? await namesFiledFrom(admin, userId, fileIdBefore, message.graph_id)
     : new Set<string>();
