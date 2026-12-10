@@ -1,0 +1,73 @@
+/**
+ * The email assistant's writes in the AI activity ledger (ai_run_writes), so
+ * Andrew can see what it filed, flagged and linked. Same row shape as
+ * lib/ai/write-ledger.ts: source "other", tool_name "emailAssistant",
+ * tool_call_id = the Graph message id. Filed documents and flags are not
+ * undoable (UNDO_EXCLUDED), so those rows carry the reason. Never throws.
+ */
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { UNDO_EXCLUDED, redactRow } from "@agent-runway/core/lib/ai-activity";
+import type { AiRunWrite } from "@agent-runway/core/types/database";
+
+export type AssistantWrite = {
+  table: "deal_documents" | "deal_files" | "work_contacts" | "deal_parties" | "assistant_flags";
+  rowId: string;
+  action: "insert" | "update";
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown>;
+};
+
+const RUN_WINDOW_MS = 10 * 60 * 1000;
+const NOT_UNDOABLE = new Set<string>(["deal_documents", "assistant_flags"]);
+
+/** The user's latest mail-understanding run in the last 10 minutes, or null. */
+async function latestUnderstandingRun(admin: SupabaseClient, userId: string): Promise<string | null> {
+  try {
+    const since = new Date(Date.now() - RUN_WINDOW_MS).toISOString();
+    const { data } = await admin
+      .from("ai_runs")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("feature", "mail-understanding")
+      .gte("created_at", since)
+      .order("created_at", { ascending: false })
+      .limit(1);
+    const id = (data as Array<{ id: string }> | null)?.[0]?.id;
+    return id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function recordAssistantWrites(
+  admin: SupabaseClient,
+  userId: string,
+  messageGraphId: string,
+  writes: AssistantWrite[],
+): Promise<void> {
+  if (writes.length === 0) return;
+  try {
+    const aiRunId = await latestUnderstandingRun(admin, userId);
+    const rows: Array<Omit<AiRunWrite, "id" | "created_at" | "undone_at">> = writes.map((w, seq) => ({
+      user_id: userId,
+      ai_run_id: aiRunId,
+      request_id: null,
+      tool_call_id: messageGraphId,
+      tool_name: "emailAssistant",
+      source: "other",
+      seq,
+      table_name: w.table,
+      row_id: String(w.rowId).slice(0, 100),
+      action: w.action,
+      before_image: redactRow(w.table, w.before),
+      after_image: redactRow(w.table, w.after),
+      outcome: "ok",
+      error_class: null,
+      irreversible_reason: NOT_UNDOABLE.has(w.table) ? UNDO_EXCLUDED[w.table].slice(0, 300) : null,
+    }));
+    const { error } = await admin.from("ai_run_writes").insert(rows);
+    if (error) console.warn("[assistant-writes] ai_run_writes insert failed:", error.code ?? "", error.message);
+  } catch (err) {
+    console.warn("[assistant-writes] ai_run_writes insert threw:", err instanceof Error ? err.name : "unknown");
+  }
+}
