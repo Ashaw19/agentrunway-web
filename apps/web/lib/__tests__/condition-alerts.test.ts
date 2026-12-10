@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { alertDueAt, conditionAlertDue, sendConditionAlerts } from "@/lib/deals/condition-alerts";
+import { alertDueAt, alertTime, conditionAlertDue, sendConditionAlerts } from "@/lib/deals/condition-alerts";
+import { memorySupabase } from "./helpers/memory-supabase";
 
 describe("alertDueAt", () => {
   it("is 09:00 ADT the day before in March", () => {
@@ -37,64 +38,169 @@ describe("conditionAlertDue", () => {
   });
 });
 
-function fakeAdmin() {
-  const updates: Array<Record<string, unknown>> = [];
-  const condition = {
-    id: "c1", user_id: "u1", deal_file_id: "f1", kind: "inspection", label: "Home inspection",
-    status: "open", deadline: "2026-12-15", alert_sent_at: null,
+type Tables = Record<string, Array<Record<string, unknown>>>;
+
+function fakeAdmin(over: { condition?: Record<string, unknown>; source?: Record<string, unknown> | null } = {}) {
+  const tables: Tables = {
+    deal_conditions: [
+      {
+        id: "c1", user_id: "u1", deal_file_id: "f1", kind: "inspection", label: "Home inspection",
+        status: "open", deadline: "2026-12-15", alert_sent_at: null, source_document_id: "d1",
+        ...over.condition,
+      },
+    ],
+    deal_documents:
+      over.source === null ? [] : [{ id: "d1", user_id: "u1", deal_file_id: "f1", doc_type: "aps", ...over.source }],
+    deal_files: [{ id: "f1", user_id: "u1", transaction_id: "t1", pipeline_deal_id: null }],
+    transactions: [{ id: "t1", user_id: "u1", address: "12 Elm St" }],
   };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const chain = (table: string): any => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const q: any = {};
-    for (const m of ["select", "eq", "is", "not", "gte", "lte", "order", "limit"]) q[m] = () => q;
-    q.update = (patch: Record<string, unknown>) => { updates.push(patch); return q; };
-    q.maybeSingle = async () => ({
-      data: table === "deal_files" ? { transaction_id: "t1", pipeline_deal_id: null } : { address: "12 Elm St" },
-      error: null,
-    });
-    q.then = (res: (v: unknown) => unknown) =>
-      Promise.resolve(table === "deal_conditions" && updates.length === 0 ? { data: [condition], error: null } : { data: null, error: null }).then(res);
-    return q;
-  };
-  return { admin: { from: (t: string) => chain(t) } as never, updates };
+  const db = memorySupabase(tables);
+  const cond = () => tables.deal_conditions[0]!;
+  return { admin: db.client as never, cond, log: db.log };
 }
+
+type AlertArg = { at: Date; title: string; what: string };
+const alertArg = (create: ReturnType<typeof vi.fn>, i = 0) => (create.mock.calls[i] as unknown as [string, AlertArg])[1];
 
 describe("sendConditionAlerts", () => {
   const now = () => new Date("2026-12-14T14:00:00Z");
-  it("creates one alert and stamps alert_sent_at", async () => {
-    const { admin, updates } = fakeAdmin();
-    const create = vi.fn(async () => ({}) as never);
-    const r = await sendConditionAlerts(
-      { admin, now, tokenForUser: async () => "tok", createAlert: create },
+  const run = (admin: never, create: unknown, at: () => Date = now, token: string | null = "tok") =>
+    sendConditionAlerts(
+      { admin, now: at, tokenForUser: async () => token, createAlert: create as never },
       { deadlineMs: Number.MAX_SAFE_INTEGER },
     );
+
+  it("creates one alert and stamps alert_sent_at", async () => {
+    const { admin, cond } = fakeAdmin();
+    const create = vi.fn(async () => ({}) as never);
+    const r = await run(admin, create);
     expect(r).toEqual({ sent: 1, errors: 0 });
     expect(create).toHaveBeenCalledTimes(1);
-    const input = (create.mock.calls[0] as unknown as [string, { title: string; what: string }])[1];
+    const input = alertArg(create);
     expect(input.title).toBe("Home inspection condition due tomorrow");
     expect(input.what).toContain("12 Elm St");
     expect(input.what).toContain("15 Dec 2026");
-    expect(updates[0]).toHaveProperty("alert_sent_at");
+    expect(cond().alert_sent_at).toBe("2026-12-14T14:00:00.000Z");
   });
+
+  it("a 09:03 run sets the alert 5 minutes out, never in the past", async () => {
+    // 09:03 AST on 14 Dec 2026 is 13:03Z; the due time 09:00 has passed.
+    const { admin } = fakeAdmin();
+    const create = vi.fn(async () => ({}) as never);
+    await run(admin, create, () => new Date("2026-12-14T13:03:00Z"));
+    expect(alertArg(create).at.toISOString()).toBe("2026-12-14T13:08:00.000Z");
+  });
+
+  it("on the deadline day the title says due today", async () => {
+    const { admin } = fakeAdmin();
+    const create = vi.fn(async () => ({}) as never);
+    await run(admin, create, () => new Date("2026-12-15T15:00:00Z"));
+    const input = alertArg(create);
+    expect(input.title).toBe("Home inspection condition due today");
+    expect(input.what).toContain("is due 15 Dec 2026");
+    expect(input.at.toISOString()).toBe("2026-12-15T15:05:00.000Z");
+  });
+
+  it("an APS read at 20:00 the evening before alerts 5 minutes later, due tomorrow", async () => {
+    // 20:00 AST on 14 Dec 2026 is 00:00Z on 15 Dec.
+    const { admin } = fakeAdmin();
+    const create = vi.fn(async () => ({}) as never);
+    await run(admin, create, () => new Date("2026-12-15T00:00:00Z"));
+    const input = alertArg(create);
+    expect(input.at.toISOString()).toBe("2026-12-15T00:05:00.000Z");
+    expect(input.title).toBe("Home inspection condition due tomorrow");
+  });
+
+  it("alertTime keeps the 09:00 due time when the run is before it", () => {
+    expect(alertTime("2026-12-15", new Date("2026-12-14T12:00:00Z")).toISOString()).toBe("2026-12-14T13:00:00.000Z");
+  });
+
   it("skips a user with no Outlook connection and does not stamp", async () => {
-    const { admin, updates } = fakeAdmin();
+    const { admin, cond } = fakeAdmin();
     const create = vi.fn();
-    const r = await sendConditionAlerts(
-      { admin, now, tokenForUser: async () => null, createAlert: create as never },
-      { deadlineMs: Number.MAX_SAFE_INTEGER },
-    );
+    const r = await run(admin, create, now, null);
     expect(r).toEqual({ sent: 0, errors: 0 });
     expect(create).not.toHaveBeenCalled();
-    expect(updates).toHaveLength(0);
+    expect(cond().alert_sent_at).toBeNull();
   });
-  it("counts a Graph failure and does not stamp", async () => {
-    const { admin, updates } = fakeAdmin();
-    const r = await sendConditionAlerts(
-      { admin, now, tokenForUser: async () => "tok", createAlert: (async () => { throw new Error("boom"); }) as never },
-      { deadlineMs: Number.MAX_SAFE_INTEGER },
-    );
+
+  it("counts a Graph failure and clears the stamp so the next run retries", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { admin, cond, log } = fakeAdmin();
+    const r = await run(admin, async () => { throw new Error("boom"); });
     expect(r).toEqual({ sent: 0, errors: 1 });
-    expect(updates).toHaveLength(0);
+    expect(cond().alert_sent_at).toBeNull();
+    expect(log.map((w) => w.payload.alert_sent_at === null ? "clear" : "stamp")).toEqual(["stamp", "clear"]);
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it("stamps before creating the alert; another run that stamped first means no alert", async () => {
+    const { admin, cond } = fakeAdmin();
+    const create = vi.fn(async () => {
+      expect(cond().alert_sent_at).not.toBeNull();
+      return {} as never;
+    });
+    await run(admin, create);
+    expect(create).toHaveBeenCalledTimes(1);
+
+    // The lookup saw it unsent, but the stamp finds it already sent.
+    const second = fakeAdmin();
+    const realFrom = (second.admin as unknown as { from: (t: string) => unknown }).from;
+    let lookups = 0;
+    const racing = {
+      from: (t: string) => {
+        if (t === "deal_conditions" && lookups++ === 1) second.cond().alert_sent_at = "2026-12-14T13:59:00Z";
+        return realFrom(t);
+      },
+    };
+    const create2 = vi.fn(async () => ({}) as never);
+    const r = await run(racing as never, create2);
+    expect(r).toEqual({ sent: 0, errors: 0 });
+    expect(create2).not.toHaveBeenCalled();
+  });
+
+  it("no alert when the stamp fails", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const tables = fakeAdmin();
+    const failing = memorySupabase(
+      { deal_conditions: [{ ...tables.cond() }], deal_documents: [{ id: "d1", user_id: "u1", deal_file_id: "f1", doc_type: "aps" }] },
+      { writeError: () => ({ code: "XX", message: "down" }) },
+    );
+    const create = vi.fn();
+    const r = await run(failing.client as never, create);
+    expect(r).toEqual({ sent: 0, errors: 1 });
+    expect(create).not.toHaveBeenCalled();
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it("skips a condition whose APS was moved to another deal file", async () => {
+    const { admin, cond } = fakeAdmin({ source: { deal_file_id: "f2" } });
+    const create = vi.fn();
+    expect(await run(admin, create)).toEqual({ sent: 0, errors: 0 });
+    expect(create).not.toHaveBeenCalled();
+    expect(cond().alert_sent_at).toBeNull();
+  });
+
+  it("skips a condition whose source was retyped away from APS or amendment", async () => {
+    const { admin } = fakeAdmin({ source: { doc_type: "offer" } });
+    const create = vi.fn();
+    await run(admin, create);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("alerts a condition that came from an amendment", async () => {
+    const { admin } = fakeAdmin({ source: { doc_type: "amendment" } });
+    const create = vi.fn(async () => ({}) as never);
+    await run(admin, create);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips a condition with no source document, or whose source is gone", async () => {
+    for (const over of [{ condition: { source_document_id: null } }, { source: null }]) {
+      const { admin } = fakeAdmin(over);
+      const create = vi.fn();
+      await run(admin, create);
+      expect(create).not.toHaveBeenCalled();
+    }
   });
 });

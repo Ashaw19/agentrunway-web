@@ -1,16 +1,28 @@
 /**
  * Day-before alerts for open conditions. One Outlook calendar alert per
- * condition, at 09:00 Atlantic the day before its deadline, which pops up on
- * the phone. Sent only for an open condition with a deadline that has not
- * been alerted; alert_sent_at is stamped only after Outlook accepted the
- * alert, so a failure is retried on the next run. A user with no Outlook
- * connection is skipped silently. Nothing is ever emailed.
+ * condition, due from 09:00 Atlantic the day before its deadline, which pops
+ * up on the phone. The alert's time is never in the past: a run after 09:00
+ * (or a deadline read the evening before) sets it 5 minutes from now, and on
+ * the deadline day itself the title says "due today".
+ *
+ * Sent only for an open condition with a deadline that has not been alerted,
+ * and only while the Agreement of Purchase and Sale (or amendment) it came
+ * from is still an APS or amendment on the same deal file, so a document
+ * moved or retyped never alerts on the wrong deal. alert_sent_at is stamped
+ * first (only one run can stamp it), then the alert is created; if Outlook
+ * refuses, the stamp is cleared so the next run tries again. A user with no
+ * Outlook connection is skipped silently. Nothing is ever emailed.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CONDITION_KIND_LABELS, deadlineLabel } from "@agent-runway/core/lib/deal-documents/conditions";
 import { addDaysISO, atlanticISODate, atlanticWallClock } from "@agent-runway/core/lib/local-date";
 import type { DealCondition } from "@agent-runway/core/types/database";
 import type { createAlert } from "@/lib/microsoft/alert-calendar";
+
+/** The earliest alert time: 5 minutes from now, so the phone still pops it. */
+const MIN_LEAD_MS = 5 * 60 * 1000;
+/** Document types a condition comes from. */
+const SOURCE_TYPES = ["aps", "amendment"];
 
 /** 09:00 Atlantic on the day before the deadline, daylight saving aware. */
 export function alertDueAt(deadline: string): Date {
@@ -29,6 +41,16 @@ export function conditionAlertDue(
   if (c.status !== "open" || !c.deadline || c.alert_sent_at) return false;
   if (c.deadline < atlanticISODate(now)) return false;
   return now.getTime() >= alertDueAt(c.deadline).getTime();
+}
+
+/** When the alert pops: its due time, or 5 minutes from now when that has passed. */
+export function alertTime(deadline: string, now: Date): Date {
+  return new Date(Math.max(alertDueAt(deadline).getTime(), now.getTime() + MIN_LEAD_MS));
+}
+
+/** "Home inspection condition due today" on the deadline day, else "... due tomorrow". */
+export function alertTitle(label: string, deadline: string, now: Date): string {
+  return `${label} condition due ${deadline === atlanticISODate(now) ? "today" : "tomorrow"}`;
 }
 
 export interface ConditionAlertDeps {
@@ -65,6 +87,24 @@ async function dealInfo(admin: SupabaseClient, userId: string, dealFileId: strin
   return fallback;
 }
 
+/**
+ * True while the condition's source document is still an APS or amendment on
+ * the condition's own deal file. A condition with no source is never alerted.
+ */
+async function sourceStillOnFile(admin: SupabaseClient, c: DealCondition): Promise<boolean> {
+  if (!c.source_document_id) return false;
+  const { data, error } = await admin
+    .from("deal_documents")
+    .select("id")
+    .eq("id", c.source_document_id)
+    .eq("user_id", c.user_id)
+    .eq("deal_file_id", c.deal_file_id)
+    .in("doc_type", SOURCE_TYPES)
+    .maybeSingle();
+  if (error) throw new Error(`deal_documents: ${error.message}`);
+  return !!data;
+}
+
 export async function sendConditionAlerts(
   deps: ConditionAlertDeps,
   opts: { deadlineMs: number },
@@ -99,6 +139,7 @@ export async function sendConditionAlerts(
       if (!tokens.has(c.user_id)) tokens.set(c.user_id, await deps.tokenForUser(c.user_id));
       const token = tokens.get(c.user_id);
       if (!token) continue;
+      if (!(await sourceStillOnFile(deps.admin, c))) continue;
 
       const key = `${c.user_id}:${c.deal_file_id}`;
       let info = deals.get(key);
@@ -106,22 +147,40 @@ export async function sendConditionAlerts(
         info = await dealInfo(deps.admin, c.user_id, c.deal_file_id);
         deals.set(key, info);
       }
-      const label = c.label.trim() || CONDITION_KIND_LABELS[c.kind];
-      await deps.createAlert(token, {
-        at: alertDueAt(c.deadline as string),
-        title: `${label} condition due tomorrow`,
-        what: `${label} on ${info.name} is due ${deadlineLabel(c.deadline).replace(/^Due /, "")}. No Fulfillment or Waiver is on file yet.`,
-        arUrl: info.url,
-      });
-      const { error: stampError } = await deps.admin
+
+      // Stamp first: only the run that stamps it sends the alert.
+      const { data: stamped, error: stampError } = await deps.admin
         .from("deal_conditions")
         .update({ alert_sent_at: deps.now().toISOString() })
         .eq("id", c.id)
         .eq("user_id", c.user_id)
-        .is("alert_sent_at", null);
+        .is("alert_sent_at", null)
+        .select("id");
       if (stampError) {
         console.warn("[condition-alerts] stamping failed:", stampError.code ?? "", stampError.message);
         out.errors++;
+        continue;
+      }
+      if (!stamped?.length) continue;
+
+      const deadline = c.deadline as string;
+      const label = c.label.trim() || CONDITION_KIND_LABELS[c.kind];
+      try {
+        await deps.createAlert(token, {
+          at: alertTime(deadline, deps.now()),
+          title: alertTitle(label, deadline, deps.now()),
+          what: `${label} on ${info.name} is due ${deadlineLabel(deadline).replace(/^Due /, "")}. No Fulfillment or Waiver is on file yet.`,
+          arUrl: info.url,
+        });
+      } catch (err) {
+        // Not sent: clear the stamp so the next run tries again.
+        const { error: clearError } = await deps.admin
+          .from("deal_conditions")
+          .update({ alert_sent_at: null })
+          .eq("id", c.id)
+          .eq("user_id", c.user_id);
+        if (clearError) console.warn("[condition-alerts] clearing the stamp failed:", clearError.code ?? "", clearError.message);
+        throw err;
       }
       out.sent++;
     } catch (err) {
