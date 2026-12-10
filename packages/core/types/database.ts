@@ -2539,6 +2539,25 @@ export interface DealParty {
   updated_at:       string;
 }
 
+// ── Assistant flags (migration 00203) ───────────────────────────────────────
+// Written by the server only; the agent reads and dismisses them.
+
+export type AssistantFlagKind = "discrepancy" | "signing_link" | "unsure_match";
+export type AssistantFlagStatus = "open" | "dismissed";
+
+export interface AssistantFlag {
+  id:               string;
+  user_id:          string;
+  kind:             AssistantFlagKind;
+  deal_file_id:     string | null;
+  mail_message_id:  string | null;
+  title:            string;
+  details:          Record<string, unknown>;
+  status:           AssistantFlagStatus;
+  created_at:       string;
+  updated_at:       string;
+}
+
 // ── Mail intake (migration 00198) ───────────────────────────────────────────
 // Only the service role writes these tables; a signed-in user reads own rows.
 

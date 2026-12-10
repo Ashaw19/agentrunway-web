@@ -186,6 +186,13 @@ describe("actionUndoBlocker", () => {
     }
     expect(undoTableBlocker("ai_run_writes")).toMatch(/ledger/);
   });
+
+  it("the email assistant's people and flags can be undone; a filed document cannot", () => {
+    for (const t of ["work_contacts", "deal_parties", "assistant_flags"]) {
+      expect(undoTableBlocker(t), t).toBeNull();
+    }
+    expect(undoTableBlocker("deal_documents")).toMatch(/kept for the record.*Documents panel/);
+  });
 });
 
 describe("words", () => {

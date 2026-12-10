@@ -210,6 +210,15 @@ export const UNDO_TABLES: ReadonlySet<string> = new Set([
   "vehicle_odometer_readings",
   "mileage_places",
   "workflow_drafts",
+  // Email assistant backfill (00195, 00203). A created person or link or flag
+  // is undone by deleting it (own-row DELETE policy on the first two; undo
+  // runs as the agent). Deleting a work contact cascades its deal_parties
+  // rows; fn_ai_row_references counts deal_parties.work_contact_id, so undo
+  // is refused while a party row (the assistant's own, in the same call, is
+  // excluded) still points at it. No trigger writes another table.
+  "work_contacts",
+  "deal_parties",
+  "assistant_flags",
 ]);
 
 /**
@@ -236,6 +245,9 @@ export const UNDO_EXCLUDED: Readonly<Record<string, string>> = {
   statement_lines:
     "a statement line goes back with \"Back to review\" on Expenses → Imports, which also removes the expense it added",
   imported_statements: "an import is removed on Expenses → Imports",
+  // Deal documents (00195) are kept at least seven years: no DELETE policy.
+  deal_documents:
+    "a filed document is kept for the record; change its type or move it to another deal in the deal's Documents panel",
 };
 
 /** Why a table can't be undone, or null when it can. */
