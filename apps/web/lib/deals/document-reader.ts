@@ -265,6 +265,7 @@ function conditionDeadline(
 /**
  * Null when the deadline is more than 548 days after the document's date (or
  * the acceptance date when the document shows none). Kept when neither is known.
+ * Applies to condition deadlines and to an amendment's new dates.
  */
 function plausibleDeadline(deadline: string | null, from: string | null): string | null {
   if (!deadline || !from) return deadline;
@@ -286,8 +287,8 @@ function distinctLabel(kind: string, label: string, seen: Set<string>): string {
  * Shape-check the model's object, then keep only what the rules allow:
  * a known docType (else "other"), a one-line summary without em dashes,
  * real dates in 2000..2100, deadlines counted from acceptance recomputed,
- * no condition deadline over 548 days after the document's (or acceptance)
- * date, conditions with clause wording (at most 20, each
+ * no condition deadline or amended date over 548 days after the document's
+ * (or acceptance) date, conditions with clause wording (at most 20, each
  * kind and label distinct), and the lists that belong to the docType.
  */
 export function validateReading(raw: unknown): DocumentReading {
@@ -321,7 +322,7 @@ export function validateReading(raw: unknown): DocumentReading {
   const changes =
     docType === "amendment"
       ? r.changes
-          .filter((c) => dateOrNull(c.to) !== null)
+          .filter((c) => plausibleDeadline(dateOrNull(c.to), docDate ?? acceptanceDate) !== null)
           .slice(0, MAX_CONDITIONS)
           .map((c) => ({
             kind: c.kind,

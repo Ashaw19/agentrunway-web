@@ -87,7 +87,14 @@ class FakeDb implements ReadDocumentsDb {
     return this.docs
       .filter((d) => d.user_id === userId && d.deal_file_id === dealFileId && d.id !== exceptId && d.read_status === "read")
       .sort((a, b) => a.received_at.localeCompare(b.received_at))
-      .map((d) => ({ id: d.id, doc_date: d.doc_date, received_at: d.received_at, reading: d.reading }));
+      .map((d) => ({
+        id: d.id,
+        doc_type: d.doc_type,
+        doc_type_source: d.doc_type_source,
+        doc_date: d.doc_date,
+        received_at: d.received_at,
+        reading: d.reading,
+      }));
   }
   async insertFlag(row: Omit<AssistantFlag, "id" | "status" | "created_at" | "updated_at">) {
     if (this.flags.some((f) => f.user_id === row.user_id && f.kind === row.kind && f.title === row.title)) return null;
@@ -306,7 +313,7 @@ describe("runDocumentReading", () => {
     ]);
   });
 
-  it("(d) a type the agent chose stays, but the conditions are still written", async () => {
+  it("(d) a type the agent chose stays, and decides what the read does: an offer writes no conditions", async () => {
     db.docs.push(doc("aps-1", { doc_type: "offer", doc_type_source: "user" }));
     readings.set("aps-1.pdf", APS);
 
@@ -314,7 +321,85 @@ describe("runDocumentReading", () => {
 
     expect(db.docs[0]!.doc_type).toBe("offer");
     expect(db.docs[0]!.read_status).toBe("read");
+    expect(db.docs[0]!.summary).toBe(APS.summary);
+    expect(db.conds).toHaveLength(0);
+  });
+
+  it("a document the agent typed as an APS writes the conditions the model read", async () => {
+    db.docs.push(doc("aps-1", { doc_type: "aps", doc_type_source: "user" }));
+    readings.set("aps-1.pdf", { ...APS, docType: "offer" });
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.docs[0]!.doc_type).toBe("aps");
     expect(db.conds).toHaveLength(2);
+  });
+
+  it("a document the agent typed as other, read as a waiver, closes nothing", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("note-1", { received_at: "2026-03-01T11:00:00Z", doc_type: "other", doc_type_source: "user" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set("note-1.pdf", WAIVER);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.docs[1]).toMatchObject({ doc_type: "other", read_status: "read" });
+    expect(db.conds.every((c) => c.status === "open")).toBe(true);
+  });
+
+  it("a stored waiver reading on a document the agent typed as other closes nothing when the APS is read", async () => {
+    db.docs.push(doc("note-1", { received_at: "2026-03-01T10:00:00Z", doc_type: "other", doc_type_source: "user" }));
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T11:00:00Z" }));
+    readings.set("note-1.pdf", WAIVER);
+    readings.set("aps-1.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds).toHaveLength(2);
+    expect(db.conds.every((c) => c.status === "open")).toBe(true);
+  });
+
+  it("a document the agent typed as an amendment, read as an APS, takes the amendment path", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("amend-1", { received_at: "2026-03-02T10:00:00Z", doc_type: "amendment", doc_type_source: "user" }));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 1 });
+    readings.set(
+      "amend-1.pdf",
+      reading({
+        docType: "aps",
+        conditions: [{ ...APS.conditions[1]!, label: "Mortgage", deadline: "2026-03-30" }],
+        changes: [
+          { kind: "inspection", label: "Home inspection", field: "deadline", from: "2026-03-10", to: "2026-03-14", quote: "Extended to March 14." },
+        ],
+      }),
+    );
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 1 });
+
+    expect(db.docs[1]!.doc_type).toBe("amendment");
+    // Its change is applied, with its flag.
+    expect(db.conds.find((c) => c.kind === "inspection")!.deadline).toBe("2026-03-14");
+    expect(db.flags).toHaveLength(1);
+    // Its condition matches by label only (an amendment adds), never the APS's financing row by kind alone.
+    expect(db.conds.find((c) => c.label === "Financing")!.deadline).toBe("2026-03-12");
+    expect(db.conds.find((c) => c.label === "Mortgage")).toMatchObject({ source_document_id: "amend-1", deadline: "2026-03-30" });
+  });
+
+  it("a stored amendment the agent typed as such re-applies when the APS is read, though the model read it as other", async () => {
+    db.docs.push(doc("amend-1", { received_at: "2026-03-01T10:00:00Z", doc_type: "amendment", doc_type_source: "user" }));
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T11:00:00Z" }));
+    readings.set("amend-1.pdf", {
+      ...reading({ docType: "other" }),
+      changes: [
+        { kind: "inspection", label: "Home inspection", field: "deadline", from: "2026-03-10", to: "2026-03-14", quote: "Extended." },
+      ],
+    });
+    readings.set("aps-1.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.find((c) => c.kind === "inspection")!.deadline).toBe("2026-03-14");
   });
 
   it("(e) a Word document is skipped without a model call", async () => {

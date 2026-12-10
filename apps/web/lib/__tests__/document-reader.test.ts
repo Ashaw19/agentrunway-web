@@ -258,6 +258,19 @@ describe("validateReading", () => {
     expect(at("2027-08-23").clauseQuote).toContain("home inspection");
   });
 
+  it("drops an amendment change whose new date is more than 548 days after the document's date", () => {
+    const change = (to: string) => ({ kind: "inspection", label: "Home inspection", field: "deadline", from: null, to, quote: "Extended." });
+    // docDate 2026-02-20 + 548 days = 2027-08-22; acceptance 2026-03-02 + 548 = 2027-09-01.
+    const r = validateReading(raw({ docType: "amendment", changes: [change("2027-08-22"), change("2027-08-23")] }));
+    expect(r.changes.map((c) => c.to)).toEqual(["2027-08-22"]);
+    const byAcceptance = validateReading(
+      raw({ docType: "amendment", docDate: null, acceptanceDate: "2026-03-02", changes: [change("2027-09-01"), change("2027-09-02")] }),
+    );
+    expect(byAcceptance.changes.map((c) => c.to)).toEqual(["2027-09-01"]);
+    const unknown = validateReading(raw({ docType: "amendment", docDate: null, changes: [change("2030-01-01")] }));
+    expect(unknown.changes.map((c) => c.to)).toEqual(["2030-01-01"]);
+  });
+
   it("uses the acceptance date when the document has no date, and keeps the deadline when neither is known", () => {
     const at = (deadline: string, over: Record<string, unknown>) =>
       validateReading(raw({ ...over, conditions: [condition({ deadline, deadlineText: null })] })).conditions[0]!.deadline;

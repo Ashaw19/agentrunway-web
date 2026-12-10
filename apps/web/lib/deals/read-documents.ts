@@ -14,6 +14,10 @@
  * APS's conditions re-applies the deadline changes of every amendment already
  * read on the file (oldest first, no flags), then every waiver.
  *
+ * What a read does follows the document's type: the one the agent chose when
+ * they chose one (doc_type_source "user"), else the one the model read. A
+ * stored reading of another document on the file follows the same rule.
+ *
  * Skipped without a model call: a file type the reader doesn't take, an
  * image over 5 MB or a PDF over 20 MB (the model's own limits). A user at
  * the daily cap waits for tomorrow. No read starts with under 90 seconds left
@@ -71,6 +75,8 @@ export type NewFlag = Omit<AssistantFlag, "id" | "status" | "created_at" | "upda
 /** A read document on the file and the reading stored with it. */
 export type StoredReading = {
   id: string;
+  doc_type: string;
+  doc_type_source: DealDocument["doc_type_source"];
   doc_date: string | null;
   received_at: string;
   reading: Record<string, unknown> | null;
@@ -222,7 +228,7 @@ export function supabaseReadDocumentsDb(admin: SupabaseClient): ReadDocumentsDb 
     async readDocumentsOnFile(userId, dealFileId, exceptId) {
       const { data, error } = await admin
         .from("deal_documents")
-        .select("id, doc_date, reading, received_at")
+        .select("id, doc_type, doc_type_source, doc_date, reading, received_at")
         .eq("user_id", userId)
         .eq("deal_file_id", dealFileId)
         .eq("read_status", "read")
@@ -259,9 +265,26 @@ const KINDS = new Set<string>(DEAL_CONDITION_KINDS);
 type Satisfy = DocumentReading["satisfies"][number];
 type Change = DocumentReading["changes"][number];
 
-/** The satisfies list of a stored reading that is a Fulfillment and/or Waiver, else []. */
-function storedSatisfies(reading: Record<string, unknown> | null): Satisfy[] {
-  if (!reading || reading.docType !== "fulfillment_waiver" || !Array.isArray(reading.satisfies)) return [];
+/**
+ * What a document is for its conditions: the type the agent chose when they
+ * chose one, else the type the model read, except that a reading of "other"
+ * leaves the type the document was filed with (it never retypes to other).
+ */
+export function effectiveDocType(
+  doc: Pick<DealDocument, "doc_type" | "doc_type_source">,
+  readType: unknown,
+): string {
+  if (doc.doc_type_source === "user") return doc.doc_type;
+  return typeof readType === "string" && readType !== OTHER_DOC_TYPE ? readType : doc.doc_type;
+}
+
+/** The type of another read document on the file, by the same rule. */
+const storedType = (o: StoredReading) => effectiveDocType(o, o.reading?.docType);
+
+/** The satisfies list of a stored reading of a Fulfillment and/or Waiver, else []. */
+function storedSatisfies(o: StoredReading): Satisfy[] {
+  const reading = o.reading;
+  if (!reading || storedType(o) !== "fulfillment_waiver" || !Array.isArray(reading.satisfies)) return [];
   return (reading.satisfies as unknown[]).flatMap((s) => {
     const x = s as { kind?: unknown; label?: unknown; outcome?: unknown } | null;
     if (!x || typeof x.kind !== "string" || !KINDS.has(x.kind)) return [];
@@ -270,9 +293,10 @@ function storedSatisfies(reading: Record<string, unknown> | null): Satisfy[] {
   });
 }
 
-/** The changes list of a stored reading that is an amendment, else []. */
-function storedChanges(reading: Record<string, unknown> | null): Change[] {
-  if (!reading || reading.docType !== "amendment" || !Array.isArray(reading.changes)) return [];
+/** The changes list of a stored reading of an amendment, else []. */
+function storedChanges(o: StoredReading): Change[] {
+  const reading = o.reading;
+  if (!reading || storedType(o) !== "amendment" || !Array.isArray(reading.changes)) return [];
   return (reading.changes as unknown[]).flatMap((c) => {
     const x = c as { kind?: unknown; label?: unknown; from?: unknown; to?: unknown; quote?: unknown } | null;
     if (!x || typeof x.kind !== "string" || !KINDS.has(x.kind)) return [];
@@ -472,10 +496,12 @@ async function processDocument(
   let added = 0;
   try {
     const satisfiedOn = (d: string | null) => d ?? atlanticISODate(readAt);
-    if (reading.docType === "aps" || reading.docType === "amendment") {
+    // A type the agent chose decides what the read does, not the model's.
+    const docType = effectiveDocType(doc, reading.docType);
+    if (docType === "aps" || docType === "amendment") {
       const conds = await db.conditions(userId, doc.deal_file_id);
       const others = await db.readDocumentsOnFile(userId, doc.deal_file_id, doc.id);
-      if (reading.docType === "amendment") {
+      if (docType === "amendment") {
         // Changes first, so a moved deadline raises its flag even when the
         // amendment also lists the condition with its new date.
         await applyChanges(db, doc, reading.changes, conds, writes, true);
@@ -483,16 +509,16 @@ async function processDocument(
       } else {
         // The amendments already read win over the APS, oldest first.
         const amended = others
-          .filter((o) => storedChanges(o.reading).length > 0)
+          .filter((o) => storedChanges(o).length > 0)
           .sort(amendmentOrder)
-          .flatMap((o) => storedChanges(o.reading));
+          .flatMap((o) => storedChanges(o));
         added = await upsertConditions(db, doc, withAmendedDeadlines(reading.conditions, amended), conds, writes, true);
         await applyChanges(db, doc, amended, conds, writes, false);
       }
       for (const w of others) {
-        await applySatisfies(db, userId, conds, storedSatisfies(w.reading), w.id, satisfiedOn(w.doc_date), writes);
+        await applySatisfies(db, userId, conds, storedSatisfies(w), w.id, satisfiedOn(w.doc_date), writes);
       }
-    } else if (reading.docType === "fulfillment_waiver" && reading.satisfies.length > 0) {
+    } else if (docType === "fulfillment_waiver" && reading.satisfies.length > 0) {
       const conds = await db.conditions(userId, doc.deal_file_id);
       await applySatisfies(db, userId, conds, reading.satisfies, doc.id, satisfiedOn(reading.docDate), writes);
     }
