@@ -52,7 +52,7 @@ class FakeDb implements ReadDocumentsDb {
   }
   async document(userId: string, id: string) {
     const d = this.docs.find((x) => x.id === id && x.user_id === userId);
-    return d ? { deal_file_id: d.deal_file_id, doc_type: d.doc_type, doc_type_source: d.doc_type_source } : null;
+    return d ? { deal_file_id: d.deal_file_id, doc_type: d.doc_type, doc_type_source: d.doc_type_source, file_name: d.file_name } : null;
   }
   async retypeDocument(userId: string, id: string, docType: string) {
     const d = this.docs.find((x) => x.id === id && x.user_id === userId);
@@ -116,6 +116,11 @@ class FakeDb implements ReadDocumentsDb {
   }
   async dealAddress(_userId: string, dealFileId: string) {
     return this.addresses[dealFileId] ?? null;
+  }
+  async openFlags(userId: string, kind: string, dealFileIds: string[]) {
+    return this.flags
+      .filter((f) => f.user_id === userId && f.kind === kind && f.status === "open" && dealFileIds.includes(f.deal_file_id ?? ""))
+      .map((f) => ({ ...f }));
   }
   async insertFlag(row: Omit<AssistantFlag, "id" | "status" | "created_at" | "updated_at">) {
     if (this.flags.some((f) => f.user_id === row.user_id && f.kind === row.kind && f.title === row.title)) return null;
@@ -1225,8 +1230,8 @@ describe("runDocumentReading", () => {
     expect(db.docs.map((d) => d.read_status)).toEqual(["failed", "failed"]);
     expect(db.conds).toEqual(before);
     expect(db.flags.slice(-2).map((f) => f.title)).toEqual([
-      "Couldn't re-read aps-1.pdf. Its conditions are frozen until it's read again. Open the document and change its type to read it again.",
-      "Couldn't re-read amend-1.pdf. Its conditions are frozen until it's read again. Open the document and change its type to read it again.",
+      "Couldn't re-read aps-1.pdf. Its conditions are frozen until it's read again. Open the deal and press Read again on that document.",
+      "Couldn't re-read amend-1.pdf. Its conditions are frozen until it's read again. Open the deal and press Read again on that document.",
     ]);
     db.docs.push(doc("offer-1", { received_at: "2026-03-06T10:00:00Z" }));
     readings.set("offer-1.pdf", reading({ docType: "offer", coSigned: false, conditions: [APS.conditions[0]!] }));
@@ -1340,11 +1345,12 @@ describe("runDocumentReading", () => {
     expect(db.flags.map((f) => f.title)).toEqual([
       "No signed agreement found after re-reading aps-1.pdf. Check that it is signed.",
     ]);
+    // The flag is saved before the conditions are replaced.
     expect(since().map((r) => r.table_name)).toEqual([
       "deal_documents",
-      "deal_conditions",
-      "deal_conditions",
       "assistant_flags",
+      "deal_conditions",
+      "deal_conditions",
     ]);
   });
 
@@ -1689,5 +1695,81 @@ describe("runDocumentReading", () => {
     expect(res).toMatchObject({ read: 1, conditions: 0 });
     expect(db.conds).toHaveLength(0);
     expect(onFile).not.toHaveBeenCalled();
+  });
+
+  // ── Read again; replacement flags never lost ──
+
+  it("a flag that can't be saved leaves the conditions unreplaced; the retry replaces and flags", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    Object.assign(db.docs[0]!, { read_status: "pending" });
+    readings.set("aps-1.pdf", { ...APS, coSigned: false, acceptanceDate: null });
+    const insert = db.insertFlag.bind(db);
+    let fail = true;
+    db.insertFlag = async (row) => {
+      if (fail) {
+        fail = false;
+        throw new Error("db down");
+      }
+      return insert(row);
+    };
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    expect(db.conds.map((c) => c.status)).toEqual(["open", "open"]);
+    expect(db.docs[0]!.read_status).toBe("pending");
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    expect(db.conds.map((c) => c.status)).toEqual(["replaced", "replaced"]);
+    expect(db.flags.map((f) => f.title)).toEqual([NO_SIGNED("aps-1.pdf")]);
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it("a document read at last dismisses its read-failure flags on the deal, and no others", async () => {
+    const flag = (id: string, title: string): AssistantFlag => ({
+      id, user_id: USER, kind: "document_change", deal_file_id: FILE, mail_message_id: null, title,
+      details: {}, status: "open", created_at: "", updated_at: "",
+    });
+    db.flags.push(
+      flag("f1", "Couldn't re-read aps-1.pdf. Its conditions are frozen until it's read again. Open the deal and press Read again on that document."),
+      flag("f2", "Couldn't finish reading aps-1.pdf. Its conditions may be out of date. (12 Elm St)"),
+      flag("f3", "Couldn't re-read other.pdf. Its conditions are frozen until it's read again. Open the deal and press Read again on that document."),
+    );
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.flags.map((f) => [f.id, f.status])).toEqual([
+      ["f1", "dismissed"],
+      ["f2", "dismissed"],
+      ["f3", "open"],
+    ]);
+    const rows = ledgerRows().filter((r) => r.table_name === "assistant_flags");
+    expect(rows.map((r) => [r.row_id, r.action])).toEqual([
+      ["f1", "update"],
+      ["f2", "update"],
+    ]);
+  });
+
+  it("when the address-suffixed title is another deal's too, the deal id suffix is used; no other deal's flag moves", async () => {
+    const FILE2 = "f2000000-0000-4000-8000-0000000000f2";
+    const FILE3 = "f3000000-0000-4000-8000-0000000000f3";
+    db.addresses[FILE2] = "12 Elm St";
+    db.addresses[FILE3] = "12 Elm St";
+    db.docs.push(doc("d-1", { file_name: "APS.pdf", received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("d-2", { file_name: "APS.pdf", deal_file_id: FILE2, received_at: "2026-03-02T10:00:00Z" }));
+    db.docs.push(doc("d-3", { file_name: "APS.pdf", deal_file_id: FILE3, received_at: "2026-03-03T10:00:00Z" }));
+    readings.set("APS.pdf", DRAFT);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    const misread = "APS.pdf looks accepted but wasn't read as signed by both sides. Check it.";
+    expect(db.flags.map((f) => [f.title, f.deal_file_id, f.status])).toEqual([
+      [misread, FILE, "open"],
+      [`${misread} (12 Elm St)`, FILE2, "open"],
+      [`${misread} (deal f3000000)`, FILE3, "open"],
+    ]);
   });
 });

@@ -134,7 +134,10 @@ export interface ReadDocumentsDb {
   /** False when no row changed (with onlyIfPending: another run got there first). */
   updateDocument(userId: string, id: string, patch: Record<string, unknown>, onlyIfPending: boolean): Promise<boolean>;
   /** The document's deal file and type as they are now, or null when it is gone. */
-  document(userId: string, id: string): Promise<Pick<DealDocument, "deal_file_id" | "doc_type" | "doc_type_source"> | null>;
+  document(
+    userId: string,
+    id: string,
+  ): Promise<Pick<DealDocument, "deal_file_id" | "doc_type" | "doc_type_source" | "file_name"> | null>;
   /** Sets doc_type only while doc_type_source is still "assistant"; false when the agent retyped it. */
   retypeDocument(userId: string, id: string, docType: string): Promise<boolean>;
   /** Andrew's side on the deal file's transaction or pipeline deal; "both" when unknown. */
@@ -155,6 +158,8 @@ export interface ReadDocumentsDb {
   updateFlag(userId: string, id: string, patch: Partial<Pick<AssistantFlag, "status" | "details" | "deal_file_id">>): Promise<AssistantFlag>;
   /** The deal file's transaction or pipeline deal address, or null. */
   dealAddress(userId: string, dealFileId: string): Promise<string | null>;
+  /** The user's open flags of this kind on these deal files. */
+  openFlags(userId: string, kind: AssistantFlag["kind"], dealFileIds: string[]): Promise<AssistantFlag[]>;
 }
 
 export interface ReadDocumentsDeps {
@@ -226,12 +231,12 @@ export function supabaseReadDocumentsDb(admin: SupabaseClient): ReadDocumentsDb 
     async document(userId, id) {
       const { data, error } = await admin
         .from("deal_documents")
-        .select("deal_file_id, doc_type, doc_type_source")
+        .select("deal_file_id, doc_type, doc_type_source, file_name")
         .eq("id", id)
         .eq("user_id", userId)
         .maybeSingle();
       fail("deal_documents", error);
-      return (data as Pick<DealDocument, "deal_file_id" | "doc_type" | "doc_type_source"> | null) ?? null;
+      return (data as Pick<DealDocument, "deal_file_id" | "doc_type" | "doc_type_source" | "file_name"> | null) ?? null;
     },
     async retypeDocument(userId, id, docType) {
       const { data, error } = await admin
@@ -342,13 +347,23 @@ export function supabaseReadDocumentsDb(admin: SupabaseClient): ReadDocumentsDb 
       return address ? address.slice(0, 80) : null;
     },
     async insertFlag(row) {
-      // The unique index is (user_id, kind, mail_message_id, title) NULLS NOT DISTINCT.
-      const { data, error } = await admin
-        .from("assistant_flags")
-        .upsert(row, { onConflict: "user_id,kind,mail_message_id,title", ignoreDuplicates: true })
-        .select();
+      // The unique index is (user_id, kind, mail_message_id, title) NULLS NOT DISTINCT:
+      // a flag already there is a 23505, so nothing is added.
+      const { data, error } = await admin.from("assistant_flags").insert(row).select();
+      if (error?.code === "23505") return null;
       fail("assistant_flags insert", error);
       return ((data ?? []) as AssistantFlag[])[0] ?? null;
+    },
+    async openFlags(userId, kind, dealFileIds) {
+      const { data, error } = await admin
+        .from("assistant_flags")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("kind", kind)
+        .eq("status", "open")
+        .in("deal_file_id", dealFileIds);
+      fail("assistant_flags", error);
+      return (data ?? []) as AssistantFlag[];
     },
   };
 }
@@ -603,6 +618,10 @@ async function processDocument(
     const current = await db.document(userId, doc.id);
     // Deleted while it was being read: nothing to apply.
     if (current) added = await applyReading(db, doc, { ...doc, ...current }, reading, writes, atlanticISODate(readAt));
+    // Read at last: its read-failure flags are done with.
+    await dismissReadFailureFlags(db, doc, [doc.deal_file_id, current?.deal_file_id], writes).catch((err) =>
+      console.warn("[read-documents] clearing failure flags:", err instanceof Error ? err.message : "unknown"),
+    );
   } catch (err) {
     // Put the document back in the queue so the next run writes its conditions.
     console.warn("[read-documents] conditions failed:", err instanceof Error ? err.message : "unknown");
@@ -625,6 +644,9 @@ async function processDocument(
 
 /** The deal file a recompute works on. */
 type FileRef = Pick<DealCondition, "user_id" | "deal_file_id">;
+
+/** The document a flag is about, on the deal file it goes on. */
+type FlagTarget = Pick<PendingDocument, "id" | "user_id" | "deal_file_id" | "file_name">;
 
 /** The governing APS and its eligible amendments, oldest first. */
 type Governing = { aps: OnFile; amendments: OnFile[] };
@@ -726,7 +748,7 @@ async function afterFailedReRead(
         db,
         doc,
         `Couldn't re-read ${titleName(doc.file_name)}. Its conditions are frozen until it's read again. ` +
-          "Open the document and change its type to read it again.",
+          "Open the deal and press Read again on that document.",
         {},
         writes,
       );
@@ -735,6 +757,28 @@ async function afterFailedReRead(
     await recomputeFromStored(deps.admin, doc.user_id, doc.deal_file_id, doc.id, { db, now: deps.now() });
   } catch (err) {
     console.warn("[read-documents] after a failed re-read:", err instanceof Error ? err.message : "unknown");
+  }
+}
+
+/** The read-failure flags' titles for a document, without any deal suffix. */
+const readFailureTitles = (fileName: string) => [
+  `Couldn't re-read ${titleName(fileName)}. `,
+  `Couldn't finish reading ${titleName(fileName)}. `,
+];
+
+/** Dismisses the open read-failure flags of a document that has now been read. */
+async function dismissReadFailureFlags(
+  db: ReadDocumentsDb,
+  doc: PendingDocument,
+  dealFileIds: Array<string | undefined>,
+  writes: AssistantWrite[],
+): Promise<void> {
+  const ids = [...new Set(dealFileIds.filter((x): x is string => !!x))];
+  const prefixes = readFailureTitles(doc.file_name);
+  for (const f of await db.openFlags(doc.user_id, "document_change", ids)) {
+    if (!prefixes.some((p) => f.title.startsWith(p))) continue;
+    const updated = await db.updateFlag(doc.user_id, f.id, { status: "dismissed" });
+    writes.push({ table: "assistant_flags", rowId: f.id, action: "update", before: { ...f }, after: { ...updated } });
   }
 }
 
@@ -773,7 +817,8 @@ async function flagMisread(
 /**
  * Works a deal file's conditions out again from the readings already stored,
  * with no model call: after the agent retypes or moves a document. Nothing
- * while the file is held, and no flags (the agent made the change). Writes go
+ * while the file is held. With no signed agreement left, open conditions
+ * replaced raise the same flag as a read, naming `documentId`. Writes go
  * to the AI activity ledger under "doc:<documentId>" when given, else
  * "file:<dealFileId>", part "reading".
  */
@@ -789,9 +834,16 @@ export async function recomputeFromStored(
   if (fileHeld(stored)) return;
   const others = stored.filter(countsForAgreement);
   const writes: AssistantWrite[] = [];
+  // The document the agent changed names the flag when no signed agreement is left.
+  const changed = documentId ? await db.document(userId, documentId) : null;
+  const flagFor: FlagTarget | null =
+    changed && documentId
+      ? { id: documentId, user_id: userId, deal_file_id: dealFileId, file_name: changed.file_name }
+      : null;
   await settleConditions(db, { user_id: userId, deal_file_id: dealFileId }, others.map((o) => onFileOf(o)), others, writes, {
     today: atlanticISODate(opts.now ?? new Date()),
     justRead: null,
+    flagFor,
     previous: null,
   });
   await recordAssistantWrites(admin, userId, documentId ? `doc:${documentId}` : `file:${dealFileId}`, "reading", writes);
@@ -809,7 +861,7 @@ async function settleConditions(
   onFile: OnFile[],
   others: StoredReading[],
   writes: AssistantWrite[],
-  opts: { today: string; justRead: PendingDocument | null; previous: Governing | null },
+  opts: { today: string; justRead: PendingDocument | null; flagFor?: FlagTarget | null; previous: Governing | null },
 ): Promise<{ added: number; governing: Governing | null; flagged: boolean }> {
   const governing = governingDocuments(onFile);
   const conds = await db.conditions(file.user_id, file.deal_file_id);
@@ -820,8 +872,11 @@ async function settleConditions(
   const written = governing
     ? await writeGoverningConditions(db, file, governing, conds, waivers, writes, opts.justRead)
     : { added: 0, rowIds: new Set<string>() };
-  const replaced = await replaceUnclaimed(db, file.user_id, conds, written.rowIds, writes);
-  const flagged = opts.justRead ? await flagDropped(db, opts.justRead, opts.previous, governing, replaced, writes) : false;
+  // Flags first: if one can't be saved, nothing is replaced yet and the retry flags again.
+  const unclaimed = conds.filter((c) => c.status !== "replaced" && !written.rowIds.has(c.id));
+  const flagFor = opts.flagFor ?? opts.justRead;
+  const flagged = flagFor ? await flagDropped(db, flagFor, opts.previous, governing, unclaimed, writes) : false;
+  await replaceUnclaimed(db, file.user_id, conds, written.rowIds, writes);
   for (const w of waivers) await applySatisfies(db, file.user_id, conds, w.satisfies, w.id, w.on, writes);
   return { added: written.added, governing, flagged };
 }
@@ -861,43 +916,43 @@ const titleName = (fileName: string) => fileName.replace(/\s+/g, " ").trim().sli
  * user, kind and title, so when this one is already there: on this deal, a
  * dismissed one opens again with the new details (an open one stays as it
  * is); on another deal, this deal gets its own, its title ending in the
- * deal's address (else a short deal file id).
+ * deal's address, else (no address, or that title is another deal's too) a
+ * short deal file id. Another deal's flag is never moved or reopened.
  */
 async function raiseDocFlag(
   db: ReadDocumentsDb,
-  doc: PendingDocument,
+  doc: FlagTarget,
   title: string,
   details: Record<string, unknown>,
   writes: AssistantWrite[],
-  suffixed = false,
 ): Promise<void> {
   const full = { documentId: doc.id, fileName: doc.file_name, ...details };
-  const flag = await db.insertFlag({
-    user_id: doc.user_id,
-    kind: "document_change",
-    deal_file_id: doc.deal_file_id,
-    mail_message_id: null,
-    title,
-    details: full,
-  });
-  if (flag) {
-    writes.push({ table: "assistant_flags", rowId: flag.id, action: "insert", before: null, after: { ...flag } });
-    return;
-  }
-  const existing = await db.findFlag(doc.user_id, "document_change", title);
-  if (!existing) return;
-  if (existing.deal_file_id === doc.deal_file_id || existing.deal_file_id === null || suffixed) {
-    if (existing.status === "open" && existing.deal_file_id === doc.deal_file_id) return;
-    const reopened = await db.updateFlag(doc.user_id, existing.id, {
-      status: "open",
-      details: full,
+  /** True when the flag is in place on this deal under `t`; false when `t` is another deal's. */
+  const place = async (t: string): Promise<boolean> => {
+    const flag = await db.insertFlag({
+      user_id: doc.user_id,
+      kind: "document_change",
       deal_file_id: doc.deal_file_id,
+      mail_message_id: null,
+      title: t,
+      details: full,
     });
+    if (flag) {
+      writes.push({ table: "assistant_flags", rowId: flag.id, action: "insert", before: null, after: { ...flag } });
+      return true;
+    }
+    const existing = await db.findFlag(doc.user_id, "document_change", t);
+    if (!existing) return true;
+    if (existing.deal_file_id !== null && existing.deal_file_id !== doc.deal_file_id) return false;
+    if (existing.status === "open" && existing.deal_file_id === doc.deal_file_id) return true;
+    const reopened = await db.updateFlag(doc.user_id, existing.id, { status: "open", details: full, deal_file_id: doc.deal_file_id });
     writes.push({ table: "assistant_flags", rowId: existing.id, action: "update", before: { ...existing }, after: { ...reopened } });
-    return;
-  }
-  const where = (await db.dealAddress(doc.user_id, doc.deal_file_id)) ?? `deal ${doc.deal_file_id.slice(0, 8)}`;
-  await raiseDocFlag(db, doc, `${title} (${where})`, details, writes, true);
+    return true;
+  };
+  if (await place(title)) return;
+  const address = await db.dealAddress(doc.user_id, doc.deal_file_id);
+  if (address && (await place(`${title} (${address})`))) return;
+  await place(`${title} (deal ${doc.deal_file_id.slice(0, 8)})`);
 }
 
 /**
@@ -910,7 +965,7 @@ async function raiseDocFlag(
  */
 async function flagDropped(
   db: ReadDocumentsDb,
-  doc: PendingDocument,
+  doc: FlagTarget,
   previous: Governing | null,
   governing: Governing | null,
   replaced: DealCondition[],

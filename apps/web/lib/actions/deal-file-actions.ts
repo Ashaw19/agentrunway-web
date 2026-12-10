@@ -178,14 +178,14 @@ async function ownDocument(
   supabase: Awaited<ReturnType<typeof createClient>>,
   userId: string,
   documentId: string,
-): Promise<{ doc_type: string; deal_file_id: string; read_status: string } | null> {
+): Promise<{ doc_type: string; deal_file_id: string } | null> {
   const { data } = await supabase
     .from("deal_documents")
-    .select("doc_type, deal_file_id, read_status")
+    .select("doc_type, deal_file_id")
     .eq("id", documentId)
     .eq("user_id", userId)
     .maybeSingle();
-  return (data as { doc_type: string; deal_file_id: string; read_status: string } | null) ?? null;
+  return (data as { doc_type: string; deal_file_id: string } | null) ?? null;
 }
 
 /**
@@ -268,10 +268,7 @@ export async function setDealDocType(documentId: string, docType: string): Promi
       .eq("user_id", me.userId)
       .select("id");
     if (error || !data?.length) return FAILED("change the document type");
-    const changed = before.doc_type !== docType && (CONDITION_DOC_TYPES.has(before.doc_type) || CONDITION_DOC_TYPES.has(docType));
-    // A document whose reading failed is read again whenever its type is set,
-    // the same type included: the frozen-file flag says to do this.
-    if (changed || before.read_status === "failed") {
+    if (before.doc_type !== docType && (CONDITION_DOC_TYPES.has(before.doc_type) || CONDITION_DOC_TYPES.has(docType))) {
       // The type changed what the document means for its conditions: read it again.
       try {
         const admin = createAdminClient();
@@ -292,6 +289,25 @@ export async function setDealDocType(documentId: string, docType: string): Promi
     return { ok: true };
   } catch {
     return FAILED("change the document type");
+  }
+}
+
+/**
+ * Reads the document again, keeping its type: back in the read queue with
+ * all its attempts (the "Read again" button, and what a frozen-file flag
+ * asks for).
+ */
+export async function readDocumentAgain(documentId: string): Promise<ActionResult> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    if (typeof documentId !== "string") return FAILED("read the document again");
+    const own = await ownDocument(me.supabase, me.userId, documentId);
+    if (!own) return FAILED("read the document again");
+    await requeueDocument(createAdminClient(), me.userId, documentId);
+    return { ok: true };
+  } catch {
+    return FAILED("read the document again");
   }
 }
 

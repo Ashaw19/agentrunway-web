@@ -34,7 +34,7 @@ vi.mock("@agent-runway/core/lib/deal-documents/deal-files", async (orig) => ({
     tables.deal_files!.find((f) => f.transaction_id === ref.transactionId || f.pipeline_deal_id === ref.pipelineDealId),
 }));
 
-import { getDealFile, moveDealDocument, setDealDocType } from "@/lib/actions/deal-file-actions";
+import { getDealFile, moveDealDocument, readDocumentAgain, setDealDocType } from "@/lib/actions/deal-file-actions";
 
 function cond(id: string, over: Row = {}): Row {
   return {
@@ -58,7 +58,7 @@ const APS_READING = {
 
 function docRow(id: string, over: Row = {}): Row {
   return {
-    id, user_id: USER, deal_file_id: F1, doc_type: "aps", doc_type_source: "assistant",
+    id, user_id: USER, deal_file_id: F1, doc_type: "aps", doc_type_source: "assistant", file_name: `${id}.pdf`,
     read_status: "read", read_attempts: 1, received_at: "2026-12-01T12:00:00Z", doc_date: null,
     reading: APS_READING, ...over,
   };
@@ -167,12 +167,6 @@ describe("setDealDocType", () => {
     expect(byId("deal_conditions", "c-insp").status).toBe("open");
   });
 
-  it("setting the type of a document whose reading failed reads it again, the same type included", async () => {
-    tables.deal_documents!.push(docRow("frozen-1", { read_status: "failed", read_attempts: 3, reading: { acceptanceDate: "2026-12-01" } }));
-    expect(await setDealDocType("frozen-1", "aps")).toEqual({ ok: true });
-    expect(byId("deal_documents", "frozen-1")).toMatchObject({ doc_type: "aps", doc_type_source: "user", read_status: "pending", read_attempts: 0 });
-  });
-
   it("retyping a document into an APS reads it again", async () => {
     tables.deal_documents!.push(docRow("doc-3", { doc_type: "offer" }));
     await setDealDocType("doc-3", "aps");
@@ -265,9 +259,15 @@ describe("conditions follow a retype or a move at once", () => {
     expect(byId("deal_conditions", "c-insp").status).toBe("replaced");
     expect(byId("deal_conditions", "c-fin").status).toBe("replaced");
     expect(byId("deal_conditions", "c-other-user").status).toBe("waived");
-    expect(ledger().map((r) => [r.table_name, r.row_id, r.tool_call_id])).toEqual([
-      ["deal_conditions", "c-insp", "doc:aps-1:reading"],
-      ["deal_conditions", "c-fin", "doc:aps-1:reading"],
+    // No signed agreement left: flagged first, under the document, then replaced.
+    // (status is the column default, open; the in-memory table doesn't apply defaults.)
+    expect(tables.assistant_flags!.map((f) => [f.title, f.deal_file_id, f.kind])).toEqual([
+      ["No signed agreement found after re-reading aps-1.pdf. Check that it is signed.", F1, "document_change"],
+    ]);
+    expect(ledger().map((r) => [r.table_name, r.tool_call_id])).toEqual([
+      ["assistant_flags", "doc:aps-1:reading"],
+      ["deal_conditions", "doc:aps-1:reading"],
+      ["deal_conditions", "doc:aps-1:reading"],
     ]);
   });
 
@@ -288,4 +288,28 @@ describe("conditions follow a retype or a move at once", () => {
     expect(byId("deal_conditions", "c-fin")).toMatchObject({ deal_file_id: F2, status: "open" });
   });
 });
+});
+
+describe("readDocumentAgain", () => {
+  it("puts a failed document back in the read queue with all its attempts, keeping its type", async () => {
+    tables.deal_documents!.push(docRow("frozen-1", { read_status: "failed", read_attempts: 3, reading: { acceptanceDate: "2026-12-01" } }));
+
+    expect(await readDocumentAgain("frozen-1")).toEqual({ ok: true });
+
+    expect(byId("deal_documents", "frozen-1")).toMatchObject({
+      doc_type: "aps",
+      doc_type_source: "assistant",
+      read_status: "pending",
+      read_attempts: 0,
+    });
+    for (const w of adminDb.log) expect(w.filters).toContainEqual(["eq", "user_id", USER]);
+  });
+
+  it("touches nothing for a document that isn't the user's, or when signed out", async () => {
+    byId("deal_documents", "aps-1").user_id = OTHER_USER;
+    expect((await readDocumentAgain("aps-1")).ok).toBe(false);
+    signedIn = null;
+    expect((await readDocumentAgain("waiver-1")).ok).toBe(false);
+    expect(adminDb.log).toHaveLength(0);
+  });
 });

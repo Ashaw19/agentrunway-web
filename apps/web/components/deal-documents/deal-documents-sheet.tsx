@@ -40,6 +40,7 @@ import {
   getDocumentUrl,
   moveDealDocument,
   prepareDealUpload,
+  readDocumentAgain,
   registerDealDocument,
   setDealDocType,
   setNotNeeded,
@@ -62,6 +63,8 @@ import { dealBackfillLine, type DealBackfillSummary } from "@/lib/mail/deal-back
 export interface DealDocumentsApi extends DealPeopleApi {
   getDealFile: (ref: DealRef) => Promise<ActionResult<DealFileView>>;
   setDealDocType: (documentId: string, docType: string) => Promise<ActionResult>;
+  /** Puts the document back in the read queue, keeping its type. */
+  readDocumentAgain: (documentId: string) => Promise<ActionResult>;
   moveDealDocument: (documentId: string, toRef: DealRef) => Promise<ActionResult>;
   setNotNeeded: (dealFileId: string, docType: string, notNeeded: boolean) => Promise<ActionResult>;
   setPropertyFlags: (
@@ -137,6 +140,7 @@ async function findInEmail(
 const realApi: DealDocumentsApi = {
   getDealFile,
   setDealDocType,
+  readDocumentAgain,
   moveDealDocument,
   setNotNeeded,
   setPropertyFlags,
@@ -326,6 +330,18 @@ export function DealDocumentsSheet({
             <Button size="sm" variant="outline" className="h-8" onClick={() => openDocument(d.id)}>
               Open
             </Button>
+            {(d.read_status === "failed" || (d.read_status === "read" && !!d.summary?.trim())) && (
+              <Button
+                size="sm"
+                variant={d.read_status === "failed" ? "outline" : "ghost"}
+                className={cn("h-8", d.read_status !== "failed" && "text-xs text-muted-foreground")}
+                disabled={busy}
+                data-testid="deal-document-read-again"
+                onClick={() => run(() => api.readDocumentAgain(d.id))}
+              >
+                Read again
+              </Button>
+            )}
             <Button
               size="sm"
               variant="ghost"

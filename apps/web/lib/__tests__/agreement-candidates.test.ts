@@ -50,7 +50,7 @@ describe("one agreement-candidate rule", () => {
       ],
       readsSince: async () => 0,
       updateDocument: async () => true,
-      document: async () => ({ deal_file_id: FILE, doc_type: "amendment", doc_type_source: "assistant" as const }),
+      document: async () => ({ deal_file_id: FILE, doc_type: "amendment", doc_type_source: "assistant" as const, file_name: "a.pdf" }),
       retypeDocument: async () => true,
       dealSide: async () => "buyer" as const,
       conditions: async () => conds.map((c) => ({ ...c })),
@@ -66,6 +66,7 @@ describe("one agreement-candidate rule", () => {
       findFlag: async () => null,
       updateFlag: async () => ({}) as AssistantFlag,
       dealAddress: async () => null,
+      openFlags: async () => [],
     } satisfies ReadDocumentsDb;
     const read = vi.fn(async () => ({
       reading: { docType: "amendment", summary: "Amendment.", docDate: "2026-12-06", acceptanceDate: "2026-12-06", coSigned: true, conditions: [], satisfies: [], changes: [] },
