@@ -49,6 +49,14 @@ function fakeAdmin(contacts: Row[] = [], parties: Row[] = []) {
       }
       if (table === "deal_parties") {
         return {
+          select: () => {
+            const filters: Array<(r: Row) => boolean> = [];
+            const q = {
+              eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), q),
+              limit: async (k: number) => ({ data: state.parties.filter((r) => filters.every((f) => f(r))).slice(0, k), error: null }),
+            };
+            return q;
+          },
           insert: (row: Row) => ({
             select: () => ({
               single: async () => {
@@ -152,6 +160,27 @@ describe("linkPeopleFromEmail", () => {
     expect(await linkPeopleFromEmail({ admin }, input)).toEqual({ created: 0, linked: 0 });
     expect(state.contacts).toHaveLength(1);
     expect(state.parties).toHaveLength(1);
+  });
+
+  it("does not link a contact again under a second role on the same deal file", async () => {
+    const { admin, state } = fakeAdmin(
+      [{ id: "wc-9", name: "Pat Lawyer", email: "pat@law.example", role: "other", company: "Pat Law", phone: "1" }],
+      [{ id: "dp-0", user_id: "user-1", deal_file_id: "file-1", work_contact_id: "wc-9", role: "other" }],
+    );
+    const r = await linkPeopleFromEmail({ admin }, { ...base, understanding: und() });
+    expect(r).toEqual({ created: 0, linked: 0 });
+    expect(state.parties).toHaveLength(1);
+    expect(state.ledger.filter((l) => l.table_name === "deal_parties")).toHaveLength(0);
+  });
+
+  it("still links the same contact on a different deal file", async () => {
+    const { admin, state } = fakeAdmin(
+      [{ id: "wc-9", name: "Pat Lawyer", email: "pat@law.example", role: "lawyer", company: "Pat Law", phone: "1" }],
+      [{ id: "dp-0", user_id: "user-1", deal_file_id: "file-0", work_contact_id: "wc-9", role: "lawyer" }],
+    );
+    const r = await linkPeopleFromEmail({ admin }, { ...base, understanding: und() });
+    expect(r).toEqual({ created: 0, linked: 1 });
+    expect(state.parties).toHaveLength(2);
   });
 
   it("keeps the stored role on a matched work contact but links with the email's role", async () => {

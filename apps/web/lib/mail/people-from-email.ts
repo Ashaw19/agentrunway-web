@@ -1,6 +1,7 @@
 /**
  * People I work with, from one email on a deal. Finds (or creates) the person
  * the email is from and links them to the deal. Never Andrew, never a client.
+ * A person already on the deal file, under any role, is not linked again.
  * Every insert and update is recorded in the AI activity ledger. Never throws
  * on a unique conflict: that means the row already exists.
  */
@@ -42,6 +43,27 @@ async function loadContacts(admin: SupabaseClient, userId: string): Promise<Stor
     console.warn("[people-from-email] work_contacts load threw:", err instanceof Error ? err.name : "unknown");
     return null;
   }
+}
+
+/** True when the contact is on the deal file under any role. A failed read counts as linked. */
+async function alreadyOnDealFile(
+  admin: SupabaseClient,
+  userId: string,
+  dealFileId: string,
+  workContactId: string,
+): Promise<boolean> {
+  const { data, error } = await admin
+    .from("deal_parties")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("deal_file_id", dealFileId)
+    .eq("work_contact_id", workContactId)
+    .limit(1);
+  if (error) {
+    console.warn("[people-from-email] deal_parties lookup failed:", error.code ?? "");
+    return true;
+  }
+  return (data ?? []).length > 0;
 }
 
 const normName = (n: string) => n.trim().replace(/\s+/g, " ").toLowerCase();
@@ -144,6 +166,9 @@ export async function linkPeopleFromEmail(
         }
       }
     }
+
+    // Linked to this deal file already, under any role: not linked again.
+    if (contact && (await alreadyOnDealFile(admin, userId, dealFileId, contact.id))) contact = null;
 
     if (contact) {
       const party = { user_id: userId, deal_file_id: dealFileId, work_contact_id: contact.id, role };
