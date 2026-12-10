@@ -59,7 +59,9 @@ export function skipReason(
     const local = from.split("@")[0] ?? "";
     if (NO_REPLY_LOCAL.test(local) && !isSignatureSender(from)) return "no_reply_sender";
   }
-  if (/unsubscribe/i.test(body) && !knownSender) return "newsletter";
+  if (/unsubscribe/i.test(body) && !knownSender && !(from && isSignatureSender(from))) {
+    return "newsletter";
+  }
   return null;
 }
 

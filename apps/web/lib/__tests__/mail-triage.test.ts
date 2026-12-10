@@ -39,6 +39,14 @@ describe("skipReason", () => {
     expect(skipReason(m, own, false)).toBe("newsletter");
     expect(skipReason(m, own, true)).toBeNull();
   });
+  it("never treats e-signature senders as newsletters", () => {
+    const m = { ...base, from_address: "secure@authentisign.com", body_text: "Signed. Unsubscribe here" };
+    expect(skipReason(m, own)).toBeNull();
+  });
+  it("only exempts exact e-signature domains", () => {
+    expect(skipReason({ ...base, from_address: "noreply@authentisign.com.evil.test" }, own)).toBe("no_reply_sender");
+    expect(skipReason({ ...base, from_address: "noreply@notauthentisign.com" }, own)).toBe("no_reply_sender");
+  });
   it("skips own alerts first", () => {
     expect(skipReason({ ...base, subject: "Agent Runway test alert" }, own)).toBe("own_alert");
     expect(skipReason({ ...base, from_address: "andrew@example.test", body_text: "Open in Agent Runway" }, own)).toBe("own_alert");
@@ -69,6 +77,19 @@ describe("matchCandidates", () => {
     expect(r.clients).toEqual(["c1"]);
     expect(r.workContacts).toEqual([]);
     expect(r.deals).toEqual([{ pipelineDealId: "p1" }]);
+  });
+  it("treats address punctuation literally", () => {
+    const d = { ...directory, deals: [{ ref: { pipelineDealId: "p9" }, address: "10 Ex.ample Court", clientName: null }] };
+    const input = { from_address: null, to_addresses: [], cc_addresses: [], subject: "Re: 10 Exxample", body_text: "" };
+    expect(matchCandidates(input, d).deals).toEqual([]);
+  });
+  it("collapses deals with the same ref", () => {
+    const d = { ...directory, deals: [
+      { ref: { pipelineDealId: "p1" }, address: "10 Example Court", clientName: null },
+      { ref: { pipelineDealId: "p1" }, address: "10 Example Crt", clientName: null },
+    ] };
+    const input = { from_address: null, to_addresses: [], cc_addresses: [], subject: "10 Example", body_text: "" };
+    expect(matchCandidates(input, d).deals).toEqual([{ pipelineDealId: "p1" }]);
   });
   it("does not match partial numbers or unnumbered addresses", () => {
     const r = matchCandidates(
