@@ -2474,6 +2474,7 @@ export type WorkContactRole =
   | "lawyer"
   | "co_op_agent"
   | "brokerage_admin"
+  | "transaction_coordinator"
   | "appraiser"
   | "contractor"
   | "other";

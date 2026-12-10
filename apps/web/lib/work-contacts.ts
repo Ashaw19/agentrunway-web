@@ -11,6 +11,7 @@ export const WORK_CONTACT_ROLES: { id: WorkContactRole; label: string }[] = [
   { id: "lawyer", label: "Lawyer" },
   { id: "co_op_agent", label: "Other agent" },
   { id: "brokerage_admin", label: "Brokerage admin" },
+  { id: "transaction_coordinator", label: "Transaction coordinator" },
   { id: "appraiser", label: "Appraiser" },
   { id: "contractor", label: "Contractor" },
   { id: "other", label: "Other" },
