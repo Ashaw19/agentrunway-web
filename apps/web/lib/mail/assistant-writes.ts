@@ -18,7 +18,15 @@ export type AssistantWrite = {
 };
 
 const RUN_WINDOW_MS = 10 * 60 * 1000;
-const NOT_UNDOABLE = new Set<string>(["deal_documents", "assistant_flags"]);
+const TOOL_CALL_ID_MAX = 120;
+
+export type AssistantWritePart = "documents" | "people" | "flags";
+
+/** Undo works per tool_call_id, so each kind of write gets its own: `<id>:<part>`, at most 120 characters. */
+export function assistantToolCallId(messageGraphId: string, part: AssistantWritePart): string {
+  const suffix = `:${part}`;
+  return messageGraphId.slice(0, TOOL_CALL_ID_MAX - suffix.length) + suffix;
+}
 
 /** The user's latest mail-understanding run in the last 10 minutes, or null. */
 async function latestUnderstandingRun(admin: SupabaseClient, userId: string): Promise<string | null> {
@@ -43,6 +51,7 @@ export async function recordAssistantWrites(
   admin: SupabaseClient,
   userId: string,
   messageGraphId: string,
+  part: AssistantWritePart,
   writes: AssistantWrite[],
 ): Promise<void> {
   if (writes.length === 0) return;
@@ -52,7 +61,7 @@ export async function recordAssistantWrites(
       user_id: userId,
       ai_run_id: aiRunId,
       request_id: null,
-      tool_call_id: messageGraphId,
+      tool_call_id: assistantToolCallId(messageGraphId, part),
       tool_name: "emailAssistant",
       source: "other",
       seq,
@@ -63,7 +72,7 @@ export async function recordAssistantWrites(
       after_image: redactRow(w.table, w.after),
       outcome: "ok",
       error_class: null,
-      irreversible_reason: NOT_UNDOABLE.has(w.table) ? UNDO_EXCLUDED[w.table].slice(0, 300) : null,
+      irreversible_reason: UNDO_EXCLUDED[w.table]?.slice(0, 300) ?? null,
     }));
     const { error } = await admin.from("ai_run_writes").insert(rows);
     if (error) console.warn("[assistant-writes] ai_run_writes insert failed:", error.code ?? "", error.message);

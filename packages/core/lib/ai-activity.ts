@@ -249,6 +249,7 @@ export const UNDO_EXCLUDED: Readonly<Record<string, string>> = {
   // Deal documents (00195) are kept at least seven years: no DELETE policy.
   deal_documents:
     "a filed document is kept for the record; change its type or move it to another deal in the deal's Documents panel",
+  deal_files: "a deal file is kept for the record with its documents",
 };
 
 /** Why a table can't be undone, or null when it can. */
