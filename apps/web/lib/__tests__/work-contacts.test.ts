@@ -53,19 +53,22 @@ describe("WORK_CONTACT_ROLES", () => {
   it("has the labels in the brief", () => {
     expect(WORK_CONTACT_ROLES.map((r) => r.label)).toEqual([
       "Inspector", "Lender", "Mortgage broker", "Lawyer", "Other agent",
-      "Brokerage admin", "Appraiser", "Contractor", "Other",
+      "Brokerage admin", "Transaction coordinator", "Appraiser", "Contractor", "Other",
     ]);
   });
 
-  it("every id is one of the SQL check values in migration 00195, and the reverse", () => {
+  it("every id is one of the SQL check values in the latest role migration (00204), and the reverse", () => {
     const dir = join(__dirname, "../../supabase/migrations");
-    const file = readdirSync(dir).find((f) => f.startsWith("00195"));
+    const file = readdirSync(dir).find((f) => f.startsWith("00204"));
     expect(file).toBeTruthy();
     const sql = readFileSync(join(dir, file!), "utf8");
-    const m = sql.match(/CREATE TABLE IF NOT EXISTS public\.work_contacts[\s\S]*?role\s+text\s+NOT NULL CHECK \(role IN \(([\s\S]*?)\)\)/);
+    const m = sql.match(/ALTER TABLE public\.work_contacts\s+ADD CONSTRAINT work_contacts_role_check CHECK \(role IN \(([\s\S]*?)\)\)/);
     expect(m).not.toBeNull();
     const sqlValues = [...m![1].matchAll(/'([a-z_]+)'/g)].map((x) => x[1]).sort();
     expect(WORK_CONTACT_ROLES.map((r) => r.id).sort()).toEqual(sqlValues);
+    const p = sql.match(/ALTER TABLE public\.deal_parties\s+ADD CONSTRAINT deal_parties_role_check CHECK \(role IN \(([\s\S]*?)\)\)/);
+    expect(p).not.toBeNull();
+    expect([...p![1].matchAll(/'([a-z_]+)'/g)].map((x) => x[1]).sort()).toEqual(sqlValues);
   });
 
   it("isWorkContactRole accepts only those ids", () => {
