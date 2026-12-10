@@ -1,9 +1,12 @@
 "use client";
 
 /**
- * What Agent Runway understood: a read-only look at how recent mail was read.
- * Nothing here changes data. Every email-derived string is rendered as plain
- * React text, never as HTML.
+ * What Agent Runway understood: how recent mail was read, and the flags
+ * ("Needs your eye") the deal backfill raised. New mail read by the 5-minute
+ * sync changes no contact or deal; Find documents in my email, run on one
+ * deal, files that deal's documents and links its people, each change
+ * recorded in AI activity. This page writes only a flag's dismissal. Every
+ * email-derived string is rendered as plain React text, never as HTML.
  *
  * `api` is a seam for local previews with made-up data. Production callers
  * leave it out and get the real server action.
@@ -333,8 +336,9 @@ export function AssistantContent({ api = listMailReview, flagApi = FLAGS_API }: 
           What Agent Runway understood
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Agent Runway reads new mail every few minutes. For now it only shows what it would do; nothing in your
-          contacts or deals changes yet.
+          Agent Runway reads new mail every few minutes and shows what it would do here; it doesn&apos;t change your
+          contacts or deals from new mail yet. On a deal, Find documents in my email files that deal&apos;s documents
+          and adds the people involved; every change shows in AI activity.
         </p>
       </header>
 
