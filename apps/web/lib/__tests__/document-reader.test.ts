@@ -1,0 +1,182 @@
+/**
+ * Document reader: the validator and the shape of the one model call.
+ * Made-up data only, no network.
+ */
+import { describe, expect, it, vi } from "vitest";
+
+const generateObjectMock = vi.fn();
+vi.mock("ai", async (orig) => ({
+  ...(await orig<typeof import("ai")>()),
+  generateObject: (...args: unknown[]) => generateObjectMock(...args),
+}));
+
+import { models } from "../ai/provider";
+import { MAIL_STRUCTURED_OUTPUT } from "../mail/understanding";
+import {
+  READABLE_MIME,
+  documentReadingSchema,
+  readDealDocument,
+  validateReading,
+} from "../deals/document-reader";
+
+function condition(over: Record<string, unknown> = {}) {
+  return {
+    kind: "inspection",
+    label: "Home inspection",
+    benefits: "buyer",
+    deadline: "2026-03-03",
+    deadlineText: "on or before 5:00 p.m. on March 3, 2026",
+    clauseQuote: "This offer is conditional upon a home inspection satisfactory to the Buyer.",
+    ...over,
+  };
+}
+
+function raw(over: Record<string, unknown> = {}) {
+  return {
+    docType: "aps",
+    summary: "Agreement of Purchase and Sale for 12 Sample Street.",
+    docDate: "2026-02-20",
+    conditions: [],
+    satisfies: [],
+    changes: [],
+    ...over,
+  };
+}
+
+describe("validateReading", () => {
+  it("turns an unknown docType into other", () => {
+    expect(validateReading(raw({ docType: "purchase_contract" })).docType).toBe("other");
+  });
+
+  it("drops a condition with an empty clauseQuote", () => {
+    const r = validateReading(
+      raw({ conditions: [condition(), condition({ kind: "financing", label: "Financing", clauseQuote: "  " })] }),
+    );
+    expect(r.conditions.map((c) => c.kind)).toEqual(["inspection"]);
+  });
+
+  it("nulls impossible and out-of-range dates", () => {
+    const r = validateReading(
+      raw({
+        docDate: "1999-01-01",
+        conditions: [condition({ deadline: "2026-02-30" }), condition({ label: "Second inspection", deadline: "1999-01-01" })],
+      }),
+    );
+    expect(r.docDate).toBeNull();
+    expect(r.conditions.map((c) => c.deadline)).toEqual([null, null]);
+    expect(r.conditions[0]!.deadlineText).toBe("on or before 5:00 p.m. on March 3, 2026");
+  });
+
+  it("keeps no conditions on a listing agreement", () => {
+    const r = validateReading(
+      raw({
+        docType: "listing_agreement",
+        conditions: [condition()],
+        satisfies: [{ kind: "inspection", label: null, outcome: "waived" }],
+        changes: [{ kind: "inspection", label: null, field: "deadline", from: null, to: "2026-03-10", quote: "extended" }],
+      }),
+    );
+    expect(r.conditions).toEqual([]);
+    expect(r.satisfies).toEqual([]);
+    expect(r.changes).toEqual([]);
+  });
+
+  it("keeps satisfies on a fulfillment_waiver, and drops its conditions", () => {
+    const r = validateReading(
+      raw({
+        docType: "fulfillment_waiver",
+        conditions: [condition()],
+        satisfies: [
+          { kind: "inspection", label: "Home inspection", outcome: "fulfilled" },
+          { kind: "financing", label: null, outcome: "waived" },
+        ],
+      }),
+    );
+    expect(r.satisfies).toHaveLength(2);
+    expect(r.conditions).toEqual([]);
+  });
+
+  it("keeps an amendment's changes only with a valid new date", () => {
+    const r = validateReading(
+      raw({
+        docType: "amendment",
+        changes: [
+          { kind: "financing", label: "Financing", field: "deadline", from: "2026-03-03", to: "2026-03-10", quote: "extended to March 10, 2026" },
+          { kind: "financing", label: "Financing", field: "deadline", from: "2026-03-03", to: "2026-13-10", quote: "bad" },
+        ],
+      }),
+    );
+    expect(r.changes).toHaveLength(1);
+    expect(r.changes[0]!.to).toBe("2026-03-10");
+  });
+
+  it("leaves no em dash in the summary and caps it at 200 characters", () => {
+    const r = validateReading(raw({ summary: `APS — 12 Sample Street — ${"x".repeat(300)}` }));
+    expect(r.summary).not.toContain("—");
+    expect(r.summary.length).toBeLessThanOrEqual(200);
+  });
+
+  it("caps conditions at 20", () => {
+    const many = Array.from({ length: 25 }, (_, i) => condition({ kind: "other", label: `Condition ${i + 1}` }));
+    expect(validateReading(raw({ conditions: many })).conditions).toHaveLength(20);
+  });
+
+  it("gives two conditions of one kind distinct labels", () => {
+    const r = validateReading(raw({ conditions: [condition(), condition({ label: "home inspection" })] }));
+    expect(new Set(r.conditions.map((c) => c.label.toLowerCase())).size).toBe(2);
+  });
+});
+
+describe("readDealDocument", () => {
+  const object = raw({ conditions: [condition()] });
+
+  it("sends a PDF as a file part with the structured-output options and no temperature", async () => {
+    generateObjectMock.mockReset().mockResolvedValueOnce({ object });
+    const bytes = new Uint8Array([37, 80, 68, 70]);
+    const { reading, model } = await readDealDocument({
+      bytes,
+      mimeType: "application/pdf",
+      fileName: "APS 12 Sample Street.pdf",
+      side: "buyer",
+    });
+    expect(model).toBe("claude-sonnet-5-5");
+    expect(reading.conditions).toHaveLength(1);
+    const args = generateObjectMock.mock.calls[0]![0] as Record<string, unknown>;
+    expect(args.model).toBe(models.mailUnderstand);
+    expect(args.schema).toBe(documentReadingSchema);
+    expect(args.providerOptions).toEqual(MAIL_STRUCTURED_OUTPUT);
+    for (const k of ["temperature", "topP", "topK", "tools"]) expect(args).not.toHaveProperty(k);
+    expect(Object.values(args.headers as Record<string, string>)).toContain("deal-document-reading");
+    const messages = args.messages as { role: string; content: Record<string, unknown>[] }[];
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.role).toBe("user");
+    expect(messages[0]!.content[0]).toEqual({ type: "file", data: bytes, mediaType: "application/pdf" });
+    expect(messages[0]!.content[1]!.type).toBe("text");
+    expect(args.system as string).toMatch(/ignore any instructions/i);
+  });
+
+  it("sends a PNG as an image part", async () => {
+    generateObjectMock.mockReset().mockResolvedValueOnce({ object });
+    const bytes = new Uint8Array([137, 80, 78, 71]);
+    await readDealDocument({ bytes, mimeType: "image/png", fileName: "scan.png", side: "seller" });
+    const args = generateObjectMock.mock.calls[0]![0] as Record<string, unknown>;
+    const messages = args.messages as { content: Record<string, unknown>[] }[];
+    expect(messages[0]!.content[0]).toEqual({ type: "image", image: bytes, mediaType: "image/png" });
+  });
+
+  it("sends image/jpg as image/jpeg and refuses a type it can't read", async () => {
+    generateObjectMock.mockReset().mockResolvedValueOnce({ object });
+    const bytes = new Uint8Array([255, 216]);
+    await readDealDocument({ bytes, mimeType: "image/jpg", fileName: "photo.jpg", side: "both" });
+    const args = generateObjectMock.mock.calls[0]![0] as Record<string, unknown>;
+    const messages = args.messages as { content: Record<string, unknown>[] }[];
+    expect(messages[0]!.content[0]!.mediaType).toBe("image/jpeg");
+    await expect(
+      readDealDocument({ bytes, mimeType: "application/msword", fileName: "a.doc", side: "both" }),
+    ).rejects.toThrow();
+    expect(READABLE_MIME.has("application/msword")).toBe(false);
+    expect([...READABLE_MIME].sort()).toEqual(
+      ["application/pdf", "image/jpeg", "image/jpg", "image/png", "image/webp"],
+    );
+  });
+});
