@@ -40,13 +40,14 @@ export interface OutlookListResponse {
 
 export interface OutlookEventInput {
   subject: string;
-  body?: { contentType: "HTML" | "Text"; content: string };
+  body?: { contentType: "HTML" | "Text" | "html" | "text"; content: string };
   location?: { displayName: string };
   start: OutlookDateTime;
   end: OutlookDateTime;
   isAllDay?: boolean;
   reminderMinutesBeforeStart?: number;
   isReminderOn?: boolean;
+  showAs?: "free" | "tentative" | "busy" | "oof" | "workingElsewhere" | "unknown";
 }
 
 // ── List / Sync ────────────────────────────────────────────────────────────────

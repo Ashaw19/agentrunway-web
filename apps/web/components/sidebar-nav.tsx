@@ -12,6 +12,7 @@ import {
 
   Sparkles,
   Users,
+  Contact,
   ListChecks,
   Share2,
   Globe,
@@ -79,6 +80,10 @@ const sidebarEntries: SidebarEntry[] = [
   {
     type: "item", label: "CRM", href: "/crm", icon: Users,
     iconActive: "text-teal-300", iconInactive: "text-teal-400/50", borderActive: "border-l-teal-400", textActive: "text-teal-200",
+  },
+  {
+    type: "item", label: "People I work with", href: "/people", icon: Contact,
+    iconActive: "text-cyan-300", iconInactive: "text-cyan-400/50", borderActive: "border-l-cyan-400", textActive: "text-cyan-200",
   },
   {
     type: "item", label: "Flight Control", href: "/flight-control", icon: Sparkles,

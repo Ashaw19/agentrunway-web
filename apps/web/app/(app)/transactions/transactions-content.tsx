@@ -35,7 +35,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Plus, Pencil, Trash2, DollarSign, Briefcase, TrendingUp, AlertTriangle, Users, Layers, History, ArrowUp, ArrowDown } from "lucide-react";
+import { FolderOpen, Plus, Pencil, Trash2, DollarSign, Briefcase, TrendingUp, AlertTriangle, Users, Layers, History, ArrowUp, ArrowDown } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { fmtCurrency } from "@/lib/formatters";
@@ -43,6 +43,7 @@ import { KpiStrip, CockpitStat, SEMANTIC } from "@/components/cockpit-ui";
 import { computeGCI, getAgentPct, type Transaction, type PipelineDeal, type HistoryItem, type ListingAppointment, type UserSettings } from "@/lib/types/database";
 import { commissionReceivables, PAID_DATE_TRACKING_SINCE, RECEIVABLE_GRACE_DAYS } from "@agent-runway/core/engines/commission-receivables";
 import { localISODate } from "@agent-runway/core/lib/local-date";
+import { DealDocumentsSheet } from "@/components/deal-documents/deal-documents-sheet";
 import { TransactionsPipelineTab } from "./transactions-pipeline-tab";
 import { TransactionsHistoryTab } from "./transactions-history-tab";
 import { useVoiceDraft } from "@/lib/voice/voice-draft-context";
@@ -123,6 +124,7 @@ export function TransactionsContent({ initialTransactions, initialPipelineDeals,
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm());
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [docsFor, setDocsFor] = useState<Transaction | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const deletingRef = useRef(false);
@@ -758,6 +760,16 @@ export function TransactionsContent({ initialTransactions, initialPipelineDeals,
                       ) : (
                         <div className="flex items-center gap-1">
                           <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-8 gap-1 px-2 text-xs text-muted-foreground"
+                            onClick={() => setDocsFor(tx)}
+                            aria-label="Documents for this deal"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                            Documents
+                          </Button>
+                          <Button
                             size="icon"
                             variant="ghost"
                             className="h-8 w-8"
@@ -784,6 +796,21 @@ export function TransactionsContent({ initialTransactions, initialPipelineDeals,
           )}
         </CardContent>
       </Card>
+
+      {docsFor && (
+        <DealDocumentsSheet
+          dealRef={{ transactionId: docsFor.id }}
+          title={docsFor.address || "Deal documents"}
+          open
+          onOpenChange={(o) => { if (!o) setDocsFor(null); }}
+          moveTargets={[
+            ...transactions
+              .filter((t) => t.id !== docsFor.id)
+              .map((t) => ({ label: t.address || "No address", ref: { transactionId: t.id } })),
+            ...initialPipelineDeals.map((d) => ({ label: `${d.address || "No address"} (pipeline)`, ref: { pipelineDealId: d.id } })),
+          ]}
+        />
+      )}
 
       {/* Add / Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>

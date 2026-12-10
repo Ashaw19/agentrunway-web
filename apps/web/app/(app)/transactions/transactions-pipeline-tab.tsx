@@ -33,7 +33,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Plus, Pencil, Trash2, Layers, DollarSign, TrendingUp, CheckCircle2 } from "lucide-react";
+import { FolderOpen, Plus, Pencil, Trash2, Layers, DollarSign, TrendingUp, CheckCircle2 } from "lucide-react";
 import { fmtCurrency, fmtPct } from "@/lib/formatters";
 import { KpiStrip, CockpitStat, SEMANTIC } from "@/components/cockpit-ui";
 
@@ -55,6 +55,7 @@ function localDateStr(): string {
 import { useConfetti } from "@/hooks/use-confetti";
 import { dealCloseTaxPortion, type YearTaxEstimateInputs } from "@agent-runway/core/engines/deal-tax-portion";
 import { DealCloseCelebration, type CelebrationData } from "./deal-close-celebration";
+import { DealDocumentsSheet } from "@/components/deal-documents/deal-documents-sheet";
 import { recordPipelineDealClose } from "@/lib/record-pipeline-deal-close";
 
 interface Props {
@@ -141,6 +142,7 @@ export function TransactionsPipelineTab({ pipelineDeals, settings, closedTransac
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm());
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [docsFor, setDocsFor] = useState<PipelineDeal | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const deletingRef = useRef(false);
@@ -582,6 +584,16 @@ export function TransactionsPipelineTab({ pipelineDeals, settings, closedTransac
                           <Button
                             size="sm"
                             variant="ghost"
+                            className="h-8 gap-1 px-2 text-xs text-muted-foreground"
+                            onClick={() => setDocsFor(deal)}
+                            aria-label="Documents for this deal"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                            Documents
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
                             className="h-8 w-8 p-0 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
                             title="Mark as Closed"
                             onClick={() => setCloseTarget(deal)}
@@ -615,6 +627,18 @@ export function TransactionsPipelineTab({ pipelineDeals, settings, closedTransac
           )}
         </CardContent>
       </Card>
+
+      {docsFor && (
+        <DealDocumentsSheet
+          dealRef={{ pipelineDealId: docsFor.id }}
+          title={docsFor.address || "Deal documents"}
+          open
+          onOpenChange={(o) => { if (!o) setDocsFor(null); }}
+          moveTargets={deals
+            .filter((d) => d.id !== docsFor.id)
+            .map((d) => ({ label: d.address || "No address", ref: { pipelineDealId: d.id } }))}
+        />
+      )}
 
       {/* Add / Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>

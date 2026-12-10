@@ -20,7 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Check, Sparkles, ExternalLink, Loader2, Car, Landmark, RefreshCw, Trash2, Clock, Info, AlertCircle, XCircle, Building2, User, TrendingDown, Home, Mail, Receipt } from "lucide-react";
+import { Bell, Check, Sparkles, ExternalLink, Loader2, Car, Landmark, RefreshCw, Trash2, Clock, Info, AlertCircle, XCircle, Building2, User, TrendingDown, Home, Mail, Receipt } from "lucide-react";
 import { TaxDisclaimer } from "@/components/tax-disclaimer";
 import {
   BROKERAGE_HST_WITHHOLDING,
@@ -86,6 +86,7 @@ import {
   computeAgentGoalsCompleted,
 } from "@agent-runway/core/agent-goals";
 import { cn } from "@/lib/utils";
+import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
 import {
   type IncomeGoalRow,
   incomeGoalCurrentYear,
@@ -153,6 +154,7 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
   const [googleDisconnecting, setGoogleDisconnecting] = useState(false);
   const [emailConns, setEmailConns] = useState<EmailConnection[]>(initialEmailConnections);
   const [msDisconnecting, setMsDisconnecting] = useState(false);
+  const [msTestingAlert, setMsTestingAlert] = useState(false);
   const [smtpDisconnecting, setSmtpDisconnecting] = useState(false);
   const [showSmtpForm, setShowSmtpForm] = useState(false);
   const [smtpSaving, setSmtpSaving] = useState(false);
@@ -204,6 +206,30 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
       toast.error("Could not disconnect. Please try again.");
     } finally {
       setGoogleDisconnecting(false);
+    }
+  }
+
+  async function handleMsTestAlert() {
+    setMsTestingAlert(true);
+    try {
+      const res = await fetch("/api/microsoft/alerts/test", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const when = new Date(data?.at ?? Date.now() + 2 * 60 * 1000).toLocaleTimeString("en-CA", {
+          timeZone: APP_TIME_ZONE,
+          hour: "numeric",
+          minute: "2-digit",
+        });
+        toast.success(`Test alert set for ${when}. It should pop up on your phone in about 2 minutes.`);
+      } else {
+        console.error("[settings] test alert failed:", data?.error ?? res.status);
+        toast.error("Couldn't set the test alert. Check that Outlook is connected.");
+      }
+    } catch (err) {
+      console.error("[settings] test alert failed:", err);
+      toast.error("Couldn't set the test alert. Check that Outlook is connected.");
+    } finally {
+      setMsTestingAlert(false);
     }
   }
 
@@ -2501,25 +2527,20 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
       </Card>
       )}
 
-      {/* Card — Other Email Providers (Microsoft + SMTP) — HIDDEN (CASA-shelved; outreach sending paused) */}
-      {SHOW_OTHER_EMAIL_PROVIDERS_CARD && (
+      {/* Card — Outlook: reads mail, saves reply drafts, never sends */}
       <Card className="rounded-xl border-l-4 border-l-violet-400 shadow-sm">
         <CardHeader>
           <div className="flex items-center gap-2">
             <Mail className="h-5 w-5 text-violet-500" />
             <div>
-              <CardTitle>Other Email Providers</CardTitle>
+              <CardTitle>Outlook</CardTitle>
               <CardDescription className="mt-0.5">
-                Connect Outlook or a custom SMTP server to send outreach from{" "}
-                <Link href="/flight-control" className="underline underline-offset-2">
-                  Flight Control
-                </Link>
-                . Google is configured above.
+                Connect Outlook so Agent Runway can put alerts on your phone now, and read your mail and save reply drafts as those features arrive. It never sends email.
               </CardDescription>
             </div>
           </div>
         </CardHeader>
-        <CardContent className="space-y-5">
+        <CardContent className="space-y-3">
           {/* ── Microsoft / Outlook ─────────────────────────────────────── */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -2545,8 +2566,8 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
                     <AlertDialogHeader>
                       <AlertDialogTitle>Disconnect Microsoft Account?</AlertDialogTitle>
                       <AlertDialogDescription>
-                        This removes your Outlook email connection. Outreach emails will
-                        no longer be sent through this account.
+                        This removes your Outlook connection. Agent Runway will stop reading
+                        your mail and saving drafts.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
@@ -2570,6 +2591,10 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
               )}
             </div>
             {msConn ? (
+              <>
+              <p className="text-xs text-muted-foreground">
+                Connected as {msConn.email_address}
+              </p>
               <div className="flex items-center gap-3 rounded-xl border bg-card p-3">
                 <div className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-100 dark:bg-violet-950/30 shrink-0">
                   <Mail className="h-4 w-4 text-violet-500" />
@@ -2584,7 +2609,7 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
                 </div>
                 <div className="ml-auto flex gap-1.5 shrink-0">
                   <Badge className="gap-1 bg-violet-100 text-violet-700 dark:bg-violet-950/30 dark:text-violet-400 hover:bg-violet-100">
-                    <Check className="h-3 w-3" /> Mail Send
+                    <Check className="h-3 w-3" /> Mail
                   </Badge>
                   {msConn?.calendar_sync_enabled && (
                     <Badge className="gap-1 bg-blue-100 text-blue-700 dark:bg-blue-950/30 dark:text-blue-400 hover:bg-blue-100">
@@ -2593,15 +2618,48 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
                   )}
                 </div>
               </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleMsTestAlert}
+                disabled={msTestingAlert}
+              >
+                {msTestingAlert ? (
+                  <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                ) : (
+                  <Bell className="h-3.5 w-3.5 mr-1.5" />
+                )}
+                Send a test alert to my phone
+              </Button>
+              </>
             ) : (
               <p className="text-xs text-muted-foreground">
-                Connect your Microsoft 365 or Outlook.com account to send emails via Outlook.
+                Connect your Microsoft 365 or Outlook.com account.
               </p>
             )}
           </div>
+        </CardContent>
+      </Card>
 
-          <hr className="border-border" />
-
+      {/* Card — Other Email Providers (SMTP) — HIDDEN (CASA-shelved; outreach sending paused) */}
+      {SHOW_OTHER_EMAIL_PROVIDERS_CARD && (
+      <Card className="rounded-xl border-l-4 border-l-violet-400 shadow-sm">
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <Mail className="h-5 w-5 text-violet-500" />
+            <div>
+              <CardTitle>Other Email Providers</CardTitle>
+              <CardDescription className="mt-0.5">
+                Connect a custom SMTP server to send outreach from{" "}
+                <Link href="/flight-control" className="underline underline-offset-2">
+                  Flight Control
+                </Link>
+                . Google is configured above.
+              </CardDescription>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-5">
           {/* ── SMTP ────────────────────────────────────────────────────── */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -2790,7 +2848,7 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
             <p className="text-xs text-muted-foreground leading-relaxed">
               <Info className="inline h-3 w-3 mr-1 -mt-0.5" />
               <strong>Send priority:</strong> When multiple providers are connected,
-              Flight Control sends via Google first, then Microsoft, then SMTP.
+              Flight Control sends via Google first, then SMTP.
             </p>
           </div>
         </CardContent>

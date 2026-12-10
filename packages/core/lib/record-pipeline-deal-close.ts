@@ -19,6 +19,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PipelineDeal, TransactionSide } from "../types/database";
+import { linkDealFileToTransaction } from "./deal-documents/deal-files";
 
 export interface PipelineDealClose {
   userId: string;
@@ -71,6 +72,15 @@ export async function recordPipelineDealClose(
   if (closeErr) {
     await supabase.from("transactions").delete().eq("id", tx.id).eq("user_id", userId);
     return { ok: false, failedAt: "pipeline", code: closeErr.code };
+  }
+
+  // The deal's document folder follows it to the transaction. A failure here
+  // never fails the close: getOrCreateDealFile finds the file through the
+  // transaction's pipeline_deal_id until the link is made.
+  try {
+    await linkDealFileToTransaction(supabase, userId, deal.id, tx.id);
+  } catch (e) {
+    console.error("recordPipelineDealClose: deal file link failed", e instanceof Error ? e.message : e);
   }
 
   return { ok: true, transactionId: tx.id };

@@ -13,9 +13,10 @@
  */
 
 import { useState } from "react";
-import { Home, Users, Share2, Loader2, Pencil, Trash2 } from "lucide-react";
+import { Home, Users, Share2, Loader2, Pencil, Trash2, FolderOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { DealDocumentsSheet } from "@/components/deal-documents/deal-documents-sheet";
 import { cn } from "@/lib/utils";
 import { fmtCurrency, fmtPct } from "@/lib/formatters";
 import { effectiveOdds, type OpportunityRow } from "@/lib/engines/opportunity-conversion-engine";
@@ -122,6 +123,9 @@ export function OpportunityCard({
   };
 
   const isBuyer = opportunity.opportunity_type === "buyer_prospect";
+  // Only a buyer prospect is a pipeline_deals row. A listing appointment or a
+  // referral has no deal file until it is promoted.
+  const [docsOpen, setDocsOpen] = useState(false);
 
   return (
     <div className="rounded-xl border border-border bg-card px-4 py-3 shadow-sm">
@@ -229,6 +233,17 @@ export function OpportunityCard({
           Lost
         </Button>
         <div className="ml-auto flex items-center gap-1">
+          {isBuyer && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setDocsOpen(true)}
+              className="gap-1.5 text-muted-foreground"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              Documents
+            </Button>
+          )}
           <Button
             size="sm"
             variant="ghost"
@@ -250,6 +265,14 @@ export function OpportunityCard({
           </Button>
         </div>
       </div>
+      {isBuyer && docsOpen && (
+        <DealDocumentsSheet
+          dealRef={{ pipelineDealId: opportunity.id }}
+          title={opportunity.title}
+          open
+          onOpenChange={setDocsOpen}
+        />
+      )}
     </div>
   );
 }

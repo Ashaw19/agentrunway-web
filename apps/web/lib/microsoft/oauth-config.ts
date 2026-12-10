@@ -8,7 +8,8 @@ export const MS_SCOPES = [
   "openid",
   "email",
   "offline_access",
-  "Mail.Send",
+  "User.Read",
+  "Mail.ReadWrite",
   "Calendars.ReadWrite",
 ].join(" ");
 
