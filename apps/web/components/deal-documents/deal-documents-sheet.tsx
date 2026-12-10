@@ -526,7 +526,7 @@ export function DealDocumentsSheet({
                 const readingLine = isConditions ? apsReadingLine(view.apsRead, docs) : null;
                 const unsignedLine = isConditions ? noSignedApsLine(view.governing, docs) : null;
                 const governingId = isConditions ? view.governing?.documentId ?? null : null;
-                if (!rows.length && !condRows.length && !readingLine && !unsignedLine && !view.governing) return null;
+                if (!rows.length && !condRows.length && !readingLine && !unsignedLine && !(isConditions && view.governing)) return null;
                 return (
                   <section key={folder.id} aria-label={folder.label} className="space-y-2">
                     <h3 className="text-sm font-semibold text-foreground">{folder.label}</h3>

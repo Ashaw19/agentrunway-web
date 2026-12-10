@@ -50,6 +50,7 @@ describe("one agreement-candidate rule", () => {
       ],
       readsSince: async () => 0,
       updateDocument: async () => true,
+      document: async () => ({ deal_file_id: FILE, doc_type: "amendment", doc_type_source: "assistant" as const }),
       retypeDocument: async () => true,
       dealSide: async () => "buyer" as const,
       conditions: async () => conds.map((c) => ({ ...c })),

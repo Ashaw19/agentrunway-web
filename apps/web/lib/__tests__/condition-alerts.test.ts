@@ -262,4 +262,11 @@ describe("sendConditionAlerts", () => {
     await run(admin, create);
     expect(create).not.toHaveBeenCalled();
   });
+
+  it("stamps only a condition that is still open", async () => {
+    const { admin, log } = fakeAdmin();
+    await run(admin, vi.fn(async () => ({}) as never));
+    const stamp = log.find((w) => w.table === "deal_conditions" && "alert_sent_at" in w.payload && w.payload.alert_sent_at !== null)!;
+    expect(stamp.filters).toContainEqual(["eq", "status", "open"]);
+  });
 });

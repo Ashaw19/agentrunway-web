@@ -6,8 +6,10 @@
  *
  * Only the governing agreement writes conditions: the read, co-signed APS
  * with the latest acceptance date (governing-agreement.ts). Reading an APS,
- * an amendment or an offer works the deal file's conditions out again from
- * every document on it with a reading, because mail arrives in any order.
+ * an amendment or an offer, or a document that was one before this read
+ * (typed as it is after the read, which the agent may have changed), works
+ * the deal file's conditions out again from every document on it with a
+ * reading, because mail arrives in any order.
  * Each condition's final state is built in memory first, then written in at
  * most one update, only where it differs from the row:
  *   1. the governing APS's conditions, one row per (deal file, kind, label);
@@ -20,7 +22,8 @@
  *      they move. Only the amendment just read raises document_change flags;
  *   3. every other row becomes "replaced", including one the governing APS
  *      no longer lists. Nothing is ever deleted. An open condition the read
- *      took away with no newer agreement taking over raises a flag;
+ *      took away with no newer agreement taking over raises a flag, and so
+ *      does governance falling back to an older agreement;
  *   4. the waivers of the governing agreement, again: dated on or after its
  *      acceptance, or arrived on or after it did.
  * With no governing APS on the file, every condition is "replaced". A
@@ -33,8 +36,14 @@
  * While the file is held (fileHeld in agreement-candidates.ts: an APS or an
  * amendment read before waits to be read again, or has a reading from before
  * coSigned), the conditions are left as they are; the last re-read works
- * them out once. Any other document whose re-read failed counts with its
- * stored reading.
+ * them out once; a waiver read meanwhile closes what it names as before
+ * 00206. A re-read that fails for good works them out from the stored
+ * reading, or, for a reading from before coSigned, flags the file as frozen.
+ * Any other document whose re-read failed counts with its stored reading.
+ *
+ * Misreads are flagged: an APS not read as signed by both sides that shows
+ * an acceptance date or is dated after the governing acceptance, and an
+ * offer read as signed by both sides.
  *
  * What a read does follows the document's type: the one the agent chose when
  * they chose one (doc_type_source "user"), else the one the model read. A
@@ -69,8 +78,9 @@ import {
   effectiveDocType,
   fileHeld,
   isoDateOrNull,
+  waitingToBeRead,
 } from "./agreement-candidates";
-import { eligibleAmendments, governingAgreement, type AgreementCandidate } from "./governing-agreement";
+import { compareAgreements, eligibleAmendments, governingAgreement, type AgreementCandidate } from "./governing-agreement";
 
 export { effectiveDocType };
 
@@ -123,6 +133,8 @@ export interface ReadDocumentsDb {
   readsSince(userId: string, sinceIso: string): Promise<number>;
   /** False when no row changed (with onlyIfPending: another run got there first). */
   updateDocument(userId: string, id: string, patch: Record<string, unknown>, onlyIfPending: boolean): Promise<boolean>;
+  /** The document's deal file and type as they are now, or null when it is gone. */
+  document(userId: string, id: string): Promise<Pick<DealDocument, "deal_file_id" | "doc_type" | "doc_type_source"> | null>;
   /** Sets doc_type only while doc_type_source is still "assistant"; false when the agent retyped it. */
   retypeDocument(userId: string, id: string, docType: string): Promise<boolean>;
   /** Andrew's side on the deal file's transaction or pipeline deal; "both" when unknown. */
@@ -205,6 +217,16 @@ export function supabaseReadDocumentsDb(admin: SupabaseClient): ReadDocumentsDb 
       const { data, error } = await q.select("id");
       fail("deal_documents update", error);
       return (data ?? []).length > 0;
+    },
+    async document(userId, id) {
+      const { data, error } = await admin
+        .from("deal_documents")
+        .select("deal_file_id, doc_type, doc_type_source")
+        .eq("id", id)
+        .eq("user_id", userId)
+        .maybeSingle();
+      fail("deal_documents", error);
+      return (data as Pick<DealDocument, "deal_file_id" | "doc_type" | "doc_type_source"> | null) ?? null;
     },
     async retypeDocument(userId, id, docType) {
       const { data, error } = await admin
@@ -495,7 +517,10 @@ async function processDocument(
     if (cutOff && leftMs < CUTOFF_COUNTS_MS) return { kind: "none" };
     console.warn("[read-documents] read failed:", cutOff ? "cut off by the run's deadline" : err instanceof Error ? err.message : "unknown");
     const w = await updateDoc({ read_attempts: attempts, read_status: attempts >= MAX_ATTEMPTS ? "failed" : "pending" }, true);
-    if (w) await record([w]);
+    if (!w) return { kind: "failed" };
+    const failedWrites = [w];
+    if (attempts >= MAX_ATTEMPTS && doc.reading) await afterFailedReRead(deps, db, doc, failedWrites);
+    await record(failedWrites);
     return { kind: "failed" };
   }
 
@@ -526,25 +551,13 @@ async function processDocument(
   writes.push(docWrite);
   ctx.readsToday.set(userId, (ctx.readsToday.get(userId) ?? 0) + 1);
 
-  // 5 and 6. Conditions.
+  // 5 and 6. Conditions, for the document as it is now: the agent may have
+  // retyped or moved it while it was being read.
   let added = 0;
   try {
-    const satisfiedOn = (d: string | null) => d ?? atlanticISODate(readAt);
-    // A type the agent chose decides what the read does, not the model's.
-    const docType = effectiveDocType(doc, reading.docType);
-    if (docType === "aps" || docType === "amendment" || docType === "offer") {
-      // An offer too: it may be a former APS the agent retyped.
-      added = await recomputeConditions(db, doc, docType, reading, writes, atlanticISODate(readAt));
-    } else if (docType === "fulfillment_waiver" && reading.satisfies.length > 0) {
-      // Only a waiver of the governing agreement closes its conditions. One
-      // read before that agreement is applied when the agreement is read.
-      const stored = await db.readDocumentsOnFile(userId, doc.deal_file_id, doc.id);
-      const governing = governingDocuments(stored.filter(countsForAgreement).map(onFileOf));
-      if (waiverApplies(governing, reading.docDate, doc.received_at)) {
-        const conds = await db.conditions(userId, doc.deal_file_id);
-        await applySatisfies(db, userId, conds, reading.satisfies, doc.id, satisfiedOn(reading.docDate), writes);
-      }
-    }
+    const current = await db.document(userId, doc.id);
+    const now: PendingDocument = current ? { ...doc, ...current } : doc;
+    added = await applyReading(db, doc, now, reading, writes, atlanticISODate(readAt));
   } catch (err) {
     // Put the document back in the queue so the next run writes its conditions.
     console.warn("[read-documents] conditions failed:", err instanceof Error ? err.message : "unknown");
@@ -568,56 +581,140 @@ type Governing = { aps: OnFile; amendments: OnFile[] };
 /** A stored waiver as the recompute applies it. */
 type StoredWaiver = { id: string; satisfies: Satisfy[]; on: string };
 
+/** Types that decide which agreement governs. */
+const AGREEMENT_TYPES = new Set(["aps", "amendment", "offer"]);
+
 /**
- * Works the deal file's conditions out again after reading an APS, an
- * amendment or an offer (see the top of this file). Writes nothing while the
- * file is held. Returns how many rows were added.
+ * What a reading does to the deal file's conditions. `prior` is the document
+ * as the queue found it (its earlier reading and type), `doc` as it is now.
+ * Reading an APS, an amendment or an offer, or a document that was one
+ * before, works the conditions out again (see the top of this file); a
+ * waiver closes what it names. While the file is held nothing is worked out,
+ * and a waiver closes the open conditions it names as before 00206. Returns
+ * how many rows were added.
  */
-async function recomputeConditions(
+async function applyReading(
   db: ReadDocumentsDb,
+  prior: PendingDocument,
   doc: PendingDocument,
-  docType: string,
   reading: DocumentReading,
   writes: AssistantWrite[],
   today: string,
 ): Promise<number> {
-  const stored = await db.readDocumentsOnFile(doc.user_id, doc.deal_file_id, doc.id);
-  if (fileHeld(stored)) return 0;
-  const others = stored.filter(countsForAgreement);
-  const self: OnFile = {
-    id: doc.id,
-    candidate: agreementCandidate({
-      id: doc.id,
-      doc_type: docType,
-      doc_type_source: "user",
-      reading: reading as unknown as Record<string, unknown>,
-      doc_date: reading.docDate,
-      received_at: doc.received_at,
-      read_status: "read",
-    }),
-    conditions: docType === "aps" || docType === "amendment" ? reading.conditions : [],
-    changes: docType === "amendment" ? reading.changes : [],
-  };
-  // What governed before this read: the document as it was stored, with the others.
-  const before: OnFile[] = others.map(onFileOf);
-  if (doc.reading) {
-    before.push(
-      onFileOf({
-        id: doc.id,
-        read_status: "read",
-        doc_type: doc.doc_type,
-        doc_type_source: doc.doc_type_source,
-        doc_date: doc.doc_date,
-        received_at: doc.received_at,
-        reading: doc.reading,
-      }),
-    );
+  // A type the agent chose decides what the read does, not the model's.
+  const docType = effectiveDocType(doc, reading.docType);
+  const priorType = effectiveDocType(prior, prior.reading?.docType);
+  const recompute = AGREEMENT_TYPES.has(docType) || AGREEMENT_TYPES.has(priorType);
+  const waiver = docType === "fulfillment_waiver" && reading.satisfies.length > 0;
+  if (!recompute && !waiver) return 0;
+
+  const userId = doc.user_id;
+  const stored = await db.readDocumentsOnFile(userId, doc.deal_file_id, doc.id);
+  const satisfiedOn = reading.docDate ?? today;
+  if (fileHeld(stored)) {
+    if (waiver) {
+      const conds = await db.conditions(userId, doc.deal_file_id);
+      await applySatisfies(db, userId, conds, reading.satisfies, doc.id, satisfiedOn, writes);
+    }
+    await flagMisread(db, doc, docType, reading, null, writes);
+    return 0;
   }
-  return settleConditions(db, doc, [self, ...others.map(onFileOf)], others, writes, {
+  const others = stored.filter(countsForAgreement);
+  if (!recompute) {
+    // Only a waiver of the governing agreement closes its conditions. One
+    // read before that agreement is applied when the agreement is read.
+    const governing = governingDocuments(others.map((o) => onFileOf(o)));
+    if (waiverApplies(governing, reading.docDate, doc.received_at)) {
+      const conds = await db.conditions(userId, doc.deal_file_id);
+      await applySatisfies(db, userId, conds, reading.satisfies, doc.id, satisfiedOn, writes);
+    }
+    return 0;
+  }
+
+  // The new reading, typed as it is now.
+  const self: StoredReading = {
+    id: doc.id,
+    read_status: "read",
+    doc_type: docType,
+    doc_type_source: "user",
+    doc_date: reading.docDate,
+    received_at: doc.received_at,
+    reading: reading as unknown as Record<string, unknown>,
+  };
+  // What governed before this read: the others, and the document as it was
+  // stored when it was on this file. A reading from before coSigned governed.
+  const before = others.map((o) => onFileOf(o, true));
+  if (prior.reading && prior.deal_file_id === doc.deal_file_id) {
+    before.push(onFileOf({ ...prior, read_status: "read", reading: prior.reading }, true));
+  }
+  const settled = await settleConditions(db, doc, [onFileOf(self), ...others.map((o) => onFileOf(o))], [...others, self], writes, {
     today,
     justRead: doc,
     previous: governingDocuments(before),
   });
+  await flagMisread(db, doc, docType, reading, settled.governing, writes);
+  return settled.added;
+}
+
+/**
+ * A document with a stored reading whose re-read has failed for good. With a
+ * reading from before coSigned the file stays held: a flag says so. Else it
+ * counts with its stored reading, so the conditions are worked out from it.
+ * Never throws.
+ */
+async function afterFailedReRead(
+  deps: ReadDocumentsDeps,
+  db: ReadDocumentsDb,
+  doc: PendingDocument,
+  writes: AssistantWrite[],
+): Promise<void> {
+  try {
+    if (waitingToBeRead({ ...doc, read_status: "failed" })) {
+      await raiseDocFlag(
+        db,
+        doc,
+        `Couldn't re-read ${titleName(doc.file_name)}. Its conditions are frozen until it's read again.`,
+        {},
+        writes,
+      );
+      return;
+    }
+    await recomputeFromStored(deps.admin, doc.user_id, doc.deal_file_id, doc.id, { db, now: deps.now() });
+  } catch (err) {
+    console.warn("[read-documents] after a failed re-read:", err instanceof Error ? err.message : "unknown");
+  }
+}
+
+/**
+ * Flags a reading that looks wrong: an APS not read as signed by both sides
+ * that shows an acceptance date, or is dated after the governing acceptance;
+ * an offer read as signed by both sides.
+ */
+async function flagMisread(
+  db: ReadDocumentsDb,
+  doc: PendingDocument,
+  docType: string,
+  reading: DocumentReading,
+  governing: Governing | null,
+  writes: AssistantWrite[],
+): Promise<void> {
+  const name = titleName(doc.file_name);
+  if (docType === "aps" && !reading.coSigned) {
+    const from = governing ? (governing.aps.candidate.acceptanceDate ?? governing.aps.candidate.docDate) : null;
+    const dated = isoDateOrNull(reading.acceptanceDate) ?? isoDateOrNull(reading.docDate);
+    if (isoDateOrNull(reading.acceptanceDate) || (from !== null && dated !== null && dated > from)) {
+      await raiseDocFlag(db, doc, `${name} looks accepted but wasn't read as signed by both sides. Check it.`, {}, writes);
+    }
+  }
+  if (docType === "offer" && reading.coSigned) {
+    await raiseDocFlag(
+      db,
+      doc,
+      `${name} looks like an accepted offer. If it's the agreement, change its type to Agreement of Purchase and Sale.`,
+      {},
+      writes,
+    );
+  }
 }
 
 /**
@@ -639,7 +736,7 @@ export async function recomputeFromStored(
   if (fileHeld(stored)) return;
   const others = stored.filter(countsForAgreement);
   const writes: AssistantWrite[] = [];
-  await settleConditions(db, { user_id: userId, deal_file_id: dealFileId }, others.map(onFileOf), others, writes, {
+  await settleConditions(db, { user_id: userId, deal_file_id: dealFileId }, others.map((o) => onFileOf(o)), others, writes, {
     today: atlanticISODate(opts.now ?? new Date()),
     justRead: null,
     previous: null,
@@ -650,7 +747,8 @@ export async function recomputeFromStored(
 /**
  * The recompute itself: the governing conditions, every other row replaced
  * (with flags for a condition the document just read dropped), then the
- * waivers of the governing agreement. Returns how many rows were added.
+ * waivers of the governing agreement. Returns how many rows were added and
+ * the governing agreement.
  */
 async function settleConditions(
   db: ReadDocumentsDb,
@@ -659,7 +757,7 @@ async function settleConditions(
   others: StoredReading[],
   writes: AssistantWrite[],
   opts: { today: string; justRead: PendingDocument | null; previous: Governing | null },
-): Promise<number> {
+): Promise<{ added: number; governing: Governing | null }> {
   const governing = governingDocuments(onFile);
   const conds = await db.conditions(file.user_id, file.deal_file_id);
   const waivers: StoredWaiver[] = others
@@ -672,12 +770,18 @@ async function settleConditions(
   const replaced = await replaceUnclaimed(db, file.user_id, conds, written.rowIds, writes);
   if (opts.justRead) await flagDropped(db, opts.justRead, opts.previous, governing, replaced, writes);
   for (const w of waivers) await applySatisfies(db, file.user_id, conds, w.satisfies, w.id, w.on, writes);
-  return written.added;
+  return { added: written.added, governing };
 }
 
-/** A stored document as the recompute uses it. */
-function onFileOf(o: StoredReading): OnFile {
-  return { id: o.id, candidate: agreementCandidate(o), conditions: storedConditions(o), changes: storedChanges(o) };
+/**
+ * A stored document as the recompute uses it. With `legacyGoverned` (what
+ * governed before a read), a reading from before coSigned counts as signed:
+ * before 00206 every APS read governed.
+ */
+function onFileOf(o: StoredReading, legacyGoverned = false): OnFile {
+  const candidate = agreementCandidate(o);
+  if (legacyGoverned && o.reading && !("coSigned" in o.reading)) candidate.coSigned = true;
+  return { id: o.id, candidate, conditions: storedConditions(o), changes: storedChanges(o) };
 }
 
 /**
@@ -699,11 +803,31 @@ function waiverApplies(governing: Governing | null, docDate: string | null, rece
 /** A file name for a flag title: one line, at most 120 characters. */
 const titleName = (fileName: string) => fileName.replace(/\s+/g, " ").trim().slice(0, 120);
 
+/** A document_change flag on the document's deal file (deduplicated by title). */
+async function raiseDocFlag(
+  db: ReadDocumentsDb,
+  doc: PendingDocument,
+  title: string,
+  details: Record<string, unknown>,
+  writes: AssistantWrite[],
+): Promise<void> {
+  const flag = await db.insertFlag({
+    user_id: doc.user_id,
+    kind: "document_change",
+    deal_file_id: doc.deal_file_id,
+    mail_message_id: null,
+    title,
+    details: { documentId: doc.id, fileName: doc.file_name, ...details },
+  });
+  if (flag) writes.push({ table: "assistant_flags", rowId: flag.id, action: "insert", before: null, after: { ...flag } });
+}
+
 /**
- * Flags an open condition the read took away when no newer agreement took
- * over: the same governing agreement re-read without it ("<Label> dropped
- * ..."), or no signed agreement left on the file (one flag). A row counts
- * when it came from what governed before the read.
+ * Flags what a read took away when no newer agreement took over: governance
+ * fell back to an older agreement (one flag); or an open condition from what
+ * governed before the read was replaced, by the same governing agreement
+ * re-read without it ("<Label> dropped ...") or with no signed agreement left
+ * on the file (one flag).
  */
 async function flagDropped(
   db: ReadDocumentsDb,
@@ -714,31 +838,25 @@ async function flagDropped(
   writes: AssistantWrite[],
 ): Promise<void> {
   if (!previous) return;
+  const name = titleName(doc.file_name);
+  if (governing && governing.aps.id !== previous.aps.id) {
+    // A newer agreement took over: its conditions replace these, no flag.
+    if (compareAgreements(governing.aps.candidate, previous.aps.candidate) < 0) {
+      await raiseDocFlag(db, doc, `Conditions now follow an older agreement after re-reading ${name}. Check it.`, {}, writes);
+    }
+    return;
+  }
   const before = new Set([previous.aps.id, ...previous.amendments.map((a) => a.id)]);
   const dropped = replaced.filter(
     (r) => r.status === "open" && r.source_document_id !== null && before.has(r.source_document_id),
   );
   if (dropped.length === 0) return;
-  const name = titleName(doc.file_name);
-  const raise = async (title: string, details: Record<string, unknown>) => {
-    const flag = await db.insertFlag({
-      user_id: doc.user_id,
-      kind: "document_change",
-      deal_file_id: doc.deal_file_id,
-      mail_message_id: null,
-      title,
-      details: { documentId: doc.id, fileName: doc.file_name, ...details },
-    });
-    if (flag) writes.push({ table: "assistant_flags", rowId: flag.id, action: "insert", before: null, after: { ...flag } });
-  };
   if (!governing) {
-    await raise(`No signed agreement found after re-reading ${name}. Check that it is signed.`, {});
+    await raiseDocFlag(db, doc, `No signed agreement found after re-reading ${name}. Check that it is signed.`, {}, writes);
     return;
   }
-  // A different agreement governs now: its conditions replace these, no flag.
-  if (governing.aps.id !== previous.aps.id) return;
   for (const r of dropped) {
-    await raise(`${r.label} dropped after re-reading ${name}. Check the agreement.`, { conditionId: r.id });
+    await raiseDocFlag(db, doc, `${r.label} dropped after re-reading ${name}. Check the agreement.`, { conditionId: r.id }, writes);
   }
 }
 
@@ -814,7 +932,10 @@ function buildWants(governing: { aps: OnFile; amendments: OnFile[] }, conds: Dea
     wants.push({ kind: c.kind, label: c.label, ...fields, source, row, movedBy: null });
   };
   const { aps, amendments } = governing;
-  for (const c of aps.conditions) add(c, aps.id, aps.conditions.filter((x) => x.kind === c.kind).length === 1);
+  // "other" covers unrelated conditions, so it is never carried by kind alone.
+  for (const c of aps.conditions) {
+    add(c, aps.id, c.kind !== "other" && aps.conditions.filter((x) => x.kind === c.kind).length === 1);
+  }
   for (const a of amendments) {
     for (const c of a.conditions) add(c, a.id, false);
     for (const ch of a.changes) {

@@ -160,6 +160,13 @@ describe("setDealDocType", () => {
     for (const w of adminDb.log) expect(w.filters).toContainEqual(["eq", "user_id", USER]);
   });
 
+  it("retyping a waiver never reopens a condition that is replaced", async () => {
+    tables.deal_conditions!.push(cond("c-old", { kind: "survey", label: "Survey", status: "replaced", satisfied_by_document_id: "waiver-1", satisfied_on: "2026-12-05" }));
+    await setDealDocType("waiver-1", "other");
+    expect(byId("deal_conditions", "c-old")).toMatchObject({ status: "replaced", satisfied_by_document_id: "waiver-1" });
+    expect(byId("deal_conditions", "c-insp").status).toBe("open");
+  });
+
   it("retyping a document into an APS reads it again", async () => {
     tables.deal_documents!.push(docRow("doc-3", { doc_type: "offer" }));
     await setDealDocType("doc-3", "aps");

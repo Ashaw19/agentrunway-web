@@ -41,7 +41,7 @@ function compareTimes(a: string, b: string): number {
  * Acceptance date, then docDate, then receivedAt; a missing date ranks
  * lowest. A full tie goes by documentId, so the input order never decides.
  */
-function compareAgreements(a: AgreementCandidate, b: AgreementCandidate): number {
+export function compareAgreements(a: AgreementCandidate, b: AgreementCandidate): number {
   return (
     compareDates(a.acceptanceDate, b.acceptanceDate) ||
     compareDates(a.docDate, b.docDate) ||

@@ -188,13 +188,17 @@ async function ownDocument(
   return (data as { doc_type: string; deal_file_id: string } | null) ?? null;
 }
 
-/** Opens again the conditions the document fulfilled or waived (on one file when given). */
+/**
+ * Opens again the conditions the document fulfilled or waived (on one file
+ * when given). A replaced condition stays replaced.
+ */
 async function reopenSatisfiedBy(admin: Admin, userId: string, documentId: string, dealFileId?: string): Promise<void> {
   let q = admin
     .from("deal_conditions")
     .update({ status: "open", satisfied_by_document_id: null, satisfied_on: null })
     .eq("user_id", userId)
-    .eq("satisfied_by_document_id", documentId);
+    .eq("satisfied_by_document_id", documentId)
+    .in("status", ["fulfilled", "waived"]);
   if (dealFileId) q = q.eq("deal_file_id", dealFileId);
   const { error } = await q;
   if (error) throw new Error(`reopening conditions: ${error.message}`);

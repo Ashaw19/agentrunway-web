@@ -172,6 +172,7 @@ export async function sendConditionAlerts(
         .update({ alert_sent_at: deps.now().toISOString() })
         .eq("id", c.id)
         .eq("user_id", c.user_id)
+        .eq("status", "open")
         .is("alert_sent_at", null)
         .select("id");
       if (stampError) {

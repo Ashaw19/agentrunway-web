@@ -7,6 +7,8 @@ import type { AssistantFlag, DealCondition } from "@agent-runway/core/types/data
 import { UNDO_EXCLUDED } from "@agent-runway/core/lib/ai-activity";
 import { fakeSupabase } from "@/lib/ai/__tests__/helpers/fake-supabase";
 import type { DocumentReading } from "@/lib/deals/document-reader";
+import { agreementCandidates, fileHeld } from "@/lib/deals/agreement-candidates";
+import { governingAgreement } from "@/lib/deals/governing-agreement";
 import {
   runDocumentReading,
   type NewCondition,
@@ -47,6 +49,10 @@ class FakeDb implements ReadDocumentsDb {
     if (!d || (onlyIfPending && d.read_status !== "pending")) return false;
     Object.assign(d, patch);
     return true;
+  }
+  async document(userId: string, id: string) {
+    const d = this.docs.find((x) => x.id === id && x.user_id === userId);
+    return d ? { deal_file_id: d.deal_file_id, doc_type: d.doc_type, doc_type_source: d.doc_type_source } : null;
   }
   async retypeDocument(userId: string, id: string, docType: string) {
     const d = this.docs.find((x) => x.id === id && x.user_id === userId);
@@ -539,7 +545,7 @@ describe("runDocumentReading", () => {
     expect(db.conds[0]).toMatchObject({ label: "Home inspection", deadline: "2026-03-11" });
   });
 
-  it("a type the agent picks while the model reads stays theirs; the read still lands", async () => {
+  it("a type the agent picks while the model reads stays theirs, and decides what the read does", async () => {
     db.docs.push(doc("aps-1", { doc_type: "other", doc_type_source: "assistant" }));
     read.mockImplementationOnce(async () => {
       Object.assign(db.docs[0]!, { doc_type: "offer", doc_type_source: "user" });
@@ -550,7 +556,11 @@ describe("runDocumentReading", () => {
 
     expect(res.read).toBe(1);
     expect(db.docs[0]).toMatchObject({ doc_type: "offer", doc_type_source: "user", read_status: "read", summary: APS.summary });
-    expect(db.conds).toHaveLength(2);
+    // An offer now: it writes no conditions, and its signed reading is flagged.
+    expect(db.conds).toHaveLength(0);
+    expect(db.flags.map((f) => f.title)).toEqual([
+      "aps-1.pdf looks like an accepted offer. If it's the agreement, change its type to Agreement of Purchase and Sale.",
+    ]);
     expect(ledgerRows()[0]!.after_image).toMatchObject({ doc_type: "other", read_status: "read" });
   });
 
@@ -788,7 +798,9 @@ describe("runDocumentReading", () => {
       ["financing", "open", "aps-1", "2026-03-12"],
     ]);
     const draftRows = ledgerRows().filter((r) => r.tool_call_id === "doc:draft-1:reading");
-    expect(draftRows.map((r) => r.table_name)).toEqual(["deal_documents"]);
+    // No condition writes; its acceptance date without both signatures is flagged.
+    expect(draftRows.map((r) => r.table_name)).toEqual(["deal_documents", "assistant_flags"]);
+    expect(db.flags.map((f) => f.title)).toEqual(["draft-1.pdf looks accepted but wasn't read as signed by both sides. Check it."]);
   });
 
   it("an unsigned draft read before the signed APS: only the signed one writes", async () => {
@@ -1012,7 +1024,7 @@ describe("runDocumentReading", () => {
 
     expect(db.conds).toEqual(before);
     const rows = ledgerRows().filter((r) => r.tool_call_id === "doc:draft-1:reading");
-    expect(rows.map((r) => r.table_name)).toEqual(["deal_documents"]);
+    expect(rows.map((r) => r.table_name).filter((t) => t === "deal_conditions")).toEqual([]);
   });
 
   it("conditions replaced while no signed agreement was on file come back, closed again by their waivers in one update", async () => {
@@ -1198,6 +1210,11 @@ describe("runDocumentReading", () => {
     readings.set("amend-1.pdf", new Error("model down"));
     for (let i = 0; i < 3; i++) await runDocumentReading(deps(), { deadlineMs: DEADLINE });
     expect(db.docs.map((d) => d.read_status)).toEqual(["failed", "failed"]);
+    expect(db.conds).toEqual(before);
+    expect(db.flags.slice(-2).map((f) => f.title)).toEqual([
+      "Couldn't re-read aps-1.pdf. Its conditions are frozen until it's read again.",
+      "Couldn't re-read amend-1.pdf. Its conditions are frozen until it's read again.",
+    ]);
     db.docs.push(doc("offer-1", { received_at: "2026-03-06T10:00:00Z" }));
     readings.set("offer-1.pdf", reading({ docType: "offer", coSigned: false, conditions: [APS.conditions[0]!] }));
     const since = ledgerFrom();
@@ -1223,7 +1240,8 @@ describe("runDocumentReading", () => {
     await runDocumentReading(deps(), { deadlineMs: DEADLINE });
 
     expect(db.conds).toEqual(before);
-    expect(db.flags).toHaveLength(0);
+    // Only the draft's own misread flag: nothing about conditions.
+    expect(db.flags.map((f) => f.title)).toEqual(["draft-1.pdf looks accepted but wasn't read as signed by both sides. Check it."]);
   });
 
   // ── Rows kept by the conditions that claim them ──
@@ -1307,11 +1325,13 @@ describe("runDocumentReading", () => {
     expect(db.conds.map((c) => c.status)).toEqual(["replaced", "replaced"]);
     expect(db.flags.map((f) => f.title)).toEqual([
       "No signed agreement found after re-reading aps-1.pdf. Check that it is signed.",
+      "aps-1.pdf looks accepted but wasn't read as signed by both sides. Check it.",
     ]);
     expect(since().map((r) => r.table_name)).toEqual([
       "deal_documents",
       "deal_conditions",
       "deal_conditions",
+      "assistant_flags",
       "assistant_flags",
     ]);
   });
@@ -1402,21 +1422,143 @@ describe("runDocumentReading", () => {
     expect(db.conds[0]).toMatchObject({ status: "waived", satisfied_by_document_id: "waiver-1" });
   });
 
-  it("a waiver read while no agreement on file is known to be signed waits for one", async () => {
+  it("a waiver read while the file is held closes the open conditions it names, as before 00206", async () => {
     db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
     readings.set("aps-1.pdf", APS);
     await runDocumentReading(deps(), { deadlineMs: DEADLINE });
-    // Stored before 00206: no coSigned, so it isn't known to be signed yet.
+    // Stored before 00206: no coSigned, so the file is held.
     const { coSigned: _c, ...older } = db.docs[0]!.reading as Record<string, unknown>;
     db.docs[0]!.reading = older;
-    db.docs.push(doc("waiver-1", { received_at: "2026-03-08T10:00:00Z" }));
-    readings.set("waiver-1.pdf", WAIVER);
+    // Dated before the acceptance: no date rule while held.
+    db.docs.push(doc("waiver-1", { received_at: "2026-02-27T10:00:00Z" }));
+    readings.set("waiver-1.pdf", { ...WAIVER, docDate: "2026-02-28" });
 
     await runDocumentReading(deps(), { deadlineMs: DEADLINE });
-    expect(db.conds.map((c) => c.status)).toEqual(["open", "open"]);
 
-    Object.assign(db.docs[0]!, { read_status: "pending", read_attempts: 0 });
+    expect(db.conds.map((c) => [c.kind, c.status, c.satisfied_by_document_id])).toEqual([
+      ["inspection", "fulfilled", "waiver-1"],
+      ["financing", "open", null],
+    ]);
+  });
+
+  // ── Independent review: misreads flagged, holds always end in a recompute ──
+
+  it("a reading from before coSigned re-read as not signed: conditions replaced and flagged", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
     await runDocumentReading(deps(), { deadlineMs: DEADLINE });
-    expect(db.conds.find((c) => c.kind === "inspection")).toMatchObject({ status: "fulfilled", satisfied_by_document_id: "waiver-1" });
+    const { coSigned: _c, ...older } = db.docs[0]!.reading as Record<string, unknown>;
+    Object.assign(db.docs[0]!, { reading: older, read_status: "pending", read_attempts: 0 });
+    readings.set("aps-1.pdf", { ...APS, coSigned: false });
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.map((c) => c.status)).toEqual(["replaced", "replaced"]);
+    expect(db.flags.map((f) => f.title)).toContain(
+      "No signed agreement found after re-reading aps-1.pdf. Check that it is signed.",
+    );
+  });
+
+  it("the last held document re-read as another type ends the hold: one recompute, and view, alerts and rows agree", async () => {
+    db.docs.push(doc("aps-a", { received_at: "2026-03-01T10:00:00Z" }));
+    readings.set("aps-a.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    // x-1 governed before 00206 (an APS accepted later, with a survey) and waits to be re-read.
+    db.docs.push(
+      doc("x-1", {
+        doc_type: "aps",
+        received_at: "2026-03-05T10:00:00Z",
+        doc_date: "2026-03-05",
+        reading: { docType: "aps", acceptanceDate: "2026-03-05", conditions: [] },
+      }),
+    );
+    db.conds.push({ ...db.conds[0]!, id: "cond-x", kind: "survey", label: "Survey", source_document_id: "x-1" });
+    expect(fileHeld(db.docs)).toBe(true);
+    readings.set("x-1.pdf", reading({ docType: "listing_agreement", summary: "A listing agreement." }));
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.docs[1]).toMatchObject({ doc_type: "listing_agreement", read_status: "read" });
+    expect(fileHeld(db.docs)).toBe(false);
+    const governing = governingAgreement(agreementCandidates(db.docs))!.documentId;
+    expect(governing).toBe("aps-a");
+    expect(db.conds.filter((c) => c.status !== "replaced").map((c) => c.source_document_id)).toEqual(["aps-a", "aps-a"]);
+    expect(db.conds.find((c) => c.id === "cond-x")!.status).toBe("replaced");
+    expect(db.flags.map((f) => f.title)).toEqual([
+      "Conditions now follow an older agreement after re-reading x-1.pdf. Check it.",
+    ]);
+  });
+
+  it("an offer the agent retyped as an APS whose re-read fails for good: its stored reading governs", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    db.docs.push(doc("o-1"));
+    readings.set("o-1.pdf", { ...APS, docType: "offer" });
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    expect(db.conds).toHaveLength(0);
+    // The agent retypes it (setDealDocType re-queues it); every re-read fails.
+    Object.assign(db.docs[0]!, { doc_type: "aps", doc_type_source: "user", read_status: "pending", read_attempts: 0 });
+    readings.set("o-1.pdf", new Error("model down"));
+
+    for (let i = 0; i < 3; i++) await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.docs[0]!.read_status).toBe("failed");
+    expect(condRows()).toEqual([
+      ["inspection", "open", "o-1", "2026-03-10"],
+      ["financing", "open", "o-1", "2026-03-12"],
+    ]);
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it("an unsigned APS dated after the governing acceptance is flagged; an earlier undated-acceptance one is not", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("later-1", { received_at: "2026-03-02T10:00:00Z" }));
+    db.docs.push(doc("early-1", { received_at: "2026-03-03T10:00:00Z" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set("later-1.pdf", reading({ docType: "aps", docDate: "2026-03-04", coSigned: false }));
+    readings.set("early-1.pdf", reading({ docType: "aps", docDate: "2026-02-20", coSigned: false }));
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.flags.map((f) => f.title)).toEqual([
+      "later-1.pdf looks accepted but wasn't read as signed by both sides. Check it.",
+    ]);
+    expect(condRows().map((r) => r[2])).toEqual(["aps-1", "aps-1"]);
+  });
+
+  it("the governing APS re-read as unsigned falls back to the older one, with a flag", async () => {
+    db.docs.push(doc("aps-a", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("aps-b", { received_at: "2026-03-05T10:00:00Z" }));
+    readings.set("aps-a.pdf", APS);
+    readings.set("aps-b.pdf", APS_B);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    Object.assign(db.docs[1]!, { read_status: "pending" });
+    readings.set("aps-b.pdf", { ...APS_B, coSigned: false });
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.filter((c) => c.status !== "replaced").map((c) => [c.kind, c.source_document_id])).toEqual([
+      ["inspection", "aps-a"],
+      ["financing", "aps-a"],
+    ]);
+    expect(db.flags.map((f) => f.title)).toEqual([
+      "Conditions now follow an older agreement after re-reading aps-b.pdf. Check it.",
+      "aps-b.pdf looks accepted but wasn't read as signed by both sides. Check it.",
+    ]);
+  });
+
+  it("an other condition is never carried by kind alone", async () => {
+    db.docs.push(doc("aps-1"));
+    const one = reading({ ...OTHERS, conditions: [OTHERS.conditions[0]!] });
+    readings.set("aps-1.pdf", one);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    Object.assign(db.docs[0]!, { read_status: "pending" });
+    readings.set("aps-1.pdf", { ...one, conditions: [{ ...OTHERS.conditions[0]!, label: "Buyer to sell their boat" }] });
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.map((c) => [c.label, c.status])).toEqual([
+      ["Sale of furniture", "replaced"],
+      ["Buyer to sell their boat", "open"],
+    ]);
   });
 });
