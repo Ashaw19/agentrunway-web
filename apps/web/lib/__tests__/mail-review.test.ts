@@ -3,6 +3,8 @@ import {
   confidenceLabel,
   dealLabel,
   factKindLabel,
+  normaliseUnderstanding,
+  truncateError,
   senderRoleLabel,
   skipReasonLabel,
   whoLabel,
@@ -60,5 +62,48 @@ describe("who and deal lines", () => {
   it("says No deal when none", () => {
     expect(dealLabel(base)).toBe("No deal");
     expect(dealLabel({ ...base, names: { ...base.names, deal: "1 Test St" } })).toBe("1 Test St");
+  });
+});
+
+describe("normaliseUnderstanding", () => {
+  it("fills every field for minimal or legacy values without throwing", () => {
+    for (const v of [{}, { facts: "x" }, { deal: { ref: "bad" }, confidence: null, contact: 5 }]) {
+      const u = normaliseUnderstanding(v)!;
+      expect(u.confidence).toEqual({ contact: "low", deal: "low" });
+      expect(u.facts).toEqual([]);
+      expect(u.documents).toEqual([]);
+      expect(u.personalDetails).toEqual([]);
+      expect(u.senderRole).toBe("other");
+      expect(u.deal.ref).toBeNull();
+      expect(u.receipt).toBeNull();
+      expect(u.signingNotice).toBeNull();
+      expect(u.draftReply).toBeNull();
+      expect(u.replyOwed).toBe(false);
+      expect(u.contact.newPerson).toBeNull();
+    }
+  });
+  it("returns null for non-objects and keeps good data", () => {
+    expect(normaliseUnderstanding(null)).toBeNull();
+    expect(normaliseUnderstanding("x")).toBeNull();
+    const u = normaliseUnderstanding({
+      senderRole: "lawyer",
+      deal: { ref: { transactionId: "t1" }, evidence: "e" },
+      signingNotice: { documentName: "d" },
+      facts: [{ kind: "price", value: "$1", quote: "q" }, 3],
+      confidence: { contact: "high", deal: "medium" },
+    })!;
+    expect(u.senderRole).toBe("lawyer");
+    expect(u.deal.ref).toEqual({ transactionId: "t1" });
+    expect(u.signingNotice?.signedBy).toEqual([]);
+    expect(u.facts).toHaveLength(1);
+    expect(u.confidence.deal).toBe("medium");
+  });
+});
+
+describe("truncateError", () => {
+  it("cuts to 140 characters", () => {
+    expect(truncateError("a".repeat(200)).length).toBe(143);
+    expect(truncateError("short")).toBe("short");
+    expect(truncateError(null)).toBe("");
   });
 });

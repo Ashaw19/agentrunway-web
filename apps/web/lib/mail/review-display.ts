@@ -99,3 +99,83 @@ export function whoLabel(item: Pick<MailReviewItem, "names" | "understanding">):
 export function dealLabel(item: Pick<MailReviewItem, "names" | "understanding">): string {
   return item.names.deal ?? "No deal";
 }
+
+// ── Normaliser ──────────────────────────────────────────────────────────────
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObj) : []);
+const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const lvl = (v: unknown): "high" | "medium" | "low" => (v === "high" || v === "medium" || v === "low" ? v : "low");
+
+/**
+ * Turns whatever is stored in the understanding column into a complete
+ * MailUnderstanding, defaulting every missing or malformed field. Never throws.
+ * Returns null only when the value is not an object at all.
+ */
+export function normaliseUnderstanding(v: unknown): MailUnderstanding | null {
+  if (!isObj(v)) return null;
+  const contact = isObj(v.contact) ? v.contact : {};
+  const np = isObj(contact.newPerson) ? contact.newPerson : null;
+  const deal = isObj(v.deal) ? v.deal : {};
+  const ref = isObj(deal.ref)
+    ? typeof deal.ref.pipelineDealId === "string"
+      ? { pipelineDealId: deal.ref.pipelineDealId }
+      : typeof deal.ref.transactionId === "string"
+        ? { transactionId: deal.ref.transactionId }
+        : null
+    : null;
+  const conf = isObj(v.confidence) ? v.confidence : {};
+  const sn = isObj(v.signingNotice) ? v.signingNotice : null;
+  const rc = isObj(v.receipt) ? v.receipt : null;
+  const bop = rc?.businessOrPersonal;
+  return {
+    senderRole: (typeof v.senderRole === "string" ? v.senderRole : "other") as MailUnderstanding["senderRole"],
+    contact: {
+      matchedClientId: str(contact.matchedClientId),
+      matchedWorkContactId: str(contact.matchedWorkContactId),
+      newPerson:
+        np && typeof np.name === "string"
+          ? { name: np.name, email: str(np.email), phone: str(np.phone), company: str(np.company) }
+          : null,
+    },
+    deal: { ref, evidence: str(deal.evidence) ?? "" },
+    facts: arr(v.facts).map((f) => ({
+      kind: (typeof f.kind === "string" ? f.kind : "other") as MailUnderstanding["facts"][number]["kind"],
+      value: str(f.value) ?? "",
+      quote: str(f.quote) ?? "",
+    })),
+    personalDetails: arr(v.personalDetails).map((p) => ({
+      detail: str(p.detail) ?? "",
+      followUpOn: str(p.followUpOn),
+      quote: str(p.quote) ?? "",
+    })),
+    documents: arr(v.documents).map((d) => ({
+      attachmentName: str(d.attachmentName) ?? "",
+      docType: str(d.docType) ?? "other",
+    })),
+    signingNotice: sn
+      ? {
+          documentName: str(sn.documentName) ?? "",
+          signedBy: Array.isArray(sn.signedBy) ? sn.signedBy.filter((x): x is string => typeof x === "string") : [],
+        }
+      : null,
+    receipt: rc
+      ? {
+          vendor: str(rc.vendor) ?? "",
+          total: str(rc.total) ?? "",
+          hst: str(rc.hst),
+          businessOrPersonal: bop === "business" || bop === "personal" ? bop : "unsure",
+          quote: str(rc.quote) ?? "",
+        }
+      : null,
+    replyOwed: v.replyOwed === true,
+    draftReply: str(v.draftReply),
+    confidence: { contact: lvl(conf.contact), deal: lvl(conf.deal) },
+  };
+}
+
+/** The error text for a Problems card, cut to 140 characters. */
+export function truncateError(e: string | null | undefined, max = 140): string {
+  const t = (e ?? "").trim();
+  return t.length > max ? `${t.slice(0, max)}...` : t;
+}

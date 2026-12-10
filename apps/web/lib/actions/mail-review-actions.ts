@@ -9,8 +9,7 @@
 
 import { createClient } from "@/lib/supabase/server";
 import type { ActionResult } from "@/lib/actions/deal-file-actions";
-import type { MailUnderstanding } from "@/lib/mail/understanding";
-import type { MailReviewFilter, MailReviewItem } from "@/lib/mail/review-display";
+import { normaliseUnderstanding, type MailReviewFilter, type MailReviewItem } from "@/lib/mail/review-display";
 
 const MAX_LIMIT = 200;
 
@@ -26,17 +25,6 @@ type Row = {
   error: string | null;
   understanding: unknown;
 };
-
-function asUnderstanding(v: unknown): MailUnderstanding | null {
-  if (!v || typeof v !== "object") return null;
-  const u = v as Partial<MailUnderstanding>;
-  if (!u.contact || !u.deal || !Array.isArray(u.facts)) return null;
-  return {
-    ...(u as MailUnderstanding),
-    personalDetails: u.personalDetails ?? [],
-    documents: u.documents ?? [],
-  };
-}
 
 export async function listMailReview(
   filter: MailReviewFilter,
@@ -64,7 +52,7 @@ export async function listMailReview(
     if (error) return { ok: false, error: "Could not load your mail. Try again." };
     const rows = (data ?? []) as Row[];
 
-    const parsed = rows.map((r) => ({ r, u: asUnderstanding(r.understanding) }));
+    const parsed = rows.map((r) => ({ r, u: normaliseUnderstanding(r.understanding) }));
     const clientIds = new Set<string>();
     const workIds = new Set<string>();
     const pipelineIds = new Set<string>();

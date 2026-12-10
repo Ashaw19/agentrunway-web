@@ -9,7 +9,7 @@
  * leave it out and get the real server action.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, MailCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
@@ -24,6 +24,7 @@ import {
   receiptTypeLabel,
   senderRoleLabel,
   skipReasonLabel,
+  truncateError,
   whoLabel,
   type MailReviewFilter,
   type MailReviewItem,
@@ -195,8 +196,8 @@ function Card({ item }: { item: MailReviewItem }) {
           <p className="text-sm text-muted-foreground">Skipped: {skipReasonLabel(item.skipReason)}</p>
         ) : item.status === "error" ? (
           <div className="text-sm">
-            <p>Agent Runway could not read this one.</p>
-            {item.error ? <p className="mt-1 break-words text-xs text-muted-foreground">{item.error}</p> : null}
+            <p>Agent Runway couldn&apos;t read this email.</p>
+            {item.error ? <p className="mt-1 break-words text-xs text-muted-foreground">{truncateError(item.error)}</p> : null}
           </div>
         ) : (
           <Understanding item={item} />
@@ -210,12 +211,15 @@ export function AssistantContent({ api = listMailReview }: { api?: Api }) {
   const [filter, setFilter] = useState<MailReviewFilter>("understood");
   const [items, setItems] = useState<MailReviewItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useRef(filter);
 
   const load = useCallback(
     async (f: MailReviewFilter) => {
+      latest.current = f;
       setItems(null);
       setError(null);
       const r = await api(f);
+      if (latest.current !== f) return; // a newer tab was chosen; drop this response
       if (r.ok) setItems(r.items);
       else setError(r.error);
     },
