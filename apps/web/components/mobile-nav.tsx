@@ -17,6 +17,7 @@ import {
   Sparkles,
   Users,
   Contact,
+  MailCheck,
   ListChecks,
   Share2,
   Layers,
@@ -100,6 +101,10 @@ const mobileNavEntries: MobileNavEntry[] = [
   {
     type: "item", label: "People I work with", href: "/people", icon: Contact,
     iconActive: "text-cyan-300", iconInactive: "text-cyan-400/70", borderActive: "border-l-cyan-400",
+  },
+  {
+    type: "item", label: "Assistant", href: "/assistant", icon: MailCheck,
+    iconActive: "text-sky-300", iconInactive: "text-sky-400/70", borderActive: "border-l-sky-400",
   },
   {
     type: "item", label: "Flight Control", href: "/flight-control", icon: Sparkles,

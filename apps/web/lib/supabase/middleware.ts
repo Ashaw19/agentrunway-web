@@ -21,6 +21,7 @@ const PROTECTED_PREFIXES = [
   "/clients",
   "/crm",
   "/people",
+  "/assistant",
   "/checklist",
   "/ai-activity",
   "/forecast",
