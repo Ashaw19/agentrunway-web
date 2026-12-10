@@ -16,6 +16,15 @@ import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
 import { aiCallHeaders, models } from "../ai/provider";
 import type { DealRef } from "./triage";
 
+/**
+ * Sonnet 5.5 refuses a forced tool choice ("tool_choice: type tool and any are
+ * not supported for this model"), which is how the SDK asks for JSON in its
+ * jsonTool mode. Native structured output (output_config.format) is what this
+ * model supports, so ask for it explicitly rather than trusting "auto", which
+ * doesn't know newer model ids (seen 2026-12-10: every mail failed).
+ */
+export const MAIL_STRUCTURED_OUTPUT = { anthropic: { structuredOutputMode: "outputFormat" as const } };
+
 // ── Schema ──────────────────────────────────────────────────────────────────
 
 export const SENDER_ROLES = [
@@ -443,6 +452,7 @@ export async function understandMessage(
   const model = models.mailUnderstand;
   const { object } = await generateObject({
     model,
+    providerOptions: MAIL_STRUCTURED_OUTPUT,
     schema: mailUnderstandingSchema,
     system,
     prompt,
