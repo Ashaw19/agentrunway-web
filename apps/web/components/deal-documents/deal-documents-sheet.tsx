@@ -28,6 +28,13 @@ import {
   docTypeLabel,
 } from "@agent-runway/core/lib/deal-documents/checklist";
 import type { DealDocument } from "@agent-runway/core/types/database";
+import { DealPeopleSection, type DealPeopleApi } from "./deal-people-section";
+import {
+  addDealParty,
+  listWorkContacts,
+  removeDealParty,
+  saveWorkContact,
+} from "@/lib/actions/work-contact-actions";
 import {
   getDealFile,
   getDocumentUrl,
@@ -40,9 +47,9 @@ import {
   type ActionResult,
   type DealFileView,
 } from "@/lib/actions/deal-file-actions";
-import { ALLOWED_DEAL_DOC_MIME, MAX_DEAL_DOC_BYTES } from "@/lib/deal-upload";
+import { ALLOWED_DEAL_DOC_MIME, MAX_DEAL_DOC_BYTES, inferDealDocMime } from "@/lib/deal-upload";
 
-export interface DealDocumentsApi {
+export interface DealDocumentsApi extends DealPeopleApi {
   getDealFile: (ref: DealRef) => Promise<ActionResult<DealFileView>>;
   setDealDocType: (documentId: string, docType: string) => Promise<ActionResult>;
   moveDealDocument: (documentId: string, toRef: DealRef) => Promise<ActionResult>;
@@ -71,21 +78,23 @@ async function uploadFromBrowser(
   file: File,
   docType: string,
 ): Promise<{ ok: true; result: "added" | "duplicate" } | { ok: false; error: string }> {
-  if (!ALLOWED_DEAL_DOC_MIME.has(file.type)) {
+  // Some browsers leave File.type empty (iPhone HEIC photos, some Word files).
+  const mimeType = inferDealDocMime(file.name, file.type);
+  if (!ALLOWED_DEAL_DOC_MIME.has(mimeType)) {
     return { ok: false, error: "That file type is not supported. Use PDF, Word, a photo or plain text." };
   }
   if (file.size === 0) return { ok: false, error: "That file is empty." };
   if (file.size > MAX_DEAL_DOC_BYTES) return { ok: false, error: "That file is over 50 MB." };
 
   const sha256 = await sha256Hex(file);
-  const meta = { fileName: file.name || "document", sha256, sizeBytes: file.size, mimeType: file.type };
+  const meta = { fileName: file.name || "document", sha256, sizeBytes: file.size, mimeType };
   const prep = await prepareDealUpload({ ref, ...meta });
   if (!prep.ok) return prep;
   if (prep.alreadyOnFile) return { ok: true, result: "duplicate" };
 
   const { error } = await createClient()
     .storage.from("deal-documents")
-    .upload(prep.path, file, { upsert: false, contentType: file.type });
+    .upload(prep.path, file, { upsert: false, contentType: mimeType });
   // An object already at this path is the same bytes: count it as stored.
   if (error && !/already exists|duplicate/i.test(error.message)) {
     return { ok: false, error: "Could not store the document. Try again." };
@@ -103,6 +112,10 @@ const realApi: DealDocumentsApi = {
   setPropertyFlags,
   getDocumentUrl,
   uploadDocument: uploadFromBrowser,
+  listWorkContacts,
+  saveWorkContact,
+  addDealParty,
+  removeDealParty,
 };
 
 export interface MoveTarget {
@@ -186,13 +199,16 @@ export function DealDocumentsSheet({
     setError(null);
     setNotice(null);
     const messages: string[] = [];
-    let failure: string | null = null;
+    const failures: string[] = [];
+    const chosenType = uploadType;
     for (const file of list) {
-      const r = await api.uploadDocument(dealRef, file, uploadType);
-      if (!r.ok) failure = r.error;
+      const r = await api.uploadDocument(dealRef, file, chosenType);
+      if (!r.ok) failures.push(list.length > 1 ? `${file.name}: ${r.error}` : r.error);
       else messages.push(r.result === "duplicate" ? `Already on file: ${file.name}` : `Added ${file.name}`);
     }
-    setError(failure);
+    // A type picked from a checklist item's Upload button is for that upload only.
+    setUploadType(OTHER_DOC_TYPE);
+    setError(failures.length ? failures.join(" ") : null);
     setNotice(messages.length ? messages.join(". ") : null);
     await load();
     setBusy(false);
@@ -384,6 +400,13 @@ export function DealDocumentsSheet({
                   />
                 </div>
               </section>
+
+              <DealPeopleSection
+                api={api}
+                dealFileId={view.file.id}
+                parties={view.parties}
+                onChanged={load}
+              />
 
               {DEAL_FOLDERS.map((folder) => {
                 const rows = checklist.filter((c) => c.item.folder === folder.id);

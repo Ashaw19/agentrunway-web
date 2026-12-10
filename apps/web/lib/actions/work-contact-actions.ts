@@ -1,0 +1,257 @@
+"use server";
+
+/**
+ * People the agent works with (inspectors, lenders, lawyers...) and who is on
+ * which deal. These are not clients: they live in their own tables, so they
+ * never reach CRM lists, Flight Control, check-ins or client counts.
+ *
+ * Every action checks the signed-in user and runs on that user's own client,
+ * so RLS limits it to their rows. A failure comes back as { ok: false, error },
+ * never as a throw.
+ */
+
+import { createClient } from "@/lib/supabase/server";
+import type { DealRef } from "@agent-runway/core/lib/deal-documents/deal-files";
+import type { WorkContact, WorkContactRole } from "@agent-runway/core/types/database";
+import { isWorkContactRole } from "@/lib/work-contacts";
+import type { ActionResult } from "@/lib/actions/deal-file-actions";
+
+export type WorkContactWithCount = WorkContact & { dealCount: number };
+
+export type WorkContactInput = {
+  id?: string;
+  name: string;
+  role: WorkContactRole;
+  company?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  notes?: string | null;
+};
+
+export type WorkContactDeal = {
+  partyId: string;
+  role: WorkContactRole;
+  address: string;
+  side: "buyer" | "seller" | "both";
+  /** "stage" for a pipeline deal, "status" for a transaction. */
+  kind: "stage" | "status";
+  state: string;
+  ref: DealRef;
+};
+
+async function signedInClient() {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  return user ? { supabase, userId: user.id } : null;
+}
+
+const NOT_SIGNED_IN = { ok: false as const, error: "Sign in to continue." };
+const FAILED = (what: string) => ({ ok: false as const, error: `Could not ${what}. Try again.` });
+
+const MAX_TEXT = 200;
+const MAX_NOTES = 2000;
+
+function clean(value: string | null | undefined, max: number): string | null {
+  const v = (value ?? "").trim();
+  return v ? v.slice(0, max) : null;
+}
+
+export async function listWorkContacts(
+  query?: string,
+  role?: WorkContactRole,
+): Promise<ActionResult<{ contacts: WorkContactWithCount[] }>> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    const { supabase, userId } = me;
+
+    let q = supabase.from("work_contacts").select("*").eq("user_id", userId).order("name", { ascending: true });
+    if (role) {
+      if (!isWorkContactRole(role)) return { ok: false, error: "That is not a role." };
+      q = q.eq("role", role);
+    }
+    const [people, parties] = await Promise.all([
+      q,
+      supabase.from("deal_parties").select("work_contact_id, deal_file_id").eq("user_id", userId),
+    ]);
+    if (people.error || parties.error) return FAILED("load your people");
+
+    const dealsByPerson = new Map<string, Set<string>>();
+    for (const p of (parties.data ?? []) as { work_contact_id: string; deal_file_id: string }[]) {
+      const set = dealsByPerson.get(p.work_contact_id) ?? new Set<string>();
+      set.add(p.deal_file_id);
+      dealsByPerson.set(p.work_contact_id, set);
+    }
+
+    const needle = (query ?? "").trim().toLowerCase();
+    const contacts = ((people.data ?? []) as WorkContact[])
+      .filter((c) =>
+        !needle ||
+        [c.name, c.company, c.email, c.phone].some((f) => (f ?? "").toLowerCase().includes(needle)),
+      )
+      .map((c) => ({ ...c, dealCount: dealsByPerson.get(c.id)?.size ?? 0 }));
+    return { ok: true, contacts };
+  } catch {
+    return FAILED("load your people");
+  }
+}
+
+export async function saveWorkContact(input: WorkContactInput): Promise<ActionResult<{ contact: WorkContact }>> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    const name = clean(input?.name, MAX_TEXT);
+    if (!name) return { ok: false, error: "Enter a name." };
+    if (!isWorkContactRole(input.role)) return { ok: false, error: "Choose a role." };
+    const email = clean(input.email, MAX_TEXT)?.toLowerCase() ?? null;
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return { ok: false, error: "That email address does not look right." };
+    }
+    const fields = {
+      name,
+      role: input.role,
+      company: clean(input.company, MAX_TEXT),
+      email,
+      phone: clean(input.phone, 60),
+      notes: clean(input.notes, MAX_NOTES),
+    };
+
+    const res = input.id
+      ? await me.supabase
+          .from("work_contacts")
+          .update(fields)
+          .eq("id", input.id)
+          .eq("user_id", me.userId)
+          .select("*")
+          .maybeSingle()
+      : await me.supabase
+          .from("work_contacts")
+          .insert({ ...fields, user_id: me.userId })
+          .select("*")
+          .maybeSingle();
+    if (res.error?.code === "23505") {
+      return { ok: false, error: "You already have someone saved with that email address." };
+    }
+    if (res.error || !res.data) return FAILED("save this person");
+    return { ok: true, contact: res.data as WorkContact };
+  } catch {
+    return FAILED("save this person");
+  }
+}
+
+/** Removes the person and their links to deals. Documents and deals are untouched. */
+export async function deleteWorkContact(id: string): Promise<ActionResult> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    const { data, error } = await me.supabase
+      .from("work_contacts")
+      .delete()
+      .eq("id", id)
+      .eq("user_id", me.userId)
+      .select("id");
+    if (error || !data?.length) return FAILED("remove this person");
+    return { ok: true };
+  } catch {
+    return FAILED("remove this person");
+  }
+}
+
+export async function addDealParty(
+  dealFileId: string,
+  workContactId: string,
+  role: WorkContactRole,
+): Promise<ActionResult<{ partyId: string }>> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    if (!isWorkContactRole(role)) return { ok: false, error: "Choose a role." };
+    // Both ends must be this user's own rows.
+    const [file, person] = await Promise.all([
+      me.supabase.from("deal_files").select("id").eq("id", dealFileId).eq("user_id", me.userId).maybeSingle(),
+      me.supabase.from("work_contacts").select("id").eq("id", workContactId).eq("user_id", me.userId).maybeSingle(),
+    ]);
+    if (!file.data || !person.data) return FAILED("add this person to the deal");
+    const { data, error } = await me.supabase
+      .from("deal_parties")
+      .insert({ user_id: me.userId, deal_file_id: dealFileId, work_contact_id: workContactId, role })
+      .select("id")
+      .maybeSingle();
+    if (error?.code === "23505") return { ok: false, error: "That person is already on this deal in that role." };
+    if (error || !data) return FAILED("add this person to the deal");
+    return { ok: true, partyId: (data as { id: string }).id };
+  } catch {
+    return FAILED("add this person to the deal");
+  }
+}
+
+/** Takes the person off this deal. The person stays in your list. */
+export async function removeDealParty(id: string): Promise<ActionResult> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    const { data, error } = await me.supabase
+      .from("deal_parties")
+      .delete()
+      .eq("id", id)
+      .eq("user_id", me.userId)
+      .select("id");
+    if (error || !data?.length) return FAILED("take this person off the deal");
+    return { ok: true };
+  } catch {
+    return FAILED("take this person off the deal");
+  }
+}
+
+export async function dealsForWorkContact(id: string): Promise<ActionResult<{ deals: WorkContactDeal[] }>> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    const { supabase, userId } = me;
+
+    const parties = await supabase
+      .from("deal_parties")
+      .select("id, role, deal_file:deal_files(id, pipeline_deal_id, transaction_id)")
+      .eq("work_contact_id", id)
+      .eq("user_id", userId);
+    if (parties.error) return FAILED("load this person's deals");
+
+    type Row = {
+      id: string;
+      role: WorkContactRole;
+      deal_file: { id: string; pipeline_deal_id: string | null; transaction_id: string | null } | null;
+    };
+    const rows = ((parties.data ?? []) as unknown as Row[]).filter((r) => r.deal_file);
+    const txIds = rows.map((r) => r.deal_file!.transaction_id).filter((x): x is string => !!x);
+    const plIds = rows.map((r) => r.deal_file!.pipeline_deal_id).filter((x): x is string => !!x);
+
+    const [txs, pls] = await Promise.all([
+      txIds.length
+        ? supabase.from("transactions").select("id, address, side, status").eq("user_id", userId).in("id", txIds)
+        : Promise.resolve({ data: [], error: null }),
+      plIds.length
+        ? supabase.from("pipeline_deals").select("id, address, side, stage").eq("user_id", userId).in("id", plIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+    if (txs.error || pls.error) return FAILED("load this person's deals");
+
+    const txById = new Map(((txs.data ?? []) as { id: string; address: string; side: WorkContactDeal["side"]; status: string }[]).map((t) => [t.id, t]));
+    const plById = new Map(((pls.data ?? []) as { id: string; address: string; side: WorkContactDeal["side"]; stage: string }[]).map((p) => [p.id, p]));
+
+    const deals: WorkContactDeal[] = [];
+    for (const r of rows) {
+      const f = r.deal_file!;
+      // A closed deal's file points at the transaction: prefer it.
+      const tx = f.transaction_id ? txById.get(f.transaction_id) : undefined;
+      const pl = f.pipeline_deal_id ? plById.get(f.pipeline_deal_id) : undefined;
+      if (tx) {
+        deals.push({ partyId: r.id, role: r.role, address: tx.address, side: tx.side, kind: "status", state: tx.status, ref: { transactionId: tx.id } });
+      } else if (pl) {
+        deals.push({ partyId: r.id, role: r.role, address: pl.address, side: pl.side, kind: "stage", state: pl.stage, ref: { pipelineDealId: pl.id } });
+      }
+    }
+    return { ok: true, deals };
+  } catch {
+    return FAILED("load this person's deals");
+  }
+}

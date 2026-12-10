@@ -5,6 +5,7 @@ import {
   DEAL_DOC_TYPE_IDS,
   MAX_DEAL_DOC_BYTES,
   isExpectedDealPath,
+  inferDealDocMime,
   isSha256Hex,
 } from "../deal-upload";
 
@@ -61,5 +62,36 @@ describe("shared upload limits", () => {
     expect(MAX_DEAL_DOC_BYTES).toBe(50 * 1024 * 1024);
     expect(DEAL_DOC_TYPE_IDS.has("other")).toBe(true);
     expect(DEAL_DOC_TYPE_IDS.has("aps")).toBe(true);
+  });
+});
+
+describe("inferDealDocMime", () => {
+  it("keeps the type the browser reported", () => {
+    expect(inferDealDocMime("scan.pdf", "application/pdf")).toBe("application/pdf");
+    expect(inferDealDocMime("photo.jpg", "image/png")).toBe("image/png");
+  });
+  it("infers from the extension when the type is empty, ignoring case", () => {
+    expect(inferDealDocMime("Offer.PDF", "")).toBe("application/pdf");
+    expect(inferDealDocMime("a.doc", "")).toBe("application/msword");
+    expect(inferDealDocMime("a.docx", "")).toBe(
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    );
+    expect(inferDealDocMime("IMG_1.JPG", "")).toBe("image/jpeg");
+    expect(inferDealDocMime("IMG_1.jpeg", "")).toBe("image/jpeg");
+    expect(inferDealDocMime("a.png", "")).toBe("image/png");
+    expect(inferDealDocMime("a.webp", "")).toBe("image/webp");
+    expect(inferDealDocMime("IMG_2.HEIC", "")).toBe("image/heic");
+    expect(inferDealDocMime("notes.txt", "")).toBe("text/plain");
+  });
+  it("uses the last extension and returns an allowed type for every mapping", () => {
+    expect(inferDealDocMime("a.b.pdf", "")).toBe("application/pdf");
+    for (const ext of ["pdf", "doc", "docx", "jpg", "jpeg", "png", "webp", "heic", "txt"]) {
+      expect(ALLOWED_DEAL_DOC_MIME.has(inferDealDocMime(`x.${ext}`, ""))).toBe(true);
+    }
+  });
+  it("returns empty for unknown or missing extensions", () => {
+    expect(inferDealDocMime("a.exe", "")).toBe("");
+    expect(inferDealDocMime("noextension", "")).toBe("");
+    expect(inferDealDocMime("trailingdot.", "")).toBe("");
   });
 });

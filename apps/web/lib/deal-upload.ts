@@ -18,6 +18,30 @@ export const ALLOWED_DEAL_DOC_MIME: ReadonlySet<string> = new Set([
   "text/plain",
 ]);
 
+const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  heic: "image/heic",
+  txt: "text/plain",
+};
+
+/**
+ * The MIME type to use for a picked file. Some browsers (iPhone photos, some
+ * Word files) leave File.type empty, so fall back to the extension. A type the
+ * browser did give is kept as is. Returns "" when neither is known.
+ */
+export function inferDealDocMime(fileName: string, reported: string): string {
+  if (reported) return reported;
+  const dot = fileName.lastIndexOf(".");
+  if (dot < 0) return "";
+  return MIME_BY_EXTENSION[fileName.slice(dot + 1).toLowerCase()] ?? "";
+}
+
 export const DEAL_DOC_TYPE_IDS: ReadonlySet<string> = new Set<string>([
   ...DOC_TYPES.map((t) => t.id),
   OTHER_DOC_TYPE,
