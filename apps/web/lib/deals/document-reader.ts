@@ -1,8 +1,9 @@
 /**
  * Document reader: one model call reads one deal document (a PDF or an image)
  * and returns its type, a one-line summary, its date and, for an Agreement of
- * Purchase and Sale or an amendment, its conditions; for a Fulfillment and/or
- * Waiver, the conditions it fulfills or waives.
+ * Purchase and Sale or an amendment, whether both sides signed it and its
+ * conditions; for a Fulfillment and/or Waiver, the conditions it fulfills or
+ * waives.
  *
  * The document is data. The model gets no tools; its only output is the
  * object below. The file's text isn't available here to check quotes
@@ -41,6 +42,11 @@ export const documentReadingSchema = z.object({
   summary: z.string().describe("One plain line, under 200 characters"),
   docDate: isoOrNull,
   acceptanceDate: isoOrNull.describe("The date the offer was accepted, as shown on the form; null if not shown"),
+  coSigned: z
+    .boolean()
+    .describe(
+      "True only when both the buyer side and the seller side have signed or initialled the acceptance, or the other side's acceptance is shown; a blank signature line means false",
+    ),
   conditions: z.array(
     z.object({
       kind: conditionKind,
@@ -95,7 +101,14 @@ docDate is the document's own date as YYYY-MM-DD: the date it was accepted or si
 
 acceptanceDate is the date the offer was accepted, as YYYY-MM-DD, as shown on the form (usually in the acceptance section beside the signatures). Null if the document doesn't show it.
 
-Conditions (only when docType is "aps" or "amendment"; otherwise leave the list empty):
+coSigned says whether this is the agreement both sides accepted, or only a draft, an offer or a counter-offer. Answer it for any Agreement of Purchase and Sale, offer, counter-offer or amendment, whatever docType you chose. For any other document, coSigned is false.
+- An NBREA Agreement of Purchase and Sale has an offer section signed by the buyer or buyers and an acceptance section signed by the seller or sellers. A counter-offer changes terms in the margin or on a schedule, initialled or signed by the side making it, for the other side to accept.
+- coSigned is true only when both sides have signed and the acceptance is shown: the buyer side has signed the offer and the seller side has signed the acceptance, and every counter-offer change is initialled or signed by both sides. Handwritten signatures, typed e-signatures and DocuSign or Authentisign stamps all count as signed.
+- coSigned is false for a draft (marked "DRAFT", or with blank signature lines), for an offer still awaiting the other side's response, for a form whose seller signature line in the acceptance section is blank, and for a counter-offer signed or initialled by one side only.
+- For an amendment, coSigned is true only when both the buyer side and the seller side have signed it.
+- When you can't tell whether both sides signed, coSigned is false.
+
+Conditions (only when docType is "aps", "offer" or "amendment"; otherwise leave the list empty):
 - In an NB agreement, conditions sit in the conditions section or a schedule, as check boxes or typed clauses. Each one says who it benefits (usually "for the sole benefit of the Buyer") and when it must be met: a date and time, or a number of days after acceptance.
 - List only conditions the parties agreed to: a box that is checked or marked, or a clause typed or written in. A printed option whose box is empty is not a condition. A clause struck out is not a condition.
 - kind is one of these ids:
@@ -290,11 +303,16 @@ function distinctLabel(kind: string, label: string, seen: Set<string>): string {
  * no condition deadline or amended date over 548 days after the document's
  * (or acceptance) date, conditions with clause wording (at most 20, each
  * kind and label distinct), and the lists that belong to the docType.
+ * Conditions and changes are kept for aps, offer and amendment (an "offer"
+ * is often an APS the agent filed as one); satisfies for fulfillment_waiver
+ * only. coSigned is kept as read on every reading: the type that decides
+ * whether it counts is the effective one (effectiveDocType), which only the
+ * caller knows.
  */
 export function validateReading(raw: unknown): DocumentReading {
   const r = documentReadingSchema.parse(raw);
   const docType = DOC_TYPE_IDS.has(r.docType) ? r.docType : OTHER_DOC_TYPE;
-  const takesConditions = docType === "aps" || docType === "amendment";
+  const takesConditions = docType === "aps" || docType === "offer" || docType === "amendment";
   const acceptanceDate = dateOrNull(r.acceptanceDate);
   const docDate = dateOrNull(r.docDate);
 
@@ -320,7 +338,7 @@ export function validateReading(raw: unknown): DocumentReading {
     : [];
 
   const changes =
-    docType === "amendment"
+    takesConditions
       ? r.changes
           .filter((c) => plausibleDeadline(dateOrNull(c.to), docDate ?? acceptanceDate) !== null)
           .slice(0, MAX_CONDITIONS)
@@ -348,6 +366,7 @@ export function validateReading(raw: unknown): DocumentReading {
     summary: oneLine(r.summary, MAX_SUMMARY),
     docDate,
     acceptanceDate,
+    coSigned: r.coSigned,
     conditions,
     satisfies,
     changes,

@@ -7,6 +7,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { memorySupabase, type Row } from "./helpers/memory-supabase";
+import { noSignedApsLine } from "@/components/deal-documents/condition-view";
 
 const USER = "00000000-0000-4000-8000-000000000001";
 const OTHER_USER = "00000000-0000-4000-8000-000000000002";
@@ -33,20 +34,33 @@ vi.mock("@agent-runway/core/lib/deal-documents/deal-files", async (orig) => ({
     tables.deal_files!.find((f) => f.transaction_id === ref.transactionId || f.pipeline_deal_id === ref.pipelineDealId),
 }));
 
-import { getDealFile, moveDealDocument, setDealDocType } from "@/lib/actions/deal-file-actions";
+import { getDealFile, moveDealDocument, readDocumentAgain, setDealDocType } from "@/lib/actions/deal-file-actions";
 
 function cond(id: string, over: Row = {}): Row {
   return {
     id, user_id: USER, deal_file_id: F1, kind: "inspection", label: "Home inspection", status: "open",
-    deadline: "2026-12-15", alert_sent_at: null, source_document_id: "aps-1",
-    satisfied_by_document_id: null, satisfied_on: null, ...over,
+    benefits: "buyer", deadline: "2026-12-15", deadline_text: null, clause_quote: "Subject to it.",
+    alert_sent_at: null, source_document_id: "aps-1", satisfied_by_document_id: null, satisfied_on: null, ...over,
   };
 }
 
+/** A stored condition reading that matches cond() with the same kind and label. */
+const readCond = (kind: string, label: string) => ({
+  kind, label, benefits: "buyer", deadline: "2026-12-15", deadlineText: null, clauseQuote: "Subject to it.",
+});
+
+/** The APS on file lists both conditions, so a recompute keeps them as they are. */
+const APS_READING = {
+  coSigned: true,
+  acceptanceDate: "2026-12-01",
+  conditions: [readCond("inspection", "Home inspection"), readCond("financing", "Financing")],
+};
+
 function docRow(id: string, over: Row = {}): Row {
   return {
-    id, user_id: USER, deal_file_id: F1, doc_type: "aps", doc_type_source: "assistant",
-    read_status: "read", read_attempts: 1, received_at: "2026-12-01T12:00:00Z", ...over,
+    id, user_id: USER, deal_file_id: F1, doc_type: "aps", doc_type_source: "assistant", file_name: `${id}.pdf`,
+    read_status: "read", read_attempts: 1, received_at: "2026-12-01T12:00:00Z", doc_date: null,
+    reading: APS_READING, ...over,
   };
 }
 
@@ -146,6 +160,13 @@ describe("setDealDocType", () => {
     for (const w of adminDb.log) expect(w.filters).toContainEqual(["eq", "user_id", USER]);
   });
 
+  it("retyping a waiver never reopens a condition that is replaced", async () => {
+    tables.deal_conditions!.push(cond("c-old", { kind: "survey", label: "Survey", status: "replaced", satisfied_by_document_id: "waiver-1", satisfied_on: "2026-12-05" }));
+    await setDealDocType("waiver-1", "other");
+    expect(byId("deal_conditions", "c-old")).toMatchObject({ status: "replaced", satisfied_by_document_id: "waiver-1" });
+    expect(byId("deal_conditions", "c-insp").status).toBe("open");
+  });
+
   it("retyping a document into an APS reads it again", async () => {
     tables.deal_documents!.push(docRow("doc-3", { doc_type: "offer" }));
     await setDealDocType("doc-3", "aps");
@@ -164,13 +185,131 @@ describe("setDealDocType", () => {
 
 describe("getDealFile apsRead", () => {
   it("is false with only an amendment read, true once the APS is read", async () => {
-    tables.deal_documents = [docRow("amend-1", { doc_type: "amendment" }), docRow("aps-1", { read_status: "pending" })];
+    tables.deal_documents = [docRow("amend-1", { doc_type: "amendment" }), docRow("aps-1", { read_status: "pending", reading: null })];
     userDb = memorySupabase(tables);
     const first = await getDealFile({ transactionId: "t1" });
     expect(first.ok && first.apsRead).toBe(false);
 
-    byId("deal_documents", "aps-1").read_status = "read";
+    Object.assign(byId("deal_documents", "aps-1"), { read_status: "read", reading: APS_READING });
     const second = await getDealFile({ transactionId: "t1" });
     expect(second.ok && second.apsRead).toBe(true);
+  });
+});
+
+describe("getDealFile governing agreement", () => {
+  it("returns the latest signed APS, hides replaced conditions and reads the APS as present", async () => {
+    tables.deal_documents = [
+      docRow("aps-old", { reading: { coSigned: true, acceptanceDate: "2026-11-01" } }),
+      docRow("aps-new", { reading: { coSigned: true, acceptanceDate: "2026-12-03" } }),
+    ];
+    tables.deal_conditions = [cond("c-old", { status: "replaced" }), cond("c-new", { label: "Financing", kind: "financing" })];
+    userDb = memorySupabase(tables);
+    const res = await getDealFile({ transactionId: "t1" });
+    expect(res.ok && res.governing).toEqual({ documentId: "aps-new", acceptanceDate: "2026-12-03" });
+    expect(res.ok && res.apsRead).toBe(true);
+    expect(res.ok && res.conditionRows.map((r) => r.condition.id)).toEqual(["c-new"]);
+  });
+
+  it("has no governing agreement when the only APS is not co-signed", async () => {
+    tables.deal_documents = [docRow("aps-1", { reading: { coSigned: false, acceptanceDate: "2026-12-01" } })];
+    userDb = memorySupabase(tables);
+    const res = await getDealFile({ transactionId: "t1" });
+    expect(res.ok && res.governing).toBeNull();
+    expect(res.ok && res.apsRead).toBe(false);
+    expect(res.ok && res.conditionRows).toEqual([]);
+  });
+
+describe("getDealFile while the file is held", () => {
+  it("shows the conditions on file under the latest APS, with no acceptance date and no unsigned line", async () => {
+    // 00206 re-queued aps-1: its reading is from before coSigned.
+    tables.deal_documents = [docRow("aps-1", { read_status: "pending", reading: { acceptanceDate: "2026-12-01", conditions: [] } })];
+    tables.deal_conditions = [cond("c-insp"), cond("c-fin", { kind: "financing", label: "Financing" }), cond("c-gone", { kind: "survey", label: "Survey", status: "replaced" })];
+    userDb = memorySupabase(tables);
+
+    const res = await getDealFile({ transactionId: "t1" });
+
+    expect(res.ok && res.apsRead).toBe(true);
+    expect(res.ok && res.governing).toEqual({ documentId: "aps-1", acceptanceDate: null });
+    if (res.ok) expect(noSignedApsLine(res.governing, res.documents)).toBeNull();
+    expect(res.ok && res.conditionRows.map((r) => r.condition.id).sort()).toEqual(["c-fin", "c-insp"]);
+  });
+
+  it("keeps the governing heading when a signed agreement is still known", async () => {
+    tables.deal_documents = [
+      docRow("aps-2", { reading: { ...APS_READING, acceptanceDate: "2026-12-03" } }),
+      docRow("amend-1", { doc_type: "amendment", read_status: "pending" }),
+    ];
+    userDb = memorySupabase(tables);
+
+    const res = await getDealFile({ transactionId: "t1" });
+
+    expect(res.ok && res.governing).toEqual({ documentId: "aps-2", acceptanceDate: "2026-12-03" });
+    expect(res.ok && res.conditionRows.map((r) => r.condition.id).sort()).toEqual(["c-fin", "c-insp"]);
+  });
+});
+
+describe("conditions follow a retype or a move at once", () => {
+  /** The ai_run_writes rows recorded (the fake keeps a batch insert as one payload). */
+  const ledger = () => adminDb.log.filter((w) => w.table === "ai_run_writes").flatMap((w) => w.payload as unknown as Row[]);
+
+  it("retyping the governing APS as an offer replaces its conditions now, in the ledger under the document", async () => {
+    const res = await setDealDocType("aps-1", "offer");
+
+    expect(res).toEqual({ ok: true });
+    expect(byId("deal_conditions", "c-insp").status).toBe("replaced");
+    expect(byId("deal_conditions", "c-fin").status).toBe("replaced");
+    expect(byId("deal_conditions", "c-other-user").status).toBe("waived");
+    // No signed agreement left: flagged first, under the document, then replaced.
+    // (status is the column default, open; the in-memory table doesn't apply defaults.)
+    expect(tables.assistant_flags!.map((f) => [f.title, f.deal_file_id, f.kind])).toEqual([
+      ["No signed agreement found after re-reading aps-1.pdf. Check that it is signed.", F1, "document_change"],
+    ]);
+    expect(ledger().map((r) => [r.table_name, r.tool_call_id])).toEqual([
+      ["assistant_flags", "doc:aps-1:reading"],
+      ["deal_conditions", "doc:aps-1:reading"],
+      ["deal_conditions", "doc:aps-1:reading"],
+    ]);
+  });
+
+  it("retyping a document into an APS changes nothing until it is read again", async () => {
+    tables.deal_documents!.push(docRow("doc-3", { doc_type: "offer", received_at: "2026-12-04T12:00:00Z" }));
+    await setDealDocType("doc-3", "aps");
+    expect(byId("deal_conditions", "c-insp").status).toBe("fulfilled");
+    expect(byId("deal_conditions", "c-fin").status).toBe("open");
+    expect(ledger()).toHaveLength(0);
+  });
+
+  it("the file an APS leaves has its conditions worked out again: one left behind is replaced", async () => {
+    tables.deal_conditions!.push(cond("c-there", { deal_file_id: F2, label: "HOME INSPECTION", source_document_id: "aps-2" }));
+
+    await moveDealDocument("aps-1", { transactionId: "t2" });
+
+    expect(byId("deal_conditions", "c-insp")).toMatchObject({ deal_file_id: F1, status: "replaced" });
+    expect(byId("deal_conditions", "c-fin")).toMatchObject({ deal_file_id: F2, status: "open" });
+  });
+});
+});
+
+describe("readDocumentAgain", () => {
+  it("puts a failed document back in the read queue with all its attempts, keeping its type", async () => {
+    tables.deal_documents!.push(docRow("frozen-1", { read_status: "failed", read_attempts: 3, reading: { acceptanceDate: "2026-12-01" } }));
+
+    expect(await readDocumentAgain("frozen-1")).toEqual({ ok: true });
+
+    expect(byId("deal_documents", "frozen-1")).toMatchObject({
+      doc_type: "aps",
+      doc_type_source: "assistant",
+      read_status: "pending",
+      read_attempts: 0,
+    });
+    for (const w of adminDb.log) expect(w.filters).toContainEqual(["eq", "user_id", USER]);
+  });
+
+  it("touches nothing for a document that isn't the user's, or when signed out", async () => {
+    byId("deal_documents", "aps-1").user_id = OTHER_USER;
+    expect((await readDocumentAgain("aps-1")).ok).toBe(false);
+    signedIn = null;
+    expect((await readDocumentAgain("waiver-1")).ok).toBe(false);
+    expect(adminDb.log).toHaveLength(0);
   });
 });

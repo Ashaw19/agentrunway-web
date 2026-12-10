@@ -40,7 +40,7 @@ describe("conditionAlertDue", () => {
 
 type Tables = Record<string, Array<Record<string, unknown>>>;
 
-function fakeAdmin(over: { condition?: Record<string, unknown>; source?: Record<string, unknown> | null } = {}) {
+function fakeAdmin(over: { condition?: Record<string, unknown>; source?: Record<string, unknown> | null; extra?: Array<Record<string, unknown>> } = {}) {
   const tables: Tables = {
     deal_conditions: [
       {
@@ -50,7 +50,17 @@ function fakeAdmin(over: { condition?: Record<string, unknown>; source?: Record<
       },
     ],
     deal_documents:
-      over.source === null ? [] : [{ id: "d1", user_id: "u1", deal_file_id: "f1", doc_type: "aps", ...over.source }],
+      over.source === null
+        ? []
+        : [
+            {
+              id: "d1", user_id: "u1", deal_file_id: "f1", doc_type: "aps", doc_type_source: "assistant",
+              read_status: "read", doc_date: null, received_at: "2026-12-01T12:00:00Z",
+              reading: { coSigned: true, acceptanceDate: "2026-12-01" },
+              ...over.source,
+            },
+            ...(over.extra ?? []),
+          ],
     deal_files: [{ id: "f1", user_id: "u1", transaction_id: "t1", pipeline_deal_id: null }],
     transactions: [{ id: "t1", user_id: "u1", address: "12 Elm St" }],
   };
@@ -163,7 +173,7 @@ describe("sendConditionAlerts", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const tables = fakeAdmin();
     const failing = memorySupabase(
-      { deal_conditions: [{ ...tables.cond() }], deal_documents: [{ id: "d1", user_id: "u1", deal_file_id: "f1", doc_type: "aps" }] },
+      { deal_conditions: [{ ...tables.cond() }], deal_documents: [{ id: "d1", user_id: "u1", deal_file_id: "f1", doc_type: "aps", doc_type_source: "assistant", read_status: "read", doc_date: null, received_at: "2026-12-01T12:00:00Z", reading: { coSigned: true, acceptanceDate: "2026-12-01" } }] },
       { writeError: () => ({ code: "XX", message: "down" }) },
     );
     const create = vi.fn();
@@ -188,11 +198,41 @@ describe("sendConditionAlerts", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it("alerts a condition that came from an amendment", async () => {
-    const { admin } = fakeAdmin({ source: { doc_type: "amendment" } });
+  const doc = (id: string, over: Record<string, unknown>) => ({
+    id, user_id: "u1", deal_file_id: "f1", doc_type: "aps", doc_type_source: "assistant", read_status: "read",
+    doc_date: null, received_at: "2026-12-05T12:00:00Z", reading: { coSigned: true, acceptanceDate: "2026-12-05" }, ...over,
+  });
+
+  it("alerts a condition that came from an eligible amendment of the governing APS", async () => {
+    const { admin } = fakeAdmin({
+      condition: { source_document_id: "a1" },
+      extra: [doc("a1", { doc_type: "amendment", reading: { coSigned: true, acceptanceDate: "2026-12-03" } })],
+    });
     const create = vi.fn(async () => ({}) as never);
     await run(admin, create);
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips a condition whose source is an older signed APS", async () => {
+    const { admin, cond } = fakeAdmin({ extra: [doc("d2", {})] });
+    const create = vi.fn();
+    expect(await run(admin, create)).toEqual({ sent: 0, errors: 0 });
+    expect(create).not.toHaveBeenCalled();
+    expect(cond().alert_sent_at).toBeNull();
+  });
+
+  it("skips a condition from an unsigned APS, or an amendment to an older agreement or unsigned", async () => {
+    const cases = [
+      { source: { reading: { coSigned: false, acceptanceDate: "2026-12-01" } } },
+      { condition: { source_document_id: "a1" }, extra: [doc("a1", { doc_type: "amendment", reading: { coSigned: true, acceptanceDate: "2026-11-20" } })] },
+      { condition: { source_document_id: "a1" }, extra: [doc("a1", { doc_type: "amendment", reading: { coSigned: false, acceptanceDate: "2026-12-03" } })] },
+    ];
+    for (const over of cases) {
+      const { admin } = fakeAdmin(over);
+      const create = vi.fn();
+      await run(admin, create);
+      expect(create).not.toHaveBeenCalled();
+    }
   });
 
   it("skips a condition with no source document, or whose source is gone", async () => {
@@ -202,5 +242,31 @@ describe("sendConditionAlerts", () => {
       await run(admin, create);
       expect(create).not.toHaveBeenCalled();
     }
+  });
+
+  it("while the file is held (an agreement waits to be read again), any document still on it alerts", async () => {
+    // d2, a newer signed APS, waits to be re-read: d1's condition alerts as before 00206.
+    const { admin } = fakeAdmin({ extra: [doc("d2", { read_status: "pending" })] });
+    const create = vi.fn(async () => ({}) as never);
+    expect(await run(admin, create)).toEqual({ sent: 1, errors: 0 });
+
+    // A reading from before coSigned holds it too.
+    const legacy = fakeAdmin({ extra: [doc("d2", { reading: { acceptanceDate: "2026-12-05" } })] });
+    const create2 = vi.fn(async () => ({}) as never);
+    expect(await run(legacy.admin, create2)).toEqual({ sent: 1, errors: 0 });
+  });
+
+  it("while the file is held, a condition whose source left the file still never alerts", async () => {
+    const { admin } = fakeAdmin({ source: { deal_file_id: "f2" }, extra: [doc("d2", { read_status: "pending" })] });
+    const create = vi.fn();
+    await run(admin, create);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("stamps only a condition that is still open", async () => {
+    const { admin, log } = fakeAdmin();
+    await run(admin, vi.fn(async () => ({}) as never));
+    const stamp = log.find((w) => w.table === "deal_conditions" && "alert_sent_at" in w.payload && w.payload.alert_sent_at !== null)!;
+    expect(stamp.filters).toContainEqual(["eq", "status", "open"]);
   });
 });

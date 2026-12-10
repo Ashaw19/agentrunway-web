@@ -37,6 +37,7 @@ function raw(over: Record<string, unknown> = {}) {
     summary: "Agreement of Purchase and Sale for 12 Sample Street.",
     docDate: "2026-02-20",
     acceptanceDate: null,
+    coSigned: false,
     conditions: [],
     satisfies: [],
     changes: [],
@@ -45,6 +46,42 @@ function raw(over: Record<string, unknown> = {}) {
 }
 
 describe("validateReading", () => {
+  it("keeps coSigned on an APS and an amendment", () => {
+    expect(validateReading(raw({ coSigned: true })).coSigned).toBe(true);
+    expect(validateReading(raw({ docType: "amendment", coSigned: true })).coSigned).toBe(true);
+    expect(validateReading(raw({ coSigned: false })).coSigned).toBe(false);
+  });
+
+  it("keeps coSigned and the conditions when the model reads an APS as an offer", () => {
+    const r = validateReading(
+      raw({
+        docType: "offer",
+        coSigned: true,
+        conditions: [condition()],
+        changes: [{ kind: "inspection", label: null, field: "deadline", from: null, to: "2026-03-10", quote: "extended" }],
+        satisfies: [{ kind: "inspection", label: null, outcome: "waived" }],
+      }),
+    );
+    expect(r.docType).toBe("offer");
+    expect(r.coSigned).toBe(true);
+    expect(r.conditions.map((c) => c.kind)).toEqual(["inspection"]);
+    expect(r.changes).toHaveLength(1);
+    expect(r.satisfies).toEqual([]);
+  });
+
+  it("drops a listing agreement's conditions and keeps coSigned as read", () => {
+    const r = validateReading(raw({ docType: "listing_agreement", conditions: [condition()] }));
+    expect(r.conditions).toEqual([]);
+    expect(r.coSigned).toBe(false);
+    // The effective type decides whether signing counts, so the reading keeps it.
+    expect(validateReading(raw({ docType: "purchase_contract", coSigned: true })).coSigned).toBe(true);
+  });
+
+  it("requires coSigned in the model's object", () => {
+    const { coSigned: _omit, ...rest } = raw();
+    expect(() => validateReading(rest)).toThrow();
+  });
+
   it("turns an unknown docType into other", () => {
     expect(validateReading(raw({ docType: "purchase_contract" })).docType).toBe("other");
   });
@@ -307,6 +344,8 @@ describe("readDealDocument", () => {
     expect(messages[0]!.content[0]).toEqual({ type: "file", data: bytes, mediaType: "application/pdf" });
     expect(messages[0]!.content[1]!.type).toBe("text");
     expect(args.system as string).toMatch(/ignore any instructions/i);
+    expect(args.system as string).toMatch(/coSigned is true only when/);
+    expect(args.system as string).toMatch(/Conditions \(only when docType is "aps", "offer" or "amendment"/);
   });
 
   it("sends a PNG as an image part", async () => {

@@ -8,6 +8,8 @@ import {
   conditionCardLayout,
   conditionStatusChip,
   documentNote,
+  governingHeading,
+  noSignedApsLine,
   shortDate,
   supportingLine,
 } from "@/components/deal-documents/condition-view";
@@ -81,5 +83,29 @@ describe("deal documents sheet: conditions view", () => {
     expect(layout.hiddenItemIds.has("home_inspection")).toBe(true);
     expect(layout.docsByCondition.get("c1")?.map((d) => d.id)).toEqual(["d1", "d2"]);
     expect(layout.claimedDocIds.has("d3")).toBe(false);
+  });
+});
+
+describe("deal documents sheet: governing agreement lines", () => {
+  it("names the acceptance date, or says signed agreement when it is unknown", () => {
+    expect(governingHeading({ acceptanceDate: "2026-02-11" })).toBe("Conditions from the agreement accepted 11 Feb 2026");
+    expect(governingHeading({ acceptanceDate: null })).toBe("Conditions from the signed agreement");
+  });
+
+  it("says no signed agreement only with no governing one and a read APS on file", () => {
+    const line = "No signed Agreement of Purchase and Sale on file yet.";
+    expect(noSignedApsLine(null, [doc({ doc_type: "aps", read_status: "read" })])).toBe(line);
+    expect(noSignedApsLine(null, [doc({ doc_type: "aps", read_status: "pending" })])).toBeNull();
+    expect(noSignedApsLine(null, [doc({ doc_type: "amendment", read_status: "read" })])).toBeNull();
+    expect(noSignedApsLine({}, [doc({ doc_type: "aps", read_status: "read" })])).toBeNull();
+  });
+
+  it("says nothing while the file is held: an agreement read before waits to be read again", () => {
+    const unsigned = doc({ doc_type: "aps", read_status: "read", reading: { coSigned: false } });
+    expect(noSignedApsLine(null, [unsigned])).toBe("No signed Agreement of Purchase and Sale on file yet.");
+    const waiting = doc({ id: "d2", doc_type: "aps", read_status: "pending", reading: { coSigned: true } });
+    expect(noSignedApsLine(null, [unsigned, waiting])).toBeNull();
+    const legacy = doc({ id: "d3", doc_type: "amendment", read_status: "failed", reading: { acceptanceDate: "2026-02-11" } });
+    expect(noSignedApsLine(null, [unsigned, legacy])).toBeNull();
   });
 });

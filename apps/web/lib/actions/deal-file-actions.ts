@@ -45,6 +45,9 @@ import {
   conditionRows,
   type ConditionRow,
 } from "@agent-runway/core/lib/deal-documents/conditions";
+import { agreementCandidate, agreementCandidates, fileHeld } from "@/lib/deals/agreement-candidates";
+import { governingAgreement } from "@/lib/deals/governing-agreement";
+import { recomputeFromStored } from "@/lib/deals/read-documents";
 import type { DealCondition, DealDocument, DealFile, DealParty, WorkContact } from "@agent-runway/core/types/database";
 
 export type ActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -54,8 +57,18 @@ export type DealFileView = {
   documents: DealDocument[];
   parties: (DealParty & { work_contact: WorkContact | null })[];
   checklist: ReturnType<typeof checklistStatus>;
-  /** True once an Agreement of Purchase and Sale on the file has been read (an amendment alone doesn't count). */
+  /**
+   * True once the conditions are in: a co-signed Agreement of Purchase and
+   * Sale on the file has been read, or the file is held (an agreement waits
+   * to be read again) and shows the conditions it has.
+   */
   apsRead: boolean;
+  /**
+   * The agreement that governs the deal's conditions, or null when no signed
+   * one is on file. While the file is held with none known, the latest APS
+   * read before that isn't known to be unsigned, with no acceptance date.
+   */
+  governing: { documentId: string; acceptanceDate: string | null } | null;
   conditionRows: ConditionRow[];
 };
 
@@ -98,10 +111,30 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
     if (docs.error || parties.error) return FAILED("load the deal file");
 
     const documents = (docs.data ?? []) as DealDocument[];
-    const apsRead = documents.some((d) => d.doc_type === "aps" && d.read_status === "read");
+    const held = fileHeld(documents);
+    const governingDoc = governingAgreement(agreementCandidates(documents));
+    let governing = governingDoc
+      ? { documentId: governingDoc.documentId, acceptanceDate: governingDoc.acceptanceDate }
+      : null;
+    if (!governing && held) {
+      // Held: the conditions on file stay as they were, so the heading names
+      // the latest APS read before ("Conditions from the signed agreement").
+      const latest = governingAgreement(
+        documents
+          .filter((d) => d.reading != null && d.reading.coSigned !== false)
+          .map((d) => ({ ...agreementCandidate(d), coSigned: true })),
+      );
+      if (latest) governing = { documentId: latest.documentId, acceptanceDate: null };
+    }
+    const apsRead = governing !== null || held;
     let conditions: DealCondition[] | null = null;
     if (apsRead) {
-      const found = await supabase.from("deal_conditions").select("*").eq("deal_file_id", file.id).eq("user_id", userId);
+      const found = await supabase
+        .from("deal_conditions")
+        .select("*")
+        .eq("deal_file_id", file.id)
+        .eq("user_id", userId)
+        .neq("status", "replaced");
       if (found.error) return FAILED("load the deal file");
       conditions = (found.data ?? []) as DealCondition[];
     }
@@ -122,6 +155,7 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
       parties: (parties.data ?? []) as DealFileView["parties"],
       checklist: checklistStatus(items, docTypes, file.not_needed ?? []),
       apsRead,
+      governing,
       conditionRows: conditions ? conditionRows(conditions, docTypes) : [],
     };
   } catch {
@@ -132,6 +166,8 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
 const KNOWN_DOC_TYPES = new Set<string>([...DOC_TYPES.map((t) => t.id), OTHER_DOC_TYPE]);
 /** Types whose reading writes or closes conditions. */
 const CONDITION_DOC_TYPES = new Set<string>(["aps", "amendment", "fulfillment_waiver"]);
+/** Types that decide which agreement governs, or close its conditions. */
+const RECOMPUTE_DOC_TYPES = new Set<string>(["aps", "amendment", "offer", "fulfillment_waiver"]);
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -152,13 +188,17 @@ async function ownDocument(
   return (data as { doc_type: string; deal_file_id: string } | null) ?? null;
 }
 
-/** Opens again the conditions the document fulfilled or waived (on one file when given). */
+/**
+ * Opens again the conditions the document fulfilled or waived (on one file
+ * when given). A replaced condition stays replaced.
+ */
 async function reopenSatisfiedBy(admin: Admin, userId: string, documentId: string, dealFileId?: string): Promise<void> {
   let q = admin
     .from("deal_conditions")
     .update({ status: "open", satisfied_by_document_id: null, satisfied_on: null })
     .eq("user_id", userId)
-    .eq("satisfied_by_document_id", documentId);
+    .eq("satisfied_by_document_id", documentId)
+    .in("status", ["fulfilled", "waived"]);
   if (dealFileId) q = q.eq("deal_file_id", dealFileId);
   const { error } = await q;
   if (error) throw new Error(`reopening conditions: ${error.message}`);
@@ -210,6 +250,8 @@ async function relinkMovedDocument(userId: string, documentId: string, fromFileI
   }
   await reopenSatisfiedBy(admin, userId, documentId, fromFileId);
   await requeueDocument(admin, userId, documentId);
+  // The file it left: its conditions follow what is still on it.
+  await recomputeFromStored(admin, userId, fromFileId, documentId);
 }
 
 export async function setDealDocType(documentId: string, docType: string): Promise<ActionResult> {
@@ -236,9 +278,36 @@ export async function setDealDocType(documentId: string, docType: string): Promi
         console.warn("[deal-file-actions] retype follow-up failed:", err instanceof Error ? err.message : "unknown");
       }
     }
+    if (before.doc_type !== docType && (RECOMPUTE_DOC_TYPES.has(before.doc_type) || RECOMPUTE_DOC_TYPES.has(docType))) {
+      // Its conditions follow the new type at once, from the readings on file.
+      try {
+        await recomputeFromStored(createAdminClient(), me.userId, before.deal_file_id, documentId);
+      } catch (err) {
+        console.warn("[deal-file-actions] retype recompute failed:", err instanceof Error ? err.message : "unknown");
+      }
+    }
     return { ok: true };
   } catch {
     return FAILED("change the document type");
+  }
+}
+
+/**
+ * Reads the document again, keeping its type: back in the read queue with
+ * all its attempts (the "Read again" button, and what a frozen-file flag
+ * asks for).
+ */
+export async function readDocumentAgain(documentId: string): Promise<ActionResult> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    if (typeof documentId !== "string") return FAILED("read the document again");
+    const own = await ownDocument(me.supabase, me.userId, documentId);
+    if (!own) return FAILED("read the document again");
+    await requeueDocument(createAdminClient(), me.userId, documentId);
+    return { ok: true };
+  } catch {
+    return FAILED("read the document again");
   }
 }
 

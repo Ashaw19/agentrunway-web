@@ -40,6 +40,7 @@ import {
   getDocumentUrl,
   moveDealDocument,
   prepareDealUpload,
+  readDocumentAgain,
   registerDealDocument,
   setDealDocType,
   setNotNeeded,
@@ -48,12 +49,22 @@ import {
   type DealFileView,
 } from "@/lib/actions/deal-file-actions";
 import { ALLOWED_DEAL_DOC_MIME, MAX_DEAL_DOC_BYTES, inferDealDocMime } from "@/lib/deal-upload";
-import { apsReadingLine, conditionCardLayout, conditionStatusChip, documentNote, supportingLine } from "./condition-view";
+import {
+  apsReadingLine,
+  conditionCardLayout,
+  conditionStatusChip,
+  documentNote,
+  governingHeading,
+  noSignedApsLine,
+  supportingLine,
+} from "./condition-view";
 import { dealBackfillLine, type DealBackfillSummary } from "@/lib/mail/deal-backfill-summary";
 
 export interface DealDocumentsApi extends DealPeopleApi {
   getDealFile: (ref: DealRef) => Promise<ActionResult<DealFileView>>;
   setDealDocType: (documentId: string, docType: string) => Promise<ActionResult>;
+  /** Puts the document back in the read queue, keeping its type. */
+  readDocumentAgain: (documentId: string) => Promise<ActionResult>;
   moveDealDocument: (documentId: string, toRef: DealRef) => Promise<ActionResult>;
   setNotNeeded: (dealFileId: string, docType: string, notNeeded: boolean) => Promise<ActionResult>;
   setPropertyFlags: (
@@ -129,6 +140,7 @@ async function findInEmail(
 const realApi: DealDocumentsApi = {
   getDealFile,
   setDealDocType,
+  readDocumentAgain,
   moveDealDocument,
   setNotNeeded,
   setPropertyFlags,
@@ -318,6 +330,18 @@ export function DealDocumentsSheet({
             <Button size="sm" variant="outline" className="h-8" onClick={() => openDocument(d.id)}>
               Open
             </Button>
+            {(d.read_status === "failed" || (d.read_status === "read" && !!d.summary?.trim())) && (
+              <Button
+                size="sm"
+                variant={d.read_status === "failed" ? "outline" : "ghost"}
+                className={cn("h-8", d.read_status !== "failed" && "text-xs text-muted-foreground")}
+                disabled={busy}
+                data-testid="deal-document-read-again"
+                onClick={() => run(() => api.readDocumentAgain(d.id))}
+              >
+                Read again
+              </Button>
+            )}
             <Button
               size="sm"
               variant="ghost"
@@ -516,7 +540,9 @@ export function DealDocumentsSheet({
                 const isConditions = folder.id === "conditions";
                 const condRows = isConditions && view.apsRead ? view.conditionRows : [];
                 const readingLine = isConditions ? apsReadingLine(view.apsRead, docs) : null;
-                if (!rows.length && !condRows.length && !readingLine) return null;
+                const unsignedLine = isConditions ? noSignedApsLine(view.governing, docs) : null;
+                const governingId = isConditions ? view.governing?.documentId ?? null : null;
+                if (!rows.length && !condRows.length && !readingLine && !unsignedLine && !(isConditions && view.governing)) return null;
                 return (
                   <section key={folder.id} aria-label={folder.label} className="space-y-2">
                     <h3 className="text-sm font-semibold text-foreground">{folder.label}</h3>
@@ -524,6 +550,19 @@ export function DealDocumentsSheet({
                       <p className="text-sm text-muted-foreground" data-testid="deal-documents-aps-reading">
                         {readingLine}
                       </p>
+                    )}
+                    {unsignedLine && (
+                      <p className="text-sm text-muted-foreground" data-testid="deal-documents-no-signed-aps">
+                        {unsignedLine}
+                      </p>
+                    )}
+                    {isConditions && view.governing && governingId && (
+                      <div className="flex flex-wrap items-center gap-2" data-testid="deal-documents-governing">
+                        <p className="text-sm text-muted-foreground">{governingHeading(view.governing)}</p>
+                        <Button size="sm" variant="outline" className="h-8" onClick={() => openDocument(governingId)}>
+                          Open
+                        </Button>
+                      </div>
                     )}
                     {condRows.length > 0 && (
                       <ul className="space-y-2" data-testid="deal-conditions">

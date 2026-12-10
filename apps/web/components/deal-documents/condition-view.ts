@@ -5,6 +5,7 @@
 import { docTypeLabel } from "@agent-runway/core/lib/deal-documents/checklist";
 import type { ConditionRow } from "@agent-runway/core/lib/deal-documents/conditions";
 import type { DealDocument } from "@agent-runway/core/types/database";
+import { countsForAgreement, effectiveDocType, fileHeld } from "@/lib/deals/agreement-candidates";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -36,6 +37,24 @@ export const READING_APS_LINE =
 export function apsReadingLine(apsRead: boolean, documents: DealDocument[]): string | null {
   if (apsRead) return null;
   return documents.some((d) => d.doc_type === "aps" && d.read_status === "pending") ? READING_APS_LINE : null;
+}
+
+/** The Conditions folder's header: which agreement the conditions come from. */
+export function governingHeading(governing: { acceptanceDate: string | null }): string {
+  const on = shortDate(governing.acceptanceDate);
+  return on ? `Conditions from the agreement accepted ${on}` : "Conditions from the signed agreement";
+}
+
+export const NO_SIGNED_APS_LINE = "No signed Agreement of Purchase and Sale on file yet.";
+
+/**
+ * Shown when no signed agreement governs but an Agreement of Purchase and
+ * Sale has been read. Not while the file is held (an agreement waits to be
+ * read again): the conditions on file still show.
+ */
+export function noSignedApsLine(governing: object | null, documents: DealDocument[]): string | null {
+  if (governing || fileHeld(documents)) return null;
+  return documents.some((d) => countsForAgreement(d) && effectiveDocType(d, d.reading?.docType) === "aps") ? NO_SIGNED_APS_LINE : null;
 }
 
 /** Under a document's name: "Reading…" while it waits, else its one-line summary, else nothing. */
