@@ -120,6 +120,8 @@ export async function getOrCreateDealFile(db: DbClient, userId: string, ref: Dea
 export interface AddDealDocumentArgs {
   dealFileId: string;
   docType: string;
+  /** Who chose the type. Defaults to the assistant. */
+  docTypeSource?: "user" | "assistant";
   fileName: string;
   storagePath: string;
   mimeType: string | null;
@@ -141,6 +143,7 @@ export async function addDealDocument(
     user_id: userId,
     deal_file_id: args.dealFileId,
     doc_type: args.docType,
+    doc_type_source: args.docTypeSource ?? "assistant",
     file_name: args.fileName,
     storage_path: args.storagePath,
     mime_type: args.mimeType,

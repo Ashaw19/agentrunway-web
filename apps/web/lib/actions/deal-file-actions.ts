@@ -109,7 +109,7 @@ export async function setDealDocType(documentId: string, docType: string): Promi
     if (!KNOWN_DOC_TYPES.has(docType)) return { ok: false, error: "That is not a document type." };
     const { data, error } = await me.supabase
       .from("deal_documents")
-      .update({ doc_type: docType })
+      .update({ doc_type: docType, doc_type_source: "user" })
       .eq("id", documentId)
       .eq("user_id", me.userId)
       .select("id");
@@ -297,6 +297,7 @@ export async function registerDealDocument(input: {
     const result = await addDealDocument(me.supabase, me.userId, {
       dealFileId: input.dealFileId,
       docType: input.docType,
+      docTypeSource: input.docType === "other" ? "assistant" : "user",
       fileName: input.fileName.trim() || "document",
       storagePath: input.path,
       mimeType: input.mimeType,

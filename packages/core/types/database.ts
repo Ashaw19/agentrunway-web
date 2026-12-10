@@ -2512,8 +2512,45 @@ export interface DealDocument {
   source:             DealDocumentSource;
   source_message_id:  string | null;
   received_at:        string;
+  /** Read queue (migration 00205). */
+  read_status:        "pending" | "read" | "failed" | "skipped";
+  /** The validated model reading, kept so a later document can re-apply it. */
+  reading:            Record<string, unknown> | null;
+  read_attempts:      number;
+  read_at:            string | null;
+  summary:            string | null;
+  doc_date:           string | null;
+  /** A type the agent chose ("user") is never overwritten by the assistant. */
+  doc_type_source:    "user" | "assistant";
   created_at:         string;
   updated_at:         string;
+}
+
+export type DealConditionKind =
+  | "inspection" | "financing" | "insurance" | "appraisal" | "water" | "septic"
+  | "wett" | "radon" | "condo_documents" | "survey" | "lawyer_review"
+  | "sale_of_buyer_property" | "other";
+
+export type DealConditionStatus = "open" | "fulfilled" | "waived";
+
+/** A condition of an Agreement of Purchase and Sale (migration 00205). Server-written. */
+export interface DealCondition {
+  id:                       string;
+  user_id:                  string;
+  deal_file_id:             string;
+  kind:                     DealConditionKind;
+  label:                    string;
+  benefits:                 "buyer" | "seller" | "both";
+  deadline:                 string | null;
+  deadline_text:            string | null;
+  clause_quote:             string;
+  status:                   DealConditionStatus;
+  source_document_id:       string | null;
+  satisfied_by_document_id: string | null;
+  satisfied_on:             string | null;
+  alert_sent_at:            string | null;
+  created_at:               string;
+  updated_at:               string;
 }
 
 export interface WorkContact {
@@ -2543,7 +2580,7 @@ export interface DealParty {
 // ── Assistant flags (migration 00203) ───────────────────────────────────────
 // Written by the server only; the agent reads and dismisses them.
 
-export type AssistantFlagKind = "discrepancy" | "signing_link" | "unsure_match";
+export type AssistantFlagKind = "discrepancy" | "signing_link" | "unsure_match" | "document_change";
 export type AssistantFlagStatus = "open" | "dismissed";
 
 export interface AssistantFlag {
