@@ -250,4 +250,22 @@ describe("linkPeopleFromEmail", () => {
     expect(r).toEqual({ created: 1, linked: 0 });
     expect(state.ledger.map((l) => l.table_name)).toEqual(["work_contacts"]);
   });
+
+  it("links the existing same-named contact for a system sender and creates nobody", async () => {
+    const { admin, state } = fakeAdmin([{ id: "wc-5", name: "Kim Example", email: "kim@example.test", role: "brokerage_admin", company: null, phone: null }]);
+    const r = await linkPeopleFromEmail({ admin }, {
+      ...base,
+      message: { from_address: "do-not-reply@transactiondesk.com", from_name: "Kim Example", graph_id: "g-2" },
+      understanding: und({ senderRole: "brokerage_admin" }),
+    });
+    expect(r).toEqual({ created: 0, linked: 1 });
+    expect(state.contacts).toHaveLength(1);
+    expect(state.parties[0]).toMatchObject({ work_contact_id: "wc-5", role: "brokerage_admin" });
+  });
+
+  it("stores a newPerson with a system address without an email", async () => {
+    const { admin, state } = fakeAdmin();
+    await linkPeopleFromEmail({ admin }, { ...base, understanding: und({ newPerson: { name: "Robo Sender", email: "noreply@example.test", phone: null, company: null } }) });
+    expect(state.contacts[0]).toMatchObject({ name: "Robo Sender", email: null });
+  });
 });

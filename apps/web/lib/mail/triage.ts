@@ -36,6 +36,14 @@ function isSignatureSender(address: string): boolean {
   return SIGNATURE_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`));
 }
 
+/** True for a system sender (no-reply local part, or an e-signature domain): never a person's email. */
+export function isSystemAddress(address: string | null): boolean {
+  const a = (address ?? "").trim().toLowerCase();
+  if (!a.includes("@")) return false;
+  const local = a.split("@")[0] ?? "";
+  return NO_REPLY_LOCAL.test(local) || isSignatureSender(a);
+}
+
 export function skipReason(
   m: TriageMessage,
   ownAddresses: string[],

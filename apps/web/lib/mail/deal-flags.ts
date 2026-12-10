@@ -110,6 +110,22 @@ export function dealDiscrepancies(
   return out;
 }
 
+/** The deal document type a signing notice's document name stands for, or null. */
+export function signingDocType(documentName: string): string | null {
+  const n = documentName.toLowerCase();
+  if (n.includes("listing agreement")) return "listing_agreement";
+  if (n.includes("purchase and sale") || /\baps\b/.test(n)) return "aps";
+  if (n.includes("dual agency")) return "dual_agency_agreement";
+  if (n.includes("buyer agency")) return "buyer_agency_agreement";
+  if (n.includes("sales record") || n.includes("trade record")) return "sales_record_sheet";
+  if (n.includes("waiver") || n.includes("fulfillment") || n.includes("fulfilment")) return "fulfillment_waiver";
+  if (n.includes("amendment")) return "amendment";
+  if (n.includes("disclosure")) return "rpds";
+  if (n.includes("working with a realtor")) return "working_with_realtor";
+  if (n.includes("offer")) return "offer";
+  return null;
+}
+
 export function signingFlag(
   u: MailUnderstanding,
   filedCount: number,
