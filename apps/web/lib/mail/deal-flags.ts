@@ -47,11 +47,24 @@ export const AUTHORITATIVE_SENDERS: ReadonlySet<MailUnderstanding["senderRole"]>
 
 const SUFFIX: Record<string, number> = { k: 1_000, m: 1_000_000 };
 
-/** "$360,000" -> 360000, "$360k" -> 360000, "1.2M" -> 1200000; the first amount only. */
+/**
+ * "$360,000" -> 360000, "$360k" -> 360000, "$1.2M" -> 1200000. Null when the
+ * amount is followed by a word ("1.2 million", "360 thousand") or the text
+ * holds more than one number ("2 offers at $360,000"): too loose to compare.
+ */
 function parsePrice(value: string): number | null {
-  const m = value.match(/(\d[\d,]*(?:\.\d+)?)\s*([kKmM])?(?![A-Za-z])/);
-  if (!m) return null;
-  const n = Number(m[1]!.replace(/,/g, "")) * (m[2] ? SUFFIX[m[2].toLowerCase()]! : 1);
+  const amounts = [...value.matchAll(/\d[\d,]*(?:\.\d+)?/g)];
+  if (amounts.length !== 1) return null;
+  const m = amounts[0]!;
+  let rest = value.slice(m.index! + m[0].length);
+  let factor = 1;
+  const suffix = rest.match(/^\s*([kKmM])(?![A-Za-z])/);
+  if (suffix) {
+    factor = SUFFIX[suffix[1]!.toLowerCase()]!;
+    rest = rest.slice(suffix[0].length);
+  }
+  if (/^\s*[A-Za-z]/.test(rest)) return null;
+  const n = Number(m[0].replace(/,/g, "")) * factor;
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 }
 

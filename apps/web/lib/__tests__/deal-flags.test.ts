@@ -64,6 +64,17 @@ describe("dealDiscrepancies", () => {
     expect(price("$1.2M", 1100000)[0].details.inEmail).toBe("$1,200,000");
   });
 
+  it("reads nothing from an amount followed by a word or from text with two numbers", () => {
+    const price = (value: string) =>
+      dealDiscrepancies(txn(null, 999), [{ kind: "price", value, quote: "q" }], "lawyer");
+    expect(price("1.2 million")).toEqual([]);
+    expect(price("360 thousand")).toEqual([]);
+    expect(price("2 offers at $360,000")).toEqual([]);
+    expect(price("$360,000")[0].details.inEmail).toBe("$360,000");
+    expect(price("$1.2M")[0].details.inEmail).toBe("$1,200,000");
+    expect(price("$360k")[0].details.inEmail).toBe("$360,000");
+  });
+
   it("compares only facts from a lawyer, a brokerage admin or a lender", () => {
     const facts: Facts = [
       { kind: "closing_date", value: "2026-03-30", quote: "closing March 30" },
