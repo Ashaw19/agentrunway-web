@@ -1,13 +1,15 @@
 /**
- * "Agent Runway" alert calendar: a dedicated Outlook calendar whose events
- * carry a reminder at start time, so Outlook on the phone pops an alert.
+ * Agent Runway alerts: events on the user's main Outlook calendar, labelled
+ * with the "Agent Runway" category, with a reminder at start time so Outlook
+ * on the phone pops an alert. (A separate calendar was tried first; the
+ * phone's Outlook did not alert for it, 2026-12-10.)
  * Agent Runway never sends mail; an alert only prompts the user to act.
  */
 
 import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
 import type { OutlookCalendarEvent, OutlookEventInput } from "@/lib/microsoft/calendar-client";
 
-export const ALERT_CALENDAR_NAME = "Agent Runway";
+export const ALERT_CATEGORY = "Agent Runway";
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const GRAPH_TIME_ZONE = "Atlantic Standard Time";
@@ -90,6 +92,7 @@ export function buildAlertEvent(input: AlertInput): OutlookEventInput {
     isReminderOn: true,
     reminderMinutesBeforeStart: 0,
     showAs: "free",
+    categories: [ALERT_CATEGORY],
   };
 }
 
@@ -100,52 +103,11 @@ async function graphError(label: string, res: Response): Promise<Error> {
   return err;
 }
 
-/**
- * Finds the "Agent Runway" calendar or creates it. With a stored id, checks
- * that calendar first (404 falls back to the list). The list is paged so a
- * calendar past the first page is still found, not duplicated.
- */
-export async function ensureAlertCalendar(
-  accessToken: string,
-  knownId?: string | null
-): Promise<string> {
-  const headers = { Authorization: `Bearer ${accessToken}` };
-
-  if (knownId) {
-    const known = await fetch(`${GRAPH}/me/calendars/${encodeURIComponent(knownId)}?$select=id,name`, { headers });
-    if (known.ok) return knownId;
-    if (known.status !== 404) throw await graphError("Outlook calendar lookup", known);
-  }
-
-  const wanted = ALERT_CALENDAR_NAME.toLowerCase();
-  let url: string | undefined = `${GRAPH}/me/calendars?$select=id,name&$top=100`;
-  while (url) {
-    const list: Response = await fetch(url, { headers });
-    if (!list.ok) throw await graphError("Outlook calendar list", list);
-    const json = (await list.json()) as {
-      value?: Array<{ id: string; name?: string }>;
-      "@odata.nextLink"?: string;
-    };
-    const found = (json.value ?? []).find((c) => (c.name ?? "").toLowerCase() === wanted);
-    if (found) return found.id;
-    url = json["@odata.nextLink"];
-  }
-
-  const created = await fetch(`${GRAPH}/me/calendars`, {
-    method: "POST",
-    headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ name: ALERT_CALENDAR_NAME }),
-  });
-  if (!created.ok) throw await graphError("Outlook calendar create", created);
-  return ((await created.json()) as { id: string }).id;
-}
-
 export async function createAlert(
   accessToken: string,
-  calendarId: string,
   input: AlertInput
 ): Promise<OutlookCalendarEvent> {
-  const res = await fetch(`${GRAPH}/me/calendars/${encodeURIComponent(calendarId)}/events`, {
+  const res = await fetch(`${GRAPH}/me/events`, {
     method: "POST",
     headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
     body: JSON.stringify(buildAlertEvent(input)),
@@ -154,14 +116,10 @@ export async function createAlert(
   return (await res.json()) as OutlookCalendarEvent;
 }
 
-export async function deleteAlert(
-  accessToken: string,
-  calendarId: string,
-  eventId: string
-): Promise<void> {
-  const res = await fetch(
-    `${GRAPH}/me/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
-    { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } }
-  );
+export async function deleteAlert(accessToken: string, eventId: string): Promise<void> {
+  const res = await fetch(`${GRAPH}/me/events/${encodeURIComponent(eventId)}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
   if (!res.ok && res.status !== 404) throw await graphError("Outlook alert delete", res);
 }

@@ -48,6 +48,7 @@ export interface OutlookEventInput {
   reminderMinutesBeforeStart?: number;
   isReminderOn?: boolean;
   showAs?: "free" | "tentative" | "busy" | "oof" | "workingElsewhere" | "unknown";
+  categories?: string[];
 }
 
 // ── List / Sync ────────────────────────────────────────────────────────────────
