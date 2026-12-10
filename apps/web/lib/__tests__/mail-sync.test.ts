@@ -7,6 +7,7 @@ import type { MailFolder, MailMessage, MailSyncState } from "@agent-runway/core/
 import type { GraphMessage, GraphAttachmentMeta } from "@/lib/microsoft/mail-client";
 import type { MailDirectory } from "@/lib/mail/triage";
 import {
+  mailSyncOutcome,
   runMailSync,
   type MailSyncConnection,
   type MailSyncDb,
@@ -66,6 +67,7 @@ class FakeDb implements MailSyncDb {
         model: null,
         error: null,
         understood_at: null,
+        claimed_at: null,
         created_at: NOW.toISOString(),
         ...r,
       } as MailMessage);
@@ -73,11 +75,33 @@ class FakeDb implements MailSyncDb {
     }
     return ids;
   }
-  async pendingMessages(userId: string, limit: number) {
-    return this.messages
+  claims: string[][] = [];
+  async claimPending(userId: string, limit: number, claimedAt: string) {
+    const rows = this.messages
       .filter((m) => m.user_id === userId && m.status === "pending")
       .sort((a, b) => a.received_at.localeCompare(b.received_at))
       .slice(0, limit);
+    for (const m of rows) Object.assign(m, { status: "processing", claimed_at: claimedAt });
+    this.claims.push(rows.map((m) => m.graph_id));
+    return rows.map((m) => ({ ...m }));
+  }
+  async releaseClaims(ids: string[]) {
+    for (const m of this.messages) {
+      if (ids.includes(m.id) && m.status === "processing") Object.assign(m, { status: "pending", claimed_at: null });
+    }
+  }
+  async releaseStaleClaims(claimedBefore: string) {
+    let n = 0;
+    for (const m of this.messages) {
+      if (m.status === "processing" && m.claimed_at && m.claimed_at < claimedBefore) {
+        Object.assign(m, { status: "pending", claimed_at: null });
+        n++;
+      }
+    }
+    return n;
+  }
+  async countClaimedSince(userId: string, since: string) {
+    return this.messages.filter((m) => m.user_id === userId && m.claimed_at && m.claimed_at >= since).length;
   }
   async markUnderstood(id: string, patch: { understanding: unknown; model: string; understood_at: string }) {
     const m = this.messages.find((x) => x.id === id)!;
@@ -458,5 +482,106 @@ describe("runMailSync", () => {
     expect(db.states.get(`${USER}:inbox`)!.delta_link).toBe("d-next");
     expect(db.messages[0]).toMatchObject({ graph_id: "bad", status: "error" });
     expect(res.errors).toBe(1);
+  });
+
+  it("never understands a row another run has claimed, and claims before calling the model", async () => {
+    const db = new FakeDb();
+    const { graph } = fakeGraph({
+      inbox: [{ messages: [gm("a", { receivedDateTime: "2026-12-11T10:00:00Z" }), gm("b")], deltaLink: "d" }],
+      sent: [],
+    });
+    const seen: string[] = [];
+    const understand = vi.fn(async (m: { subject: string | null }) => {
+      // By the time the model is called, the row is already 'processing'.
+      const row = db.messages.find((x) => x.subject === m.subject)!;
+      seen.push(row.status);
+      return { understanding: {} as never, model: "m" };
+    });
+    // Another run already holds "a" (claimed two minutes ago).
+    await db.insertMessages([
+      { ...(await import("@/lib/microsoft/mail-client")).toStoredMessage(gm("a"), "inbox"), user_id: USER, attachments: [], status: "pending", skip_reason: null },
+    ]);
+    const a = db.messages.find((m) => m.graph_id === "a")!;
+    Object.assign(a, { status: "processing", claimed_at: new Date(NOW.getTime() - 2 * 60_000).toISOString() });
+
+    const res = await runMailSync(deps(db, graph, understand as never));
+    expect(understand).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual(["processing"]);
+    expect(a.status).toBe("processing");
+    expect(db.messages.find((m) => m.graph_id === "b")!.status).toBe("understood");
+    expect(res.understood).toBe(1);
+  });
+
+  it("returns rows left 'processing' over 15 minutes to pending at the start of a run", async () => {
+    const db = new FakeDb();
+    const { graph } = fakeGraph({ inbox: [{ messages: [gm("a")], deltaLink: "d" }], sent: [] });
+    await runMailSync(deps(db, graph, vi.fn(async () => { throw new Error("x"); }) as never), { maxUnderstand: 0 });
+    const a = db.messages.find((m) => m.graph_id === "a")!;
+    Object.assign(a, { status: "processing", claimed_at: new Date(NOW.getTime() - 16 * 60_000).toISOString() });
+    const fresh = await db.insertMessages([
+      { ...(await import("@/lib/microsoft/mail-client")).toStoredMessage(gm("f"), "inbox"), user_id: USER, attachments: [], status: "processing", skip_reason: null },
+    ]);
+    expect(fresh).toEqual(["f"]);
+    const f = db.messages.find((m) => m.graph_id === "f")!;
+    f.claimed_at = new Date(NOW.getTime() - 14 * 60_000).toISOString();
+
+    const understand = vi.fn(async () => ({ understanding: {} as never, model: "m" }));
+    const { graph: g2 } = fakeGraph({ inbox: [], sent: [] });
+    await runMailSync(deps(db, g2, understand as never));
+    expect(a.status).toBe("understood");
+    expect(f.status).toBe("processing");
+    expect(understand).toHaveBeenCalledTimes(1);
+  });
+
+  it("caps model calls at 300 per account per Atlantic day", async () => {
+    const db = new FakeDb();
+    // NOW is 11:00 Atlantic on 2026-12-11; the Atlantic day began 04:00 UTC.
+    const today = "2026-12-11T05:00:00.000Z";
+    const yesterday = "2026-12-11T03:59:00.000Z";
+    for (let i = 0; i < 298; i++) {
+      db.messages.push({ id: `old-${i}`, user_id: USER, graph_id: `old-${i}`, status: "understood", claimed_at: today, received_at: today } as never);
+    }
+    for (let i = 0; i < 50; i++) {
+      db.messages.push({ id: `y-${i}`, user_id: USER, graph_id: `y-${i}`, status: "understood", claimed_at: yesterday, received_at: yesterday } as never);
+    }
+    const msgs = ["a", "b", "c", "d", "e"].map((id, i) => gm(id, { receivedDateTime: `2026-12-11T1${i}:00:00Z` }));
+    const { graph } = fakeGraph({ inbox: [{ messages: msgs, deltaLink: "d" }], sent: [] });
+    const understand = vi.fn(async () => ({ understanding: {} as never, model: "m" }));
+    const res = await runMailSync(deps(db, graph, understand as never));
+    expect(understand).toHaveBeenCalledTimes(2);
+    expect(res.understood).toBe(2);
+    expect(res.capped).toBe(1);
+    expect(db.messages.filter((m) => ["c", "d", "e"].includes(m.graph_id)).every((m) => m.status === "pending")).toBe(true);
+  });
+
+  it("the daily cap can be set per run", async () => {
+    const db = new FakeDb();
+    const msgs = ["a", "b", "c"].map((id, i) => gm(id, { receivedDateTime: `2026-12-11T1${i}:00:00Z` }));
+    const { graph } = fakeGraph({ inbox: [{ messages: msgs, deltaLink: "d" }], sent: [] });
+    const res = await runMailSync(deps(db, graph), { dailyCap: 1 });
+    expect(res).toMatchObject({ understood: 1, capped: 1 });
+  });
+
+  it("counts a failed token separately", async () => {
+    const db = new FakeDb();
+    const { graph } = fakeGraph({ inbox: [], sent: [] });
+    const res = await runMailSync({ ...deps(db, graph), tokenFor: async () => { throw new Error("revoked"); } });
+    expect(res).toMatchObject({ errors: 1, tokenFailures: 1 });
+  });
+});
+
+describe("mailSyncOutcome", () => {
+  const r = { users: 1, stored: 0, skipped: 0, understood: 0, errors: 0, tokenFailures: 0, capped: 0, partial: false };
+  it("is ok for a quiet run and for a run that did useful work despite errors", () => {
+    expect(mailSyncOutcome(r)).toBe("ok");
+    expect(mailSyncOutcome({ ...r, stored: 3, errors: 1 })).toBe("ok");
+    expect(mailSyncOutcome({ ...r, understood: 1, errors: 2 })).toBe("ok");
+  });
+  it("is error when any token failed, even if other accounts worked", () => {
+    expect(mailSyncOutcome({ ...r, users: 2, stored: 5, understood: 5, errors: 1, tokenFailures: 1 })).toBe("error");
+  });
+  it("is error when there were errors and nothing was stored or understood", () => {
+    expect(mailSyncOutcome({ ...r, errors: 1 })).toBe("error");
+    expect(mailSyncOutcome({ ...r, errors: 2, skipped: 4 })).toBe("error");
   });
 });

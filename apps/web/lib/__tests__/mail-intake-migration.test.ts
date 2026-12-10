@@ -117,3 +117,28 @@ describe("00198 mail intake migration", () => {
     expect(sql()).not.toMatch(/[0-9a-f]{64}/i);
   });
 });
+
+describe("migration 00201: processing status and claim time", () => {
+  const text = readFileSync(path.resolve(HERE, "../../supabase/migrations/00201_mail_processing_status.sql"), "utf8")
+    .split("\n")
+    .map((line) => line.replace(/--.*$/, ""))
+    .join("\n")
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+
+  it("adds 'processing' to the status check and keeps the old values", () => {
+    expect(text).toContain("drop constraint if exists mail_messages_status_check");
+    expect(text).toContain(
+      "check (status in ('pending', 'processing', 'skipped', 'understood', 'error'))",
+    );
+  });
+
+  it("adds claimed_at", () => {
+    expect(text).toContain("add column if not exists claimed_at timestamptz");
+  });
+
+  it("lets only the service role delete sync state, and grants nothing to signed-in users", () => {
+    expect(text).toContain("grant delete on public.mail_sync_state to service_role");
+    expect(text).not.toMatch(/grant [^;]* to [^;]*(authenticated|anon)/);
+  });
+});

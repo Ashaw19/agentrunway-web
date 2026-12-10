@@ -2543,7 +2543,8 @@ export interface DealParty {
 // Only the service role writes these tables; a signed-in user reads own rows.
 
 export type MailFolder = "inbox" | "sent";
-export type MailMessageStatus = "pending" | "skipped" | "understood" | "error";
+/** 'processing': claimed by a run for a model call (00201). */
+export type MailMessageStatus = "pending" | "processing" | "skipped" | "understood" | "error";
 
 /** One attachment's metadata, as Graph lists it. The file itself is not stored. */
 export interface MailAttachmentMeta {
@@ -2577,6 +2578,8 @@ export interface MailMessage {
   model:            string | null;
   error:            string | null;
   understood_at:    string | null;
+  /** When a run claimed the row for a model call (00201); counts toward the daily cap. */
+  claimed_at:       string | null;
   created_at:       string;
 }
 

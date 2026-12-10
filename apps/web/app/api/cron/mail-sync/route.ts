@@ -11,7 +11,9 @@
  * (lib/mail/sync.ts). Writes off: nothing is sent and no record outside the
  * mail tables changes, except a refreshed Outlook token being saved.
  *
- * Always writes heartbeat cron:mail-sync (routine-heartbeats, 00191).
+ * Always writes heartbeat cron:mail-sync (routine-heartbeats, 00191): "error"
+ * when a token failed or the run had errors and stored and understood nothing
+ * (mailSyncOutcome), else "ok", with the counts as the note.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -20,7 +22,7 @@ import { writeHeartbeat } from "@/lib/cron/heartbeat";
 import { getValidMicrosoftToken } from "@/lib/microsoft/token-manager";
 import { deltaPage, listAttachments } from "@/lib/microsoft/mail-client";
 import { understandMessage } from "@/lib/mail/understanding";
-import { runMailSync, supabaseMailSyncDb, type MailSyncConnection } from "@/lib/mail/sync";
+import { mailSyncOutcome, runMailSync, supabaseMailSyncDb, type MailSyncConnection } from "@/lib/mail/sync";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -70,8 +72,10 @@ export async function POST(req: NextRequest) {
 
     const note =
       `${result.partial ? "partial: " : ""}${result.users} accounts, ${result.stored} stored, ` +
-      `${result.skipped} skipped, ${result.understood} understood, ${result.errors} errors`;
-    await writeHeartbeat(ROUTINE_ID, "ok", note, db);
+      `${result.skipped} skipped, ${result.understood} understood, ${result.errors} errors` +
+      `${result.tokenFailures ? `, ${result.tokenFailures} token failures` : ""}` +
+      `${result.capped ? `, ${result.capped} at daily cap` : ""}`;
+    await writeHeartbeat(ROUTINE_ID, mailSyncOutcome(result), note, db);
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

@@ -44,7 +44,7 @@ export async function listMailReview(
     if (filter === "understood" || filter === "skipped" || filter === "error") {
       q = q.eq("status", filter);
     } else if (filter === "all") {
-      q = q.neq("status", "pending");
+      q = q.not("status", "in", "(pending,processing)");
     } else {
       return { ok: false, error: "Unknown filter." };
     }

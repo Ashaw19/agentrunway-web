@@ -24,6 +24,7 @@ import {
 } from "@/lib/microsoft/mail-client";
 import { isKnownSender, matchCandidates, skipReason, type MailDirectory } from "@/lib/mail/triage";
 import type { understandMessage } from "@/lib/mail/understanding";
+import { atlanticDayStart, atlanticISODate } from "@agent-runway/core/lib/local-date";
 
 const FOLDERS: MailFolder[] = ["inbox", "sent"];
 /** Pages per folder per run (50 messages a page). The next run resumes. */
@@ -35,6 +36,10 @@ const UNDERSTAND_TIMEOUT_MS = 60_000;
 const LOOKUP_CHUNK = 20;
 /** Directory rows read per request; tables are paged until a short page. */
 const DIRECTORY_PAGE = 1000;
+/** Model calls per account per Atlantic day. */
+export const DAILY_UNDERSTAND_CAP = 300;
+/** A row still 'processing' this long after its claim belongs to a dead run. */
+const STALE_CLAIM_MS = 15 * 60_000;
 
 export interface MailSyncConnection {
   id: string;
@@ -47,7 +52,7 @@ export interface MailSyncConnection {
 
 export type NewMailRow = Omit<
   MailMessage,
-  "id" | "understanding" | "model" | "error" | "understood_at" | "created_at"
+  "id" | "understanding" | "model" | "error" | "understood_at" | "claimed_at" | "created_at"
 > & { error?: string | null };
 
 export interface MailSyncDb {
@@ -63,8 +68,18 @@ export interface MailSyncDb {
   existingGraphIds(userId: string, graphIds: string[]): Promise<Set<string>>;
   /** Insert, ignoring rows already stored on (user_id, graph_id). Returns the graph ids inserted. */
   insertMessages(rows: NewMailRow[]): Promise<string[]>;
-  /** Pending inbox and sent messages, oldest received_at first. */
-  pendingMessages(userId: string, limit: number): Promise<MailMessage[]>;
+  /**
+   * Claim up to `limit` pending messages, oldest received_at first: one
+   * UPDATE from 'pending' to 'processing' WHERE status = 'pending', returning
+   * only the rows this call moved, so overlapping runs never share a row.
+   */
+  claimPending(userId: string, limit: number, claimedAt: string): Promise<MailMessage[]>;
+  /** Put claimed rows this run did not get to back to 'pending'. */
+  releaseClaims(ids: string[]): Promise<void>;
+  /** Rows 'processing' since before `claimedBefore` go back to 'pending'. Returns how many. */
+  releaseStaleClaims(claimedBefore: string): Promise<number>;
+  /** Rows of this account claimed at or after `since` (model calls made). */
+  countClaimedSince(userId: string, since: string): Promise<number>;
   markUnderstood(
     id: string,
     patch: { understanding: unknown; model: string; understood_at: string },
@@ -87,8 +102,22 @@ export interface MailSyncResult {
   skipped: number;
   understood: number;
   errors: number;
+  /** Connections whose Outlook token could not be had (also counted in errors). */
+  tokenFailures: number;
+  /** Accounts that reached the daily cap of model calls this run. */
+  capped: number;
   /** True when the deadline cut the run short; the next run carries on. */
   partial: boolean;
+}
+
+/**
+ * The heartbeat outcome. "error" when any account's token failed, or when
+ * there were errors and the run stored and understood nothing; else "ok".
+ */
+export function mailSyncOutcome(r: MailSyncResult): "ok" | "error" {
+  if (r.tokenFailures > 0) return "error";
+  if (r.errors > 0 && r.stored + r.understood === 0) return "error";
+  return "ok";
 }
 
 function messageOf(err: unknown): string {
@@ -101,16 +130,27 @@ function statusOf(err: unknown): number | undefined {
 
 export async function runMailSync(
   deps: MailSyncDeps,
-  opts: { maxUnderstand?: number; deadlineMs?: number } = {},
+  opts: { maxUnderstand?: number; deadlineMs?: number; dailyCap?: number } = {},
 ): Promise<MailSyncResult> {
   const { db } = deps;
-  const result: MailSyncResult = { users: 0, stored: 0, skipped: 0, understood: 0, errors: 0, partial: false };
+  const result: MailSyncResult = {
+    users: 0, stored: 0, skipped: 0, understood: 0, errors: 0, tokenFailures: 0, capped: 0, partial: false,
+  };
   let budget = opts.maxUnderstand ?? 25;
+  const dailyCap = opts.dailyCap ?? DAILY_UNDERSTAND_CAP;
   const pastDeadline = (): boolean => {
     if (opts.deadlineMs == null || deps.now().getTime() < opts.deadlineMs) return false;
     result.partial = true;
     return true;
   };
+
+  try {
+    const released = await db.releaseStaleClaims(new Date(deps.now().getTime() - STALE_CLAIM_MS).toISOString());
+    if (released > 0) console.warn(`[mail-sync] returned ${released} stale claims to pending`);
+  } catch (err) {
+    console.error("[mail-sync] releasing stale claims failed:", messageOf(err));
+    result.errors++;
+  }
 
   const connections = await db.listConnections();
   for (const conn of connections) {
@@ -122,6 +162,7 @@ export async function runMailSync(
     } catch (err) {
       console.error(`[mail-sync] token for connection ${conn.id} failed:`, statusOf(err) ?? "", messageOf(err));
       result.errors++;
+      result.tokenFailures++;
       continue;
     }
 
@@ -146,38 +187,55 @@ export async function runMailSync(
       }
 
       if (budget > 0 && !pastDeadline()) {
-        const pending = await db.pendingMessages(conn.user_id, budget);
-        for (const row of pending) {
-          if (pastDeadline()) break;
-          budget--;
-          try {
-            const candidates = matchCandidates(row, directory);
-            const { understanding, model } = await deps.understand(
-              {
-                folder: row.folder,
-                from_address: row.from_address,
-                from_name: row.from_name,
-                to_addresses: row.to_addresses,
-                cc_addresses: row.cc_addresses,
-                subject: row.subject,
-                received_at: row.received_at,
-                body_text: row.body_text,
-                attachments: row.attachments ?? [],
-              },
-              candidates,
-              directory,
-              conn.user_id,
-              { abortSignal: AbortSignal.timeout(UNDERSTAND_TIMEOUT_MS) },
+        const now = deps.now();
+        const dayStart = atlanticDayStart(atlanticISODate(now)).toISOString();
+        const usedToday = await db.countClaimedSince(conn.user_id, dayStart);
+        const allowance = Math.min(budget, Math.max(0, dailyCap - usedToday));
+        const claimed = allowance > 0 ? await db.claimPending(conn.user_id, allowance, now.toISOString()) : [];
+        if (usedToday + claimed.length >= dailyCap) result.capped++;
+        let next = 0;
+        try {
+          for (; next < claimed.length; next++) {
+            if (pastDeadline()) break;
+            const row = claimed[next]!;
+            budget--;
+            try {
+              const candidates = matchCandidates(row, directory);
+              const { understanding, model } = await deps.understand(
+                {
+                  folder: row.folder,
+                  from_address: row.from_address,
+                  from_name: row.from_name,
+                  to_addresses: row.to_addresses,
+                  cc_addresses: row.cc_addresses,
+                  subject: row.subject,
+                  received_at: row.received_at,
+                  body_text: row.body_text,
+                  attachments: row.attachments ?? [],
+                },
+                candidates,
+                directory,
+                conn.user_id,
+                { abortSignal: AbortSignal.timeout(UNDERSTAND_TIMEOUT_MS) },
+              );
+              await db.markUnderstood(row.id, {
+                understanding,
+                model,
+                understood_at: deps.now().toISOString(),
+              });
+              result.understood++;
+            } catch (err) {
+              result.errors++;
+              await db.markError(row.id, messageOf(err));
+            }
+          }
+        } finally {
+          // Claimed but not reached (deadline, or a write failed): hand back.
+          const left = claimed.slice(next).map((r) => r.id);
+          if (left.length) {
+            await db.releaseClaims(left).catch((err) =>
+              console.error(`[mail-sync] releasing ${left.length} claims failed:`, messageOf(err)),
             );
-            await db.markUnderstood(row.id, {
-              understanding,
-              model,
-              understood_at: deps.now().toISOString(),
-            });
-            result.understood++;
-          } catch (err) {
-            result.errors++;
-            await db.markError(row.id, messageOf(err));
           }
         }
       }
@@ -440,17 +498,56 @@ export function supabaseMailSyncDb(admin: SupabaseClient): MailSyncDb {
       fail("mail_messages insert", error);
       return ((data ?? []) as { graph_id: string }[]).map((r) => r.graph_id);
     },
-    async pendingMessages(userId, limit) {
-      const { data, error } = await admin
+    async claimPending(userId, limit, claimedAt) {
+      const { data: ids, error: readError } = await admin
         .from("mail_messages")
-        .select("*")
+        .select("id")
         .eq("user_id", userId)
         .eq("status", "pending")
         .in("folder", ["inbox", "sent"])
         .order("received_at", { ascending: true })
         .limit(limit);
-      fail("mail_messages pending", error);
-      return (data ?? []) as MailMessage[];
+      fail("mail_messages pending", readError);
+      const wanted = ((ids ?? []) as { id: string }[]).map((r) => r.id);
+      if (!wanted.length) return [];
+      // The status filter makes the claim atomic per row: a row another run
+      // moved first is not updated, so it is not returned here.
+      const { data, error } = await admin
+        .from("mail_messages")
+        .update({ status: "processing", claimed_at: claimedAt })
+        .eq("user_id", userId)
+        .eq("status", "pending")
+        .in("id", wanted)
+        .select("*");
+      fail("mail_messages claim", error);
+      return ((data ?? []) as MailMessage[]).sort((a, b) => a.received_at.localeCompare(b.received_at));
+    },
+    async releaseClaims(ids) {
+      const { error } = await admin
+        .from("mail_messages")
+        .update({ status: "pending", claimed_at: null })
+        .eq("status", "processing")
+        .in("id", ids);
+      fail("mail_messages release", error);
+    },
+    async releaseStaleClaims(claimedBefore) {
+      const { data, error } = await admin
+        .from("mail_messages")
+        .update({ status: "pending", claimed_at: null })
+        .eq("status", "processing")
+        .lt("claimed_at", claimedBefore)
+        .select("id");
+      fail("mail_messages stale claims", error);
+      return (data ?? []).length;
+    },
+    async countClaimedSince(userId, since) {
+      const { count, error } = await admin
+        .from("mail_messages")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", userId)
+        .gte("claimed_at", since);
+      fail("mail_messages daily count", error);
+      return count ?? 0;
     },
     async markUnderstood(id, patch) {
       const { error } = await admin
