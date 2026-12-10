@@ -231,7 +231,7 @@ describe("runDealBackfill", () => {
     const r = await run();
     expect(r).toEqual({
       found: 1, processed: 1, filed: 1, duplicates: 0, peopleCreated: 1, peopleLinked: 1,
-      flags: 0, otherDeal: 0, skipped: 0, partial: false,
+      flags: 0, otherDeal: 0, skipped: 0, partial: false, errors: 0,
     });
     expect(understand).toHaveBeenCalledTimes(1);
     const row = db.messages[0]!;
@@ -550,6 +550,12 @@ describe("dealBackfillLine", () => {
       "Found 28 emails. No new documents (4 already on file). There is more to read. Run it again to carry on.",
     );
     expect(dealBackfillLine({ ...base, found: 0 })).toBe("No emails about this address turned up.");
+  });
+  it("says when emails couldn't be read", () => {
+    expect(dealBackfillLine({ ...base, found: 26, processed: 0, filed: 0, duplicates: 0, peopleLinked: 0, flags: 0, errors: 26 })).toBe(
+      "Found 26 emails. No new documents. 26 emails couldn't be read. Try again in a few minutes.",
+    );
+    expect(dealBackfillLine({ ...base, errors: 1 })).toContain("1 email couldn't be read.");
   });
 });
 

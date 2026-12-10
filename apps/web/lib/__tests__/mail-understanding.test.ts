@@ -415,3 +415,14 @@ describe("guard", () => {
     }
   });
 });
+
+describe("structured output mode", () => {
+  it("asks Anthropic for native structured output, never a forced tool (Sonnet 5.5 refuses tool_choice tool/any)", async () => {
+    const mod = await import("@/lib/mail/understanding");
+    expect(mod.MAIL_STRUCTURED_OUTPUT).toEqual({ anthropic: { structuredOutputMode: "outputFormat" } });
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const src = fs.readFileSync(path.join(__dirname, "../mail/understanding.ts"), "utf8");
+    expect(src).toMatch(/providerOptions:\s*MAIL_STRUCTURED_OUTPUT/);
+  });
+});

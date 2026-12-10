@@ -337,7 +337,7 @@ export async function runDealBackfill(
   const own = new Set(input.ownAddresses.map((a) => a.trim().toLowerCase()));
   const result: DealBackfillResult = {
     found: 0, processed: 0, filed: 0, duplicates: 0, peopleCreated: 0, peopleLinked: 0,
-    flags: 0, otherDeal: 0, skipped: 0, partial: false,
+    flags: 0, otherDeal: 0, skipped: 0, partial: false, errors: 0,
   };
   const pastDeadline = (): boolean => {
     if (deps.now().getTime() < deadlineMs) return false;
@@ -500,6 +500,7 @@ export async function runDealBackfill(
       } catch (err) {
         console.error("[deal-backfill] understanding a message failed:", messageOf(err));
         await db.markError(row.id, messageOf(err)).catch(() => undefined);
+        result.errors = (result.errors ?? 0) + 1;
         continue;
       }
     }
