@@ -250,6 +250,8 @@ export const UNDO_EXCLUDED: Readonly<Record<string, string>> = {
   deal_documents:
     "a filed document is kept for the record; change its type or move it to another deal in the deal's Documents panel",
   deal_files: "a deal file is kept for the record with its documents",
+  // Deal conditions (00205) are written by the document reader only.
+  deal_conditions: "Conditions are read from the deal's documents; change the document instead.",
 };
 
 /** Why a table can't be undone, or null when it can. */

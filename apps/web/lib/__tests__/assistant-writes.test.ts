@@ -111,6 +111,17 @@ describe("recordAssistantWrites", () => {
     expect(assistantToolCallId("short", "flags")).toBe("short:flags");
   });
 
+  it("the reading part takes documents, conditions and flags under doc:<id>", async () => {
+    const { admin, inserted } = fakeAdmin();
+    await recordAssistantWrites(admin, "u", "doc:d1", "reading", [
+      { table: "deal_documents", rowId: "d1", action: "update", before: { id: "d1" }, after: { id: "d1", read_status: "read" } },
+      { table: "deal_conditions", rowId: "c1", action: "insert", before: null, after: { id: "c1" } },
+      { table: "assistant_flags", rowId: "f1", action: "insert", before: null, after: { id: "f1" } },
+    ]);
+    expect(inserted[0].map((r) => r.table_name)).toEqual(["deal_documents", "deal_conditions", "assistant_flags"]);
+    expect(inserted[0][1]).toMatchObject({ tool_call_id: "doc:d1:reading", irreversible_reason: UNDO_EXCLUDED.deal_conditions });
+  });
+
   it("skips and logs a write whose table does not match the part", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { admin, inserted } = fakeAdmin();

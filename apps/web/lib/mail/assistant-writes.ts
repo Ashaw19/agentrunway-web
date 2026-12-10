@@ -3,7 +3,8 @@
  * Andrew can see what it filed, flagged and linked. Same row shape as
  * lib/ai/write-ledger.ts: source "other", tool_name "emailAssistant",
  * tool_call_id = assistantToolCallId (the Graph message id plus the part, so
- * documents, people and flags undo separately). Filed documents and flags are not
+ * documents, people and flags undo separately; the document reader passes
+ * "doc:<document id>" with the part "reading"). Filed documents and flags are not
  * undoable (UNDO_EXCLUDED), so those rows carry the reason. Never throws.
  */
 import { createHash } from "node:crypto";
@@ -12,7 +13,7 @@ import { UNDO_EXCLUDED, redactRow } from "@agent-runway/core/lib/ai-activity";
 import type { AiRunWrite } from "@agent-runway/core/types/database";
 
 export type AssistantWrite = {
-  table: "deal_documents" | "deal_files" | "work_contacts" | "deal_parties" | "assistant_flags";
+  table: "deal_documents" | "deal_files" | "work_contacts" | "deal_parties" | "assistant_flags" | "deal_conditions";
   rowId: string;
   action: "insert" | "update";
   before: Record<string, unknown> | null;
@@ -22,12 +23,13 @@ export type AssistantWrite = {
 const RUN_WINDOW_MS = 10 * 60 * 1000;
 const TOOL_CALL_ID_MAX = 120;
 
-export type AssistantWritePart = "documents" | "people" | "flags";
+export type AssistantWritePart = "documents" | "people" | "flags" | "reading";
 
 const PART_TABLES: Record<AssistantWritePart, readonly AssistantWrite["table"][]> = {
   documents: ["deal_documents", "deal_files"],
   people: ["work_contacts", "deal_parties"],
   flags: ["assistant_flags"],
+  reading: ["deal_documents", "deal_conditions", "assistant_flags"],
 };
 
 /**
