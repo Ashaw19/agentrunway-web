@@ -160,8 +160,22 @@ export function DealDocumentsSheet({
   const [dragging, setDragging] = useState(false);
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  // Set only by a checklist item's Upload button; cleared when the picker is cancelled.
+  const itemType = useRef<string | null>(null);
 
   const key = refKey(dealRef);
+
+  // The input mounts after the file loads. A cancelled picker fires a native "cancel" event.
+  const hasView = view !== null;
+  useEffect(() => {
+    const input = fileInput.current;
+    if (!input) return;
+    const onCancel = () => {
+      itemType.current = null;
+    };
+    input.addEventListener("cancel", onCancel);
+    return () => input.removeEventListener("cancel", onCancel);
+  }, [hasView]);
 
   const load = useCallback(async () => {
     const res = await api.getDealFile(dealRef);
@@ -200,13 +214,14 @@ export function DealDocumentsSheet({
     setNotice(null);
     const messages: string[] = [];
     const failures: string[] = [];
-    const chosenType = uploadType;
+    // A type picked from a checklist item's Upload button applies to that upload only.
+    const chosenType = itemType.current ?? uploadType;
+    itemType.current = null;
     for (const file of list) {
       const r = await api.uploadDocument(dealRef, file, chosenType);
       if (!r.ok) failures.push(list.length > 1 ? `${file.name}: ${r.error}` : r.error);
       else messages.push(r.result === "duplicate" ? `Already on file: ${file.name}` : `Added ${file.name}`);
     }
-    // A type picked from a checklist item's Upload button is for that upload only.
     setUploadType(OTHER_DOC_TYPE);
     setError(failures.length ? failures.join(" ") : null);
     setNotice(messages.length ? messages.join(". ") : null);
@@ -215,17 +230,25 @@ export function DealDocumentsSheet({
   }
 
   function chooseFor(docType: string) {
-    setUploadType(docType);
+    itemType.current = docType;
     fileInput.current?.click();
   }
 
   async function openDocument(documentId: string) {
+    // Open the tab inside the click so Safari does not block it, then point it at the link.
+    const w = window.open("", "_blank");
     const res = await api.getDocumentUrl(documentId);
     if (!res.ok) {
+      w?.close();
       setError(res.error);
       return;
     }
-    window.open(res.url, "_blank", "noopener,noreferrer");
+    if (w) {
+      w.opener = null;
+      w.location.href = res.url;
+    } else {
+      window.open(res.url, "_blank", "noopener,noreferrer");
+    }
   }
 
   const docs = view?.documents ?? [];
@@ -359,6 +382,7 @@ export function DealDocumentsSheet({
                   onDrop={(e) => {
                     e.preventDefault();
                     setDragging(false);
+                    itemType.current = null;
                     void uploadFiles(e.dataTransfer.files);
                   }}
                   className={cn(
@@ -382,7 +406,14 @@ export function DealDocumentsSheet({
                       ))}
                     </select>
                   </label>
-                  <Button size="sm" disabled={busy} onClick={() => fileInput.current?.click()}>
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      itemType.current = null;
+                      fileInput.current?.click();
+                    }}
+                  >
                     {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
                     Choose a file
                   </Button>
@@ -392,7 +423,7 @@ export function DealDocumentsSheet({
                     multiple
                     hidden
                     data-testid="deal-documents-file-input"
-                    accept="application/pdf,image/*,.doc,.docx"
+                    accept="application/pdf,image/*,text/plain,.doc,.docx,.txt"
                     onChange={(e) => {
                       if (e.target.files) void uploadFiles(e.target.files);
                       e.target.value = "";

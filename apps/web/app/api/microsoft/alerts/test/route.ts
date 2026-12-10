@@ -52,7 +52,7 @@ export async function POST(): Promise<NextResponse> {
     }
 
     const accessToken = tokenResult.accessToken;
-    const calendarId = await ensureAlertCalendar(accessToken);
+    const calendarId = await ensureAlertCalendar(accessToken, conn.alert_calendar_id);
     if (calendarId !== conn.alert_calendar_id) {
       await supabase
         .from("email_connections")
@@ -72,7 +72,7 @@ export async function POST(): Promise<NextResponse> {
     const message = err instanceof Error ? err.message : String(err);
     console.error("[microsoft/alerts/test] Error:", message);
     return NextResponse.json(
-      { error: message, code: "GRAPH_ERROR" },
+      { error: "Outlook didn't accept the alert.", code: "GRAPH_ERROR" },
       { status: 502 }
     );
   }

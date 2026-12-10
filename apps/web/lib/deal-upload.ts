@@ -33,10 +33,11 @@ const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
 /**
  * The MIME type to use for a picked file. Some browsers (iPhone photos, some
  * Word files) leave File.type empty, so fall back to the extension. A type the
- * browser did give is kept as is. Returns "" when neither is known.
+ * browser gave is kept when it is an allowed type; otherwise (empty, or
+ * something generic like application/octet-stream) the extension decides. Returns "" when neither is known.
  */
 export function inferDealDocMime(fileName: string, reported: string): string {
-  if (reported) return reported;
+  if (reported && ALLOWED_DEAL_DOC_MIME.has(reported)) return reported;
   const dot = fileName.lastIndexOf(".");
   if (dot < 0) return "";
   return MIME_BY_EXTENSION[fileName.slice(dot + 1).toLowerCase()] ?? "";

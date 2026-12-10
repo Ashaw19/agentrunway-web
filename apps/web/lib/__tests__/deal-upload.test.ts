@@ -89,6 +89,12 @@ describe("inferDealDocMime", () => {
       expect(ALLOWED_DEAL_DOC_MIME.has(inferDealDocMime(`x.${ext}`, ""))).toBe(true);
     }
   });
+  it("falls back to the extension when the reported type is not allowed", () => {
+    expect(inferDealDocMime("offer.docx", "application/octet-stream")).toBe(
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    );
+    expect(inferDealDocMime("x.zip", "application/zip")).toBe("");
+  });
   it("returns empty for unknown or missing extensions", () => {
     expect(inferDealDocMime("a.exe", "")).toBe("");
     expect(inferDealDocMime("noextension", "")).toBe("");

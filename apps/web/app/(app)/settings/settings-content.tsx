@@ -2535,7 +2535,7 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
             <div>
               <CardTitle>Outlook</CardTitle>
               <CardDescription className="mt-0.5">
-                Agent Runway reads your Outlook mail, files what matters, and saves reply drafts for you to send. It never sends email.
+                Connect Outlook so Agent Runway can put alerts on your phone now, and read your mail and save reply drafts as those features arrive. It never sends email.
               </CardDescription>
             </div>
           </div>

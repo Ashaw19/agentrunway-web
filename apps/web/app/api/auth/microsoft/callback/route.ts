@@ -121,8 +121,8 @@ export async function GET(req: NextRequest) {
     const calendarEnabled = grantedScopes.some(
       (s) => s.toLowerCase() === "calendars.readwrite"
     );
-    const mailSendEnabled = grantedScopes.some(
-      (s) => s.toLowerCase() === "mail.send"
+    const mailEnabled = grantedScopes.some(
+      (s) => s.toLowerCase() === "mail.readwrite"
     );
 
     // Step 4: Encrypt tokens and upsert
@@ -140,9 +140,9 @@ export async function GET(req: NextRequest) {
           provider:               "microsoft",
           email_address:          email,
           display_name:           meJson.displayName ?? null,
-          connection_name:        mailSendEnabled && calendarEnabled
+          connection_name:        mailEnabled && calendarEnabled
             ? "Outlook (Mail + Calendar)"
-            : mailSendEnabled
+            : mailEnabled
             ? "Outlook (Mail)"
             : calendarEnabled
             ? "Outlook (Calendar)"

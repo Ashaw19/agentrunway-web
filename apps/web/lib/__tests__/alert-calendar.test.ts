@@ -86,4 +86,39 @@ describe("ensureAlertCalendar", () => {
     expect(posts).toHaveLength(1);
     expect(JSON.parse(posts[0][1].body)).toEqual({ name: "Agent Runway" });
   });
+  it("returns the known id without listing when it still exists", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify({ id: "known1", name: "Agent Runway" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await ensureAlertCalendar("tok", "known1")).toBe("known1");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/me/calendars/known1");
+  });
+  it("falls back to the list when the known id is gone (404)", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("{}", { status: 404 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ value: [{ id: "c9", name: "Agent Runway" }] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await ensureAlertCalendar("tok", "gone")).toBe("c9");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1][0])).toContain("$top=100");
+  });
+  it("follows nextLink and does not create when the match is on page 2", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ value: [{ id: "a", name: "Other" }], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendars?$skip=100" }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ value: [{ id: "p2", name: "Agent Runway" }] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await ensureAlertCalendar("tok")).toBe("p2");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1][0])).toContain("$skip=100");
+    expect(fetchMock.mock.calls.some((c) => c[1]?.method === "POST")).toBe(false);
+  });
 });

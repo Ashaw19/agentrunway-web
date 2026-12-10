@@ -100,15 +100,36 @@ async function graphError(label: string, res: Response): Promise<Error> {
   return err;
 }
 
-/** Finds the "Agent Runway" calendar (case-insensitive) or creates it. */
-export async function ensureAlertCalendar(accessToken: string): Promise<string> {
+/**
+ * Finds the "Agent Runway" calendar or creates it. With a stored id, checks
+ * that calendar first (404 falls back to the list). The list is paged so a
+ * calendar past the first page is still found, not duplicated.
+ */
+export async function ensureAlertCalendar(
+  accessToken: string,
+  knownId?: string | null
+): Promise<string> {
   const headers = { Authorization: `Bearer ${accessToken}` };
-  const list = await fetch(`${GRAPH}/me/calendars?$select=id,name`, { headers });
-  if (!list.ok) throw await graphError("Outlook calendar list", list);
-  const json = (await list.json()) as { value?: Array<{ id: string; name?: string }> };
+
+  if (knownId) {
+    const known = await fetch(`${GRAPH}/me/calendars/${encodeURIComponent(knownId)}?$select=id,name`, { headers });
+    if (known.ok) return knownId;
+    if (known.status !== 404) throw await graphError("Outlook calendar lookup", known);
+  }
+
   const wanted = ALERT_CALENDAR_NAME.toLowerCase();
-  const found = (json.value ?? []).find((c) => (c.name ?? "").toLowerCase() === wanted);
-  if (found) return found.id;
+  let url: string | undefined = `${GRAPH}/me/calendars?$select=id,name&$top=100`;
+  while (url) {
+    const list: Response = await fetch(url, { headers });
+    if (!list.ok) throw await graphError("Outlook calendar list", list);
+    const json = (await list.json()) as {
+      value?: Array<{ id: string; name?: string }>;
+      "@odata.nextLink"?: string;
+    };
+    const found = (json.value ?? []).find((c) => (c.name ?? "").toLowerCase() === wanted);
+    if (found) return found.id;
+    url = json["@odata.nextLink"];
+  }
 
   const created = await fetch(`${GRAPH}/me/calendars`, {
     method: "POST",
