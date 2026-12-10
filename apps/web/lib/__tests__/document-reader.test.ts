@@ -161,6 +161,20 @@ describe("validateReading", () => {
     expect(at("by 6:00 p.m. on 9 March 2026")).toBe("2026-03-20");
   });
 
+  it("reads whole numbers only", () => {
+    const at = (deadlineText: string) =>
+      validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [condition({ deadline: "2026-03-20", deadlineText })] }))
+        .conditions[0]!.deadline;
+    expect(at("forty-five (45) days after acceptance")).toBe("2026-04-16");
+    expect(at("forty-five days after acceptance")).toBe("2026-04-16");
+    expect(at("ninety-nine days after acceptance")).toBe("2026-06-09");
+    expect(at("30 (thirty) days after acceptance")).toBe("2026-04-01");
+    expect(at("3-5 days after acceptance")).toBe("2026-03-20");
+    expect(at("within 10 days after the Buyer's acceptance of the inspection report")).toBe("2026-03-20");
+    expect(at("someone will act within one day after acceptance")).toBe("2026-03-03");
+    expect(at("someone day after acceptance")).toBe("2026-03-20");
+  });
+
   it("reads the clause when there is no deadlineText", () => {
     const rel = condition({
       deadline: "2026-03-20",
