@@ -220,7 +220,7 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
           hour: "numeric",
           minute: "2-digit",
         });
-        toast.success(`Test alert set for ${when}. It should pop up on your phone in about 2 minutes.`);
+        toast.success(`Test alert set for ${when}. It should pop up on your phone at that time, about 10 minutes from now.`);
       } else {
         console.error("[settings] test alert failed:", data?.error ?? res.status);
         toast.error("Couldn't set the test alert. Check that Outlook is connected.");

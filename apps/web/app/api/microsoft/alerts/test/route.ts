@@ -1,8 +1,9 @@
 /**
  * POST /api/microsoft/alerts/test
  *
- * Creates a test alert two minutes from now on the user's "Agent Runway"
- * Outlook calendar, so they can confirm alerts reach their phone.
+ * Creates a test alert ten minutes from now on the user's main Outlook
+ * calendar (labelled "Agent Runway"), so they can confirm alerts reach their
+ * phone. Ten minutes gives the phone's Outlook time to sync the event.
  */
 
 import { NextResponse } from "next/server";
@@ -11,7 +12,7 @@ import {
   getValidMicrosoftToken,
   type MicrosoftConnection,
 } from "@/lib/microsoft/token-manager";
-import { ensureAlertCalendar, createAlert } from "@/lib/microsoft/alert-calendar";
+import { createAlert } from "@/lib/microsoft/alert-calendar";
 
 export async function POST(): Promise<NextResponse> {
   const supabase = await createClient();
@@ -24,7 +25,7 @@ export async function POST(): Promise<NextResponse> {
 
   const { data: conn } = await supabase
     .from("email_connections")
-    .select("id, access_token_enc, refresh_token_enc, expires_at, alert_calendar_id")
+    .select("id, access_token_enc, refresh_token_enc, expires_at")
     .eq("user_id", user.id)
     .eq("provider", "microsoft")
     .maybeSingle();
@@ -52,16 +53,8 @@ export async function POST(): Promise<NextResponse> {
     }
 
     const accessToken = tokenResult.accessToken;
-    const calendarId = await ensureAlertCalendar(accessToken, conn.alert_calendar_id);
-    if (calendarId !== conn.alert_calendar_id) {
-      await supabase
-        .from("email_connections")
-        .update({ alert_calendar_id: calendarId, updated_at: new Date().toISOString() })
-        .eq("id", conn.id);
-    }
-
-    const at = new Date(Date.now() + 2 * 60 * 1000);
-    const event = await createAlert(accessToken, calendarId, {
+    const at = new Date(Date.now() + 10 * 60 * 1000);
+    const event = await createAlert(accessToken, {
       at,
       title: "Agent Runway test alert",
       what: "If this popped up on your phone, alerts work.",

@@ -3,7 +3,9 @@ import {
   toE164,
   smsLink,
   buildAlertEvent,
-  ensureAlertCalendar,
+  createAlert,
+  deleteAlert,
+  ALERT_CATEGORY,
 } from "@/lib/microsoft/alert-calendar";
 
 afterEach(() => {
@@ -48,6 +50,10 @@ describe("buildAlertEvent", () => {
     expect(ev.reminderMinutesBeforeStart).toBe(0);
     expect(ev.showAs).toBe("free");
   });
+  it("is labelled Agent Runway", () => {
+    expect(ALERT_CATEGORY).toBe("Agent Runway");
+    expect(ev.categories).toEqual(["Agent Runway"]);
+  });
   it("lasts 15 minutes", () => {
     const ms =
       new Date(ev.end.dateTime + "Z").getTime() -
@@ -65,60 +71,29 @@ describe("buildAlertEvent", () => {
   });
 });
 
-describe("ensureAlertCalendar", () => {
-  it("reuses an existing calendar, case-insensitive", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ value: [{ id: "c1", name: "agent runway" }] }), { status: 200 })
-    );
+describe("createAlert", () => {
+  it("puts the alert on the main calendar", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: "e1" }), { status: 201 }));
     vi.stubGlobal("fetch", fetchMock);
-    expect(await ensureAlertCalendar("tok")).toBe("c1");
+    const ev = await createAlert("tok", { at: new Date("2026-12-14T13:00:00Z"), title: "t", what: "w" });
+    expect(ev.id).toBe("e1");
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls.every((c) => (c[1]?.method ?? "GET") === "GET")).toBe(true);
+    expect(String(fetchMock.mock.calls[0][0])).toBe("https://graph.microsoft.com/v1.0/me/events");
+    expect(fetchMock.mock.calls[0][1].method).toBe("POST");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).categories).toEqual(["Agent Runway"]);
   });
-  it("creates the calendar when missing", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ value: [] }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "new1", name: "Agent Runway" }), { status: 201 }));
-    vi.stubGlobal("fetch", fetchMock);
-    expect(await ensureAlertCalendar("tok")).toBe("new1");
-    const posts = fetchMock.mock.calls.filter((c) => c[1]?.method === "POST");
-    expect(posts).toHaveLength(1);
-    expect(JSON.parse(posts[0][1].body)).toEqual({ name: "Agent Runway" });
+  it("throws with Graph's status on failure", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("nope", { status: 403 })));
+    await expect(createAlert("tok", { at: new Date(), title: "t", what: "w" })).rejects.toThrow("403");
   });
-  it("returns the known id without listing when it still exists", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(new Response(JSON.stringify({ id: "known1", name: "Agent Runway" }), { status: 200 }));
+});
+
+describe("deleteAlert", () => {
+  it("deletes from the main calendar and treats 404 as done", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
     vi.stubGlobal("fetch", fetchMock);
-    expect(await ensureAlertCalendar("tok", "known1")).toBe("known1");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0][0])).toContain("/me/calendars/known1");
-  });
-  it("falls back to the list when the known id is gone (404)", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response("{}", { status: 404 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ value: [{ id: "c9", name: "Agent Runway" }] }), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    expect(await ensureAlertCalendar("tok", "gone")).toBe("c9");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(String(fetchMock.mock.calls[1][0])).toContain("$top=100");
-  });
-  it("follows nextLink and does not create when the match is on page 2", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ value: [{ id: "a", name: "Other" }], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendars?$skip=100" }),
-          { status: 200 }
-        )
-      )
-      .mockResolvedValueOnce(new Response(JSON.stringify({ value: [{ id: "p2", name: "Agent Runway" }] }), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    expect(await ensureAlertCalendar("tok")).toBe("p2");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(String(fetchMock.mock.calls[1][0])).toContain("$skip=100");
-    expect(fetchMock.mock.calls.some((c) => c[1]?.method === "POST")).toBe(false);
+    await deleteAlert("tok", "e1");
+    expect(String(fetchMock.mock.calls[0][0])).toBe("https://graph.microsoft.com/v1.0/me/events/e1");
+    expect(fetchMock.mock.calls[0][1].method).toBe("DELETE");
   });
 });
