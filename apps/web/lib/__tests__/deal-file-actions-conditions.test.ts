@@ -46,7 +46,8 @@ function cond(id: string, over: Row = {}): Row {
 function docRow(id: string, over: Row = {}): Row {
   return {
     id, user_id: USER, deal_file_id: F1, doc_type: "aps", doc_type_source: "assistant",
-    read_status: "read", read_attempts: 1, received_at: "2026-12-01T12:00:00Z", ...over,
+    read_status: "read", read_attempts: 1, received_at: "2026-12-01T12:00:00Z", doc_date: null,
+    reading: { coSigned: true, acceptanceDate: "2026-12-01" }, ...over,
   };
 }
 
@@ -172,5 +173,29 @@ describe("getDealFile apsRead", () => {
     byId("deal_documents", "aps-1").read_status = "read";
     const second = await getDealFile({ transactionId: "t1" });
     expect(second.ok && second.apsRead).toBe(true);
+  });
+});
+
+describe("getDealFile governing agreement", () => {
+  it("returns the latest signed APS, hides replaced conditions and reads the APS as present", async () => {
+    tables.deal_documents = [
+      docRow("aps-old", { reading: { coSigned: true, acceptanceDate: "2026-11-01" } }),
+      docRow("aps-new", { reading: { coSigned: true, acceptanceDate: "2026-12-03" } }),
+    ];
+    tables.deal_conditions = [cond("c-old", { status: "replaced" }), cond("c-new", { label: "Financing", kind: "financing" })];
+    userDb = memorySupabase(tables);
+    const res = await getDealFile({ transactionId: "t1" });
+    expect(res.ok && res.governing).toEqual({ documentId: "aps-new", acceptanceDate: "2026-12-03" });
+    expect(res.ok && res.apsRead).toBe(true);
+    expect(res.ok && res.conditionRows.map((r) => r.condition.id)).toEqual(["c-new"]);
+  });
+
+  it("has no governing agreement when the only APS is not co-signed", async () => {
+    tables.deal_documents = [docRow("aps-1", { reading: { coSigned: false, acceptanceDate: "2026-12-01" } })];
+    userDb = memorySupabase(tables);
+    const res = await getDealFile({ transactionId: "t1" });
+    expect(res.ok && res.governing).toBeNull();
+    expect(res.ok && res.apsRead).toBe(false);
+    expect(res.ok && res.conditionRows).toEqual([]);
   });
 });

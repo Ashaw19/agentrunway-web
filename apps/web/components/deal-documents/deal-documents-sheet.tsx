@@ -48,7 +48,15 @@ import {
   type DealFileView,
 } from "@/lib/actions/deal-file-actions";
 import { ALLOWED_DEAL_DOC_MIME, MAX_DEAL_DOC_BYTES, inferDealDocMime } from "@/lib/deal-upload";
-import { apsReadingLine, conditionCardLayout, conditionStatusChip, documentNote, supportingLine } from "./condition-view";
+import {
+  apsReadingLine,
+  conditionCardLayout,
+  conditionStatusChip,
+  documentNote,
+  governingHeading,
+  noSignedApsLine,
+  supportingLine,
+} from "./condition-view";
 import { dealBackfillLine, type DealBackfillSummary } from "@/lib/mail/deal-backfill-summary";
 
 export interface DealDocumentsApi extends DealPeopleApi {
@@ -516,7 +524,9 @@ export function DealDocumentsSheet({
                 const isConditions = folder.id === "conditions";
                 const condRows = isConditions && view.apsRead ? view.conditionRows : [];
                 const readingLine = isConditions ? apsReadingLine(view.apsRead, docs) : null;
-                if (!rows.length && !condRows.length && !readingLine) return null;
+                const unsignedLine = isConditions ? noSignedApsLine(view.governing, docs) : null;
+                const governingId = isConditions ? view.governing?.documentId ?? null : null;
+                if (!rows.length && !condRows.length && !readingLine && !unsignedLine && !view.governing) return null;
                 return (
                   <section key={folder.id} aria-label={folder.label} className="space-y-2">
                     <h3 className="text-sm font-semibold text-foreground">{folder.label}</h3>
@@ -524,6 +534,19 @@ export function DealDocumentsSheet({
                       <p className="text-sm text-muted-foreground" data-testid="deal-documents-aps-reading">
                         {readingLine}
                       </p>
+                    )}
+                    {unsignedLine && (
+                      <p className="text-sm text-muted-foreground" data-testid="deal-documents-no-signed-aps">
+                        {unsignedLine}
+                      </p>
+                    )}
+                    {isConditions && view.governing && governingId && (
+                      <div className="flex flex-wrap items-center gap-2" data-testid="deal-documents-governing">
+                        <p className="text-sm text-muted-foreground">{governingHeading(view.governing)}</p>
+                        <Button size="sm" variant="outline" className="h-8" onClick={() => openDocument(governingId)}>
+                          Open
+                        </Button>
+                      </div>
                     )}
                     {condRows.length > 0 && (
                       <ul className="space-y-2" data-testid="deal-conditions">

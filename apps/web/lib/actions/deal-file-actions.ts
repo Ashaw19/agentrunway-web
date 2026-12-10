@@ -45,6 +45,8 @@ import {
   conditionRows,
   type ConditionRow,
 } from "@agent-runway/core/lib/deal-documents/conditions";
+import { agreementCandidates } from "@/lib/deals/agreement-candidates";
+import { governingAgreement } from "@/lib/deals/governing-agreement";
 import type { DealCondition, DealDocument, DealFile, DealParty, WorkContact } from "@agent-runway/core/types/database";
 
 export type ActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -54,8 +56,10 @@ export type DealFileView = {
   documents: DealDocument[];
   parties: (DealParty & { work_contact: WorkContact | null })[];
   checklist: ReturnType<typeof checklistStatus>;
-  /** True once an Agreement of Purchase and Sale on the file has been read (an amendment alone doesn't count). */
+  /** True once a co-signed Agreement of Purchase and Sale on the file has been read: `governing !== null`. */
   apsRead: boolean;
+  /** The agreement that governs the deal's conditions, or null when no signed one is on file. */
+  governing: { documentId: string; acceptanceDate: string | null } | null;
   conditionRows: ConditionRow[];
 };
 
@@ -98,10 +102,19 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
     if (docs.error || parties.error) return FAILED("load the deal file");
 
     const documents = (docs.data ?? []) as DealDocument[];
-    const apsRead = documents.some((d) => d.doc_type === "aps" && d.read_status === "read");
+    const governingDoc = governingAgreement(agreementCandidates(documents.filter((d) => d.read_status === "read")));
+    const governing = governingDoc
+      ? { documentId: governingDoc.documentId, acceptanceDate: governingDoc.acceptanceDate }
+      : null;
+    const apsRead = governing !== null;
     let conditions: DealCondition[] | null = null;
     if (apsRead) {
-      const found = await supabase.from("deal_conditions").select("*").eq("deal_file_id", file.id).eq("user_id", userId);
+      const found = await supabase
+        .from("deal_conditions")
+        .select("*")
+        .eq("deal_file_id", file.id)
+        .eq("user_id", userId)
+        .neq("status", "replaced");
       if (found.error) return FAILED("load the deal file");
       conditions = (found.data ?? []) as DealCondition[];
     }
@@ -122,6 +135,7 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
       parties: (parties.data ?? []) as DealFileView["parties"],
       checklist: checklistStatus(items, docTypes, file.not_needed ?? []),
       apsRead,
+      governing,
       conditionRows: conditions ? conditionRows(conditions, docTypes) : [],
     };
   } catch {

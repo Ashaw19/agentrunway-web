@@ -6,9 +6,10 @@
  * the deadline day itself the title says "due today".
  *
  * Sent only for an open condition with a deadline that has not been alerted,
- * and only while the Agreement of Purchase and Sale (or amendment) it came
- * from is still an APS or amendment on the same deal file, so a document
- * moved or retyped never alerts on the wrong deal. alert_sent_at is stamped
+ * and only while the document it came from is the deal file's governing
+ * agreement (the latest co-signed APS) or one of that agreement's eligible
+ * amendments, so a replaced agreement, or a document moved or retyped, never
+ * alerts on the wrong deal. alert_sent_at is stamped
  * first (only one run can stamp it), then the alert is created; if Outlook
  * refuses, the stamp is cleared so the next run tries again. A user with no
  * Outlook connection is skipped silently. Nothing is ever emailed.
@@ -18,11 +19,11 @@ import { CONDITION_KIND_LABELS, deadlineLabel } from "@agent-runway/core/lib/dea
 import { addDaysISO, atlanticISODate, atlanticWallClock } from "@agent-runway/core/lib/local-date";
 import type { DealCondition } from "@agent-runway/core/types/database";
 import type { createAlert } from "@/lib/microsoft/alert-calendar";
+import { agreementCandidates, type CandidateDocument } from "./agreement-candidates";
+import { eligibleAmendments, governingAgreement } from "./governing-agreement";
 
 /** The earliest alert time: 5 minutes from now, so the phone still pops it. */
 const MIN_LEAD_MS = 5 * 60 * 1000;
-/** Document types a condition comes from. */
-const SOURCE_TYPES = ["aps", "amendment"];
 
 /** 09:00 Atlantic on the day before the deadline, daylight saving aware. */
 export function alertDueAt(deadline: string): Date {
@@ -88,21 +89,25 @@ async function dealInfo(admin: SupabaseClient, userId: string, dealFileId: strin
 }
 
 /**
- * True while the condition's source document is still an APS or amendment on
- * the condition's own deal file. A condition with no source is never alerted.
+ * The documents a deal file's alerts may come from: its governing agreement
+ * and that agreement's eligible amendments, from the file's read documents.
  */
-async function sourceStillOnFile(admin: SupabaseClient, c: DealCondition): Promise<boolean> {
-  if (!c.source_document_id) return false;
+async function alertableDocuments(admin: SupabaseClient, userId: string, dealFileId: string): Promise<Set<string>> {
   const { data, error } = await admin
     .from("deal_documents")
-    .select("id")
-    .eq("id", c.source_document_id)
-    .eq("user_id", c.user_id)
-    .eq("deal_file_id", c.deal_file_id)
-    .in("doc_type", SOURCE_TYPES)
-    .maybeSingle();
+    .select("id, doc_type, doc_type_source, doc_date, received_at, reading")
+    .eq("user_id", userId)
+    .eq("deal_file_id", dealFileId)
+    .eq("read_status", "read");
   if (error) throw new Error(`deal_documents: ${error.message}`);
-  return !!data;
+  const candidates = agreementCandidates((data ?? []) as CandidateDocument[]);
+  const governing = governingAgreement(candidates);
+  const ids = new Set<string>();
+  if (governing) {
+    ids.add(governing.documentId);
+    for (const a of eligibleAmendments(candidates, governing)) ids.add(a.documentId);
+  }
+  return ids;
 }
 
 export async function sendConditionAlerts(
@@ -131,6 +136,7 @@ export async function sendConditionAlerts(
 
   const tokens = new Map<string, string | null>();
   const deals = new Map<string, DealInfo>();
+  const alertable = new Map<string, Set<string>>();
 
   for (const c of (data ?? []) as DealCondition[]) {
     if (deps.now().getTime() > opts.deadlineMs) break;
@@ -139,7 +145,14 @@ export async function sendConditionAlerts(
       if (!tokens.has(c.user_id)) tokens.set(c.user_id, await deps.tokenForUser(c.user_id));
       const token = tokens.get(c.user_id);
       if (!token) continue;
-      if (!(await sourceStillOnFile(deps.admin, c))) continue;
+      if (!c.source_document_id) continue;
+      const fileKey = `${c.user_id}:${c.deal_file_id}`;
+      let allowed = alertable.get(fileKey);
+      if (!allowed) {
+        allowed = await alertableDocuments(deps.admin, c.user_id, c.deal_file_id);
+        alertable.set(fileKey, allowed);
+      }
+      if (!allowed.has(c.source_document_id)) continue;
 
       const key = `${c.user_id}:${c.deal_file_id}`;
       let info = deals.get(key);

@@ -38,6 +38,20 @@ export function apsReadingLine(apsRead: boolean, documents: DealDocument[]): str
   return documents.some((d) => d.doc_type === "aps" && d.read_status === "pending") ? READING_APS_LINE : null;
 }
 
+/** The Conditions folder's header: which agreement the conditions come from. */
+export function governingHeading(governing: { acceptanceDate: string | null }): string {
+  const on = shortDate(governing.acceptanceDate);
+  return on ? `Conditions from the agreement accepted ${on}` : "Conditions from the signed agreement";
+}
+
+export const NO_SIGNED_APS_LINE = "No signed Agreement of Purchase and Sale on file yet.";
+
+/** Shown when no signed agreement governs but an Agreement of Purchase and Sale has been read. */
+export function noSignedApsLine(governing: object | null, documents: DealDocument[]): string | null {
+  if (governing) return null;
+  return documents.some((d) => d.doc_type === "aps" && d.read_status === "read") ? NO_SIGNED_APS_LINE : null;
+}
+
 /** Under a document's name: "Reading…" while it waits, else its one-line summary, else nothing. */
 export function documentNote(d: Pick<DealDocument, "read_status" | "summary">): string | null {
   if (d.read_status === "pending") return "Reading…";
