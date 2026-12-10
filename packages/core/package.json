@@ -17,6 +17,8 @@
     "./lib/record-pipeline-deal-close": "./lib/record-pipeline-deal-close.ts",
     "./lib/write-rows": "./lib/write-rows.ts",
     "./lib/record-writers": "./lib/record-writers.ts",
+    "./lib/deal-documents/checklist": "./lib/deal-documents/checklist.ts",
+    "./lib/deal-documents/deal-files": "./lib/deal-documents/deal-files.ts",
     "./lib/db-client": "./lib/db-client.ts",
     "./lib/capture/types": "./lib/capture/types.ts",
     "./lib/capture/dates": "./lib/capture/dates.ts",
