@@ -66,6 +66,7 @@ export async function POST(request: Request) {
     const result = await addDealDocument(supabase, userId, {
       dealFileId: dealFile.id,
       docType,
+      docTypeSource: docType === "other" ? "assistant" : "user",
       fileName: file.name || "document",
       storagePath,
       mimeType: file.type,

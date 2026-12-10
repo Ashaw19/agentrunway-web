@@ -364,7 +364,7 @@ export function isIsoDate(s: string | null | undefined): boolean {
  * tabs only, not newlines, so a dash at the start of a line (a sign-off)
  * keeps its line break and the leading comma is trimmed.
  */
-function stripDashes(s: string): string {
+export function stripDashes(s: string): string {
   return s.replace(/[ \t]*[\u2014\u2013][ \t]*|[ \t]+--[ \t]+/g, ", ").replace(/^, /gm, "");
 }
 

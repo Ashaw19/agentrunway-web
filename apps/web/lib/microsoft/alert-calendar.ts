@@ -24,6 +24,8 @@ const ALERT_LENGTH_MS = 15 * 60 * 1000;
  * 2026-12-10); with 5 the phone and the laptop both fire at the alert time.
  */
 const REMINDER_LEAD_MIN = 5;
+/** A Graph call that hangs is given up after this, so a run never waits on it. */
+const GRAPH_TIMEOUT_MS = 15_000;
 
 export interface AlertInput {
   at: Date;
@@ -122,6 +124,7 @@ export async function createAlert(
     method: "POST",
     headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
     body: JSON.stringify(buildAlertEvent(input)),
+    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
   if (!res.ok) throw await graphError("Outlook alert create", res);
   return (await res.json()) as OutlookCalendarEvent;
@@ -131,6 +134,7 @@ export async function deleteAlert(accessToken: string, eventId: string): Promise
   const res = await fetch(`${GRAPH}/me/events/${encodeURIComponent(eventId)}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
   if (!res.ok && res.status !== 404) throw await graphError("Outlook alert delete", res);
 }

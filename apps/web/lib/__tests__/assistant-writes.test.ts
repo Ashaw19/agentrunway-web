@@ -73,6 +73,16 @@ describe("recordAssistantWrites", () => {
     expect(runQuery.eq).toHaveBeenCalledWith("feature", "mail-understanding");
   });
 
+  it("links the document reader's writes to its own deal-document-reading run", async () => {
+    const { admin, inserted, runQuery } = fakeAdmin({ runId: "run-doc" });
+    await recordAssistantWrites(admin, "user-1", "doc:d1", "reading", [
+      { table: "deal_conditions", rowId: "c1", action: "insert", before: null, after: { id: "c1" } },
+    ]);
+    expect(runQuery.eq).toHaveBeenCalledWith("feature", "deal-document-reading");
+    expect(runQuery.eq).not.toHaveBeenCalledWith("feature", "mail-understanding");
+    expect(inserted[0][0].ai_run_id).toBe("run-doc");
+  });
+
   it("does nothing for no writes", async () => {
     const { admin, inserted } = fakeAdmin();
     await recordAssistantWrites(admin, "user-1", "m", "documents", []);
@@ -109,6 +119,17 @@ describe("recordAssistantWrites", () => {
     expect(id).not.toBe(assistantToolCallId(b, "people"));
     expect(id).toBe(assistantToolCallId(a, "people"));
     expect(assistantToolCallId("short", "flags")).toBe("short:flags");
+  });
+
+  it("the reading part takes documents, conditions and flags under doc:<id>", async () => {
+    const { admin, inserted } = fakeAdmin();
+    await recordAssistantWrites(admin, "u", "doc:d1", "reading", [
+      { table: "deal_documents", rowId: "d1", action: "update", before: { id: "d1" }, after: { id: "d1", read_status: "read" } },
+      { table: "deal_conditions", rowId: "c1", action: "insert", before: null, after: { id: "c1" } },
+      { table: "assistant_flags", rowId: "f1", action: "insert", before: null, after: { id: "f1" } },
+    ]);
+    expect(inserted[0].map((r) => r.table_name)).toEqual(["deal_documents", "deal_conditions", "assistant_flags"]);
+    expect(inserted[0][1]).toMatchObject({ tool_call_id: "doc:d1:reading", irreversible_reason: UNDO_EXCLUDED.deal_conditions });
   });
 
   it("skips and logs a write whose table does not match the part", async () => {

@@ -194,6 +194,7 @@ describe("actionUndoBlocker", () => {
     expect(undoTableBlocker("assistant_flags")).toMatch(/Done on the Assistant page/);
     expect(undoTableBlocker("deal_documents")).toMatch(/kept for the record.*Documents panel/);
     expect(undoTableBlocker("deal_files")).toMatch(/kept for the record/);
+    expect(undoTableBlocker("deal_conditions")).toBe("Conditions are read from the deal's documents; change the document instead.");
   });
 });
 

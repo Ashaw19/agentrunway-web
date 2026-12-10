@@ -8,9 +8,17 @@
  * Every action checks the signed-in user and runs on that user's own client,
  * so RLS limits it to their rows. None of them deletes anything. A failure
  * comes back as { ok: false, error }, never as a throw.
+ *
+ * Conditions are written only by the service role, so after a move or a
+ * retype has gone through on the user's own client, the admin client (every
+ * write narrowed to the user's id) keeps them with the right deal: a moved
+ * APS takes its conditions to the new file, the conditions a moved or
+ * retyped document had fulfilled or waived open again, and the document goes
+ * back in the read queue so the reader applies it afresh.
  */
 
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import {
   addDealDocument,
   dealDocumentPath,
@@ -32,7 +40,12 @@ import {
   isExpectedDealPath,
   isSha256Hex,
 } from "@/lib/deal-upload";
-import type { DealDocument, DealFile, DealParty, WorkContact } from "@agent-runway/core/types/database";
+import {
+  applyConditionsToChecklist,
+  conditionRows,
+  type ConditionRow,
+} from "@agent-runway/core/lib/deal-documents/conditions";
+import type { DealCondition, DealDocument, DealFile, DealParty, WorkContact } from "@agent-runway/core/types/database";
 
 export type ActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -41,6 +54,9 @@ export type DealFileView = {
   documents: DealDocument[];
   parties: (DealParty & { work_contact: WorkContact | null })[];
   checklist: ReturnType<typeof checklistStatus>;
+  /** True once an Agreement of Purchase and Sale on the file has been read (an amendment alone doesn't count). */
+  apsRead: boolean;
+  conditionRows: ConditionRow[];
 };
 
 const SIGNED_URL_SECONDS = 600;
@@ -82,18 +98,31 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
     if (docs.error || parties.error) return FAILED("load the deal file");
 
     const documents = (docs.data ?? []) as DealDocument[];
-    const items = checklistFor({
-      side: sideFromDeal(side),
-      rural: file.rural,
-      condo: file.condo,
-      newConstruction: file.new_construction,
-    });
+    const apsRead = documents.some((d) => d.doc_type === "aps" && d.read_status === "read");
+    let conditions: DealCondition[] | null = null;
+    if (apsRead) {
+      const found = await supabase.from("deal_conditions").select("*").eq("deal_file_id", file.id).eq("user_id", userId);
+      if (found.error) return FAILED("load the deal file");
+      conditions = (found.data ?? []) as DealCondition[];
+    }
+    const docTypes = documents.map((d) => d.doc_type);
+    const items = applyConditionsToChecklist(
+      checklistFor({
+        side: sideFromDeal(side),
+        rural: file.rural,
+        condo: file.condo,
+        newConstruction: file.new_construction,
+      }),
+      conditions,
+    );
     return {
       ok: true,
       file,
       documents,
       parties: (parties.data ?? []) as DealFileView["parties"],
-      checklist: checklistStatus(items, documents.map((d) => d.doc_type), file.not_needed ?? []),
+      checklist: checklistStatus(items, docTypes, file.not_needed ?? []),
+      apsRead,
+      conditionRows: conditions ? conditionRows(conditions, docTypes) : [],
     };
   } catch {
     return FAILED("open the deal file");
@@ -101,19 +130,112 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
 }
 
 const KNOWN_DOC_TYPES = new Set<string>([...DOC_TYPES.map((t) => t.id), OTHER_DOC_TYPE]);
+/** Types whose reading writes or closes conditions. */
+const CONDITION_DOC_TYPES = new Set<string>(["aps", "amendment", "fulfillment_waiver"]);
+
+type Admin = ReturnType<typeof createAdminClient>;
+
+const sameLabel = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** The document's type and deal file, or null when it isn't the user's. */
+async function ownDocument(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  documentId: string,
+): Promise<{ doc_type: string; deal_file_id: string } | null> {
+  const { data } = await supabase
+    .from("deal_documents")
+    .select("doc_type, deal_file_id")
+    .eq("id", documentId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  return (data as { doc_type: string; deal_file_id: string } | null) ?? null;
+}
+
+/** Opens again the conditions the document fulfilled or waived (on one file when given). */
+async function reopenSatisfiedBy(admin: Admin, userId: string, documentId: string, dealFileId?: string): Promise<void> {
+  let q = admin
+    .from("deal_conditions")
+    .update({ status: "open", satisfied_by_document_id: null, satisfied_on: null })
+    .eq("user_id", userId)
+    .eq("satisfied_by_document_id", documentId);
+  if (dealFileId) q = q.eq("deal_file_id", dealFileId);
+  const { error } = await q;
+  if (error) throw new Error(`reopening conditions: ${error.message}`);
+}
+
+/** Puts the document back in the read queue with all its attempts. */
+async function requeueDocument(admin: Admin, userId: string, documentId: string): Promise<void> {
+  const { error } = await admin
+    .from("deal_documents")
+    .update({ read_status: "pending", read_attempts: 0 })
+    .eq("id", documentId)
+    .eq("user_id", userId);
+  if (error) throw new Error(`requeueing the document: ${error.message}`);
+}
+
+/**
+ * After a move: the conditions the document wrote go with it, except one the
+ * target file already has (same kind and label), which stays where it was;
+ * conditions it closed on the old file open again; and it is read again.
+ */
+async function relinkMovedDocument(userId: string, documentId: string, fromFileId: string, toFileId: string): Promise<void> {
+  const admin = createAdminClient();
+  const { data: moving, error } = await admin
+    .from("deal_conditions")
+    .select("id, kind, label")
+    .eq("user_id", userId)
+    .eq("deal_file_id", fromFileId)
+    .eq("source_document_id", documentId);
+  if (error) throw new Error(`deal_conditions: ${error.message}`);
+  const rows = (moving ?? []) as Array<{ id: string; kind: string; label: string }>;
+  if (rows.length > 0) {
+    const { data: there, error: thereError } = await admin
+      .from("deal_conditions")
+      .select("kind, label")
+      .eq("user_id", userId)
+      .eq("deal_file_id", toFileId);
+    if (thereError) throw new Error(`deal_conditions: ${thereError.message}`);
+    const taken = (there ?? []) as Array<{ kind: string; label: string }>;
+    for (const c of rows) {
+      if (taken.some((t) => t.kind === c.kind && sameLabel(t.label, c.label))) continue;
+      const { error: moveError } = await admin
+        .from("deal_conditions")
+        .update({ deal_file_id: toFileId })
+        .eq("id", c.id)
+        .eq("user_id", userId);
+      if (moveError?.code === "23505") continue;
+      if (moveError) throw new Error(`moving a condition: ${moveError.message}`);
+    }
+  }
+  await reopenSatisfiedBy(admin, userId, documentId, fromFileId);
+  await requeueDocument(admin, userId, documentId);
+}
 
 export async function setDealDocType(documentId: string, docType: string): Promise<ActionResult> {
   try {
     const me = await signedInClient();
     if (!me) return NOT_SIGNED_IN;
     if (!KNOWN_DOC_TYPES.has(docType)) return { ok: false, error: "That is not a document type." };
+    const before = await ownDocument(me.supabase, me.userId, documentId);
+    if (!before) return FAILED("change the document type");
     const { data, error } = await me.supabase
       .from("deal_documents")
-      .update({ doc_type: docType })
+      .update({ doc_type: docType, doc_type_source: "user" })
       .eq("id", documentId)
       .eq("user_id", me.userId)
       .select("id");
     if (error || !data?.length) return FAILED("change the document type");
+    if (before.doc_type !== docType && (CONDITION_DOC_TYPES.has(before.doc_type) || CONDITION_DOC_TYPES.has(docType))) {
+      // The type changed what the document means for its conditions: read it again.
+      try {
+        const admin = createAdminClient();
+        await reopenSatisfiedBy(admin, me.userId, documentId);
+        await requeueDocument(admin, me.userId, documentId);
+      } catch (err) {
+        console.warn("[deal-file-actions] retype follow-up failed:", err instanceof Error ? err.message : "unknown");
+      }
+    }
     return { ok: true };
   } catch {
     return FAILED("change the document type");
@@ -125,7 +247,10 @@ export async function moveDealDocument(documentId: string, toRef: DealRef): Prom
     const me = await signedInClient();
     if (!me) return NOT_SIGNED_IN;
     if (!validRef(toRef)) return FAILED("move the document");
+    const before = await ownDocument(me.supabase, me.userId, documentId);
+    if (!before) return FAILED("move the document");
     const target = await getOrCreateDealFile(me.supabase, me.userId, toRef);
+    if (target.id === before.deal_file_id) return { ok: true };
     const { data, error } = await me.supabase
       .from("deal_documents")
       .update({ deal_file_id: target.id })
@@ -134,6 +259,12 @@ export async function moveDealDocument(documentId: string, toRef: DealRef): Prom
       .select("id");
     if (error?.code === "23505") return { ok: false, error: "That deal file already has this document." };
     if (error || !data?.length) return FAILED("move the document");
+    try {
+      await relinkMovedDocument(me.userId, documentId, before.deal_file_id, target.id);
+    } catch (err) {
+      // The move itself went through, so it is not reported as failed.
+      console.warn("[deal-file-actions] moving conditions failed:", err instanceof Error ? err.message : "unknown");
+    }
     return { ok: true };
   } catch {
     return FAILED("move the document");
@@ -297,6 +428,7 @@ export async function registerDealDocument(input: {
     const result = await addDealDocument(me.supabase, me.userId, {
       dealFileId: input.dealFileId,
       docType: input.docType,
+      docTypeSource: input.docType === "other" ? "assistant" : "user",
       fileName: input.fileName.trim() || "document",
       storagePath: input.path,
       mimeType: input.mimeType,

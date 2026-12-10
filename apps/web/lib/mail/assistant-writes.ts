@@ -3,7 +3,8 @@
  * Andrew can see what it filed, flagged and linked. Same row shape as
  * lib/ai/write-ledger.ts: source "other", tool_name "emailAssistant",
  * tool_call_id = assistantToolCallId (the Graph message id plus the part, so
- * documents, people and flags undo separately). Filed documents and flags are not
+ * documents, people and flags undo separately; the document reader passes
+ * "doc:<document id>" with the part "reading"). Filed documents and flags are not
  * undoable (UNDO_EXCLUDED), so those rows carry the reason. Never throws.
  */
 import { createHash } from "node:crypto";
@@ -12,7 +13,7 @@ import { UNDO_EXCLUDED, redactRow } from "@agent-runway/core/lib/ai-activity";
 import type { AiRunWrite } from "@agent-runway/core/types/database";
 
 export type AssistantWrite = {
-  table: "deal_documents" | "deal_files" | "work_contacts" | "deal_parties" | "assistant_flags";
+  table: "deal_documents" | "deal_files" | "work_contacts" | "deal_parties" | "assistant_flags" | "deal_conditions";
   rowId: string;
   action: "insert" | "update";
   before: Record<string, unknown> | null;
@@ -22,12 +23,13 @@ export type AssistantWrite = {
 const RUN_WINDOW_MS = 10 * 60 * 1000;
 const TOOL_CALL_ID_MAX = 120;
 
-export type AssistantWritePart = "documents" | "people" | "flags";
+export type AssistantWritePart = "documents" | "people" | "flags" | "reading";
 
 const PART_TABLES: Record<AssistantWritePart, readonly AssistantWrite["table"][]> = {
   documents: ["deal_documents", "deal_files"],
   people: ["work_contacts", "deal_parties"],
   flags: ["assistant_flags"],
+  reading: ["deal_documents", "deal_conditions", "assistant_flags"],
 };
 
 /**
@@ -41,15 +43,26 @@ export function assistantToolCallId(messageGraphId: string, part: AssistantWrite
   return `m:${createHash("sha256").update(messageGraphId).digest("hex").slice(0, 40)}:${part}`;
 }
 
-/** The user's latest mail-understanding run in the last 10 minutes, or null. */
-async function latestUnderstandingRun(admin: SupabaseClient, userId: string): Promise<string | null> {
+/**
+ * The ai_runs feature each part's writes belong to: the document reader's
+ * own run for "reading", the mail-understanding run for the rest.
+ */
+const PART_FEATURE: Record<AssistantWritePart, string> = {
+  documents: "mail-understanding",
+  people: "mail-understanding",
+  flags: "mail-understanding",
+  reading: "deal-document-reading",
+};
+
+/** The user's latest run of `feature` in the last 10 minutes, or null. */
+async function latestRun(admin: SupabaseClient, userId: string, feature: string): Promise<string | null> {
   try {
     const since = new Date(Date.now() - RUN_WINDOW_MS).toISOString();
     const { data } = await admin
       .from("ai_runs")
       .select("id")
       .eq("user_id", userId)
-      .eq("feature", "mail-understanding")
+      .eq("feature", feature)
       .gte("created_at", since)
       .order("created_at", { ascending: false })
       .limit(1);
@@ -75,7 +88,7 @@ export async function recordAssistantWrites(
       return false;
     });
     if (writes.length === 0) return;
-    const aiRunId = await latestUnderstandingRun(admin, userId);
+    const aiRunId = await latestRun(admin, userId, PART_FEATURE[part] ?? "mail-understanding");
     const rows: Array<Omit<AiRunWrite, "id" | "created_at" | "undone_at">> = writes.map((w, seq) => ({
       user_id: userId,
       ai_run_id: aiRunId,

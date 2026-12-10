@@ -48,6 +48,7 @@ import {
   type DealFileView,
 } from "@/lib/actions/deal-file-actions";
 import { ALLOWED_DEAL_DOC_MIME, MAX_DEAL_DOC_BYTES, inferDealDocMime } from "@/lib/deal-upload";
+import { apsReadingLine, conditionCardLayout, conditionStatusChip, documentNote, supportingLine } from "./condition-view";
 import { dealBackfillLine, type DealBackfillSummary } from "@/lib/mail/deal-backfill-summary";
 
 export interface DealDocumentsApi extends DealPeopleApi {
@@ -291,11 +292,13 @@ export function DealDocumentsSheet({
   const required = checklist.filter((c) => c.item.required && c.status !== "not_needed");
   const presentCount = required.filter((c) => c.status === "present").length;
   const checklistIds = new Set(checklist.map((c) => c.item.id));
-  const strays = docs.filter((d) => !checklistIds.has(d.doc_type));
+  const cardLayout = view?.apsRead ? conditionCardLayout(view.conditionRows, docs) : null;
+  const strays = docs.filter((d) => !checklistIds.has(d.doc_type) && !cardLayout?.claimedDocIds.has(d.id));
   const targets = (moveTargets ?? []).filter((t) => refKey(t.ref) !== key);
 
   function docRow(d: DealDocument) {
     const editing = editingDocId === d.id;
+    const note = documentNote(d);
     return (
       <li key={d.id} className="rounded-md border border-border bg-background px-3 py-2">
         <div className="flex items-start gap-2">
@@ -305,6 +308,11 @@ export function DealDocumentsSheet({
             <p className="text-xs text-muted-foreground">
               Received {receivedLabel(d.received_at)} · {d.source === "email" ? "Email" : "Uploaded"}
             </p>
+            {note && (
+              <p className="text-xs text-muted-foreground" data-testid="deal-document-note">
+                {note}
+              </p>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <Button size="sm" variant="outline" className="h-8" onClick={() => openDocument(d.id)}>
@@ -502,11 +510,72 @@ export function DealDocumentsSheet({
               />
 
               {DEAL_FOLDERS.map((folder) => {
-                const rows = checklist.filter((c) => c.item.folder === folder.id);
-                if (!rows.length) return null;
+                const rows = checklist.filter(
+                  (c) => c.item.folder === folder.id && !(cardLayout && cardLayout.hiddenItemIds.has(c.item.id)),
+                );
+                const isConditions = folder.id === "conditions";
+                const condRows = isConditions && view.apsRead ? view.conditionRows : [];
+                const readingLine = isConditions ? apsReadingLine(view.apsRead, docs) : null;
+                if (!rows.length && !condRows.length && !readingLine) return null;
                 return (
                   <section key={folder.id} aria-label={folder.label} className="space-y-2">
                     <h3 className="text-sm font-semibold text-foreground">{folder.label}</h3>
+                    {readingLine && (
+                      <p className="text-sm text-muted-foreground" data-testid="deal-documents-aps-reading">
+                        {readingLine}
+                      </p>
+                    )}
+                    {condRows.length > 0 && (
+                      <ul className="space-y-2" data-testid="deal-conditions">
+                        {condRows.map((row) => {
+                          const support = supportingLine(row);
+                          return (
+                            <li key={row.condition.id} className="rounded-lg border border-border p-3">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                <span className="text-sm font-medium text-foreground">{row.condition.label}</span>
+                                <span className="text-xs text-muted-foreground">{row.deadlineLabel}</span>
+                                <span
+                                  className={cn(
+                                    "ml-auto rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                                    row.status === "open" && "bg-amber-50 text-amber-700",
+                                    row.status === "fulfilled" && "bg-emerald-50 text-emerald-700",
+                                    row.status === "waived" && "bg-slate-100 text-slate-600",
+                                  )}
+                                >
+                                  {conditionStatusChip(row)}
+                                </span>
+                              </div>
+                              {support && (
+                                <div className="mt-2 flex flex-wrap items-center gap-2">
+                                  <span className="text-xs text-muted-foreground">{support}</span>
+                                  {!row.supportingPresent && row.supportingDocType && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8"
+                                      disabled={busy}
+                                      aria-label={`Upload ${docTypeLabel(row.supportingDocType)}`}
+                                      onClick={() => chooseFor(row.supportingDocType as string)}
+                                    >
+                                      Upload
+                                    </Button>
+                                  )}
+                                </div>
+                              )}
+                              {(cardLayout?.docsByCondition.get(row.condition.id) ?? []).length > 0 && (
+                                <ul className="mt-2 space-y-2">
+                                  {(cardLayout?.docsByCondition.get(row.condition.id) ?? []).map(docRow)}
+                                </ul>
+                              )}
+                              <details className="mt-2">
+                                <summary className="cursor-pointer text-xs text-muted-foreground">Clause</summary>
+                                <p className="mt-1 whitespace-pre-wrap text-xs text-foreground">{row.condition.clause_quote}</p>
+                              </details>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
                     <ul className="space-y-2">
                       {rows.map(({ item, status }) => {
                         const itemDocs = docs.filter((d) => d.doc_type === item.id);

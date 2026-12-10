@@ -33,7 +33,7 @@ function calendarDay(value: string | null): string | null {
 }
 
 /** "2026-03-23" -> "23 Mar 2026", built from the parts so no zone shifts the day. */
-function dayLabel(day: string): string {
+export function dayLabel(day: string): string {
   const [y, m, d] = day.split("-");
   return `${Number(d)} ${MONTHS[Number(m) - 1]} ${y}`;
 }

@@ -368,6 +368,10 @@ describe("REGRESSION — a timestamp column is never range-filtered with a bare 
       bounds: ["claimedBefore", "since"],
       why: "runMailSync passes instants: now minus 15 minutes toISOString(), and atlanticDayStart(today).toISOString()",
     },
+    "apps/web/lib/deals/read-documents.ts": {
+      bounds: ["sinceIso"],
+      why: "runDocumentReading passes atlanticDayStart(atlanticISODate(now)).toISOString() for the daily cap",
+    },
     "apps/web/lib/actions/calendar-actions.ts": {
       bounds: ["options.from", "options.to"],
       why: "caller-supplied; no caller passes a range today",

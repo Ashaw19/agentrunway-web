@@ -1,0 +1,739 @@
+/**
+ * runDocumentReading with an in-memory db, a fake model reader and the real
+ * ledger recorder on a fake admin client. Made-up data, no network.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AssistantFlag, DealCondition } from "@agent-runway/core/types/database";
+import { UNDO_EXCLUDED } from "@agent-runway/core/lib/ai-activity";
+import { fakeSupabase } from "@/lib/ai/__tests__/helpers/fake-supabase";
+import type { DocumentReading } from "@/lib/deals/document-reader";
+import {
+  runDocumentReading,
+  type NewCondition,
+  type PendingDocument,
+  type ReadDocumentsDb,
+  type ReadDocumentsDeps,
+} from "@/lib/deals/read-documents";
+
+const NOW = new Date("2026-03-05T15:00:00Z"); // 11:00 Atlantic, 5 Mar 2026
+const USER = "00000000-0000-4000-8000-000000000001";
+const FILE = "00000000-0000-4000-8000-0000000000f1";
+const DEADLINE = NOW.getTime() + 240_000;
+
+type Doc = PendingDocument & { reading: Record<string, unknown> | null };
+
+class FakeDb implements ReadDocumentsDb {
+  docs: Doc[] = [];
+  conds: DealCondition[] = [];
+  flags: AssistantFlag[] = [];
+  side: "buyer" | "seller" | "both" = "buyer";
+  readsTodayCount = 0;
+  readsSinceArgs: string[] = [];
+  private seq = 0;
+
+  async pending(limit: number) {
+    return this.docs
+      .filter((d) => d.read_status === "pending" && d.read_attempts < 3)
+      .sort((a, b) => a.received_at.localeCompare(b.received_at))
+      .slice(0, limit)
+      .map((d) => ({ ...d }));
+  }
+  async readsSince(_userId: string, sinceIso: string) {
+    this.readsSinceArgs.push(sinceIso);
+    return this.readsTodayCount;
+  }
+  async updateDocument(userId: string, id: string, patch: Record<string, unknown>, onlyIfPending: boolean) {
+    const d = this.docs.find((x) => x.id === id && x.user_id === userId);
+    if (!d || (onlyIfPending && d.read_status !== "pending")) return false;
+    Object.assign(d, patch);
+    return true;
+  }
+  async retypeDocument(userId: string, id: string, docType: string) {
+    const d = this.docs.find((x) => x.id === id && x.user_id === userId);
+    if (!d || d.doc_type_source !== "assistant") return false;
+    d.doc_type = docType;
+    return true;
+  }
+  async dealSide() {
+    return this.side;
+  }
+  async conditions(userId: string, dealFileId: string) {
+    return this.conds.filter((c) => c.user_id === userId && c.deal_file_id === dealFileId).map((c) => ({ ...c }));
+  }
+  async insertCondition(row: NewCondition) {
+    if (this.conds.some((c) => c.deal_file_id === row.deal_file_id && c.kind === row.kind && c.label === row.label)) {
+      return null;
+    }
+    const c: DealCondition = {
+      id: `cond-${++this.seq}`,
+      status: "open",
+      satisfied_by_document_id: null,
+      satisfied_on: null,
+      alert_sent_at: null,
+      created_at: NOW.toISOString(),
+      updated_at: NOW.toISOString(),
+      ...row,
+    };
+    this.conds.push(c);
+    return { ...c };
+  }
+  async updateCondition(userId: string, id: string, patch: Partial<DealCondition>) {
+    const c = this.conds.find((x) => x.id === id && x.user_id === userId);
+    if (!c) throw new Error("no condition");
+    Object.assign(c, patch);
+    return { ...c };
+  }
+  async readDocumentsOnFile(userId: string, dealFileId: string, exceptId: string) {
+    return this.docs
+      .filter((d) => d.user_id === userId && d.deal_file_id === dealFileId && d.id !== exceptId && d.read_status === "read")
+      .sort((a, b) => a.received_at.localeCompare(b.received_at))
+      .map((d) => ({
+        id: d.id,
+        doc_type: d.doc_type,
+        doc_type_source: d.doc_type_source,
+        doc_date: d.doc_date,
+        received_at: d.received_at,
+        reading: d.reading,
+      }));
+  }
+  async insertFlag(row: Omit<AssistantFlag, "id" | "status" | "created_at" | "updated_at">) {
+    if (this.flags.some((f) => f.user_id === row.user_id && f.kind === row.kind && f.title === row.title)) return null;
+    const f: AssistantFlag = { id: `flag-${++this.seq}`, status: "open", created_at: "", updated_at: "", ...row };
+    this.flags.push(f);
+    return f;
+  }
+}
+
+function doc(id: string, over: Partial<Doc> = {}): Doc {
+  return {
+    id,
+    user_id: USER,
+    deal_file_id: FILE,
+    doc_type: "other",
+    doc_type_source: "assistant",
+    file_name: `${id}.pdf`,
+    storage_path: `${USER}/${FILE}/${id}.pdf`,
+    mime_type: "application/pdf",
+    size_bytes: 1000,
+    read_status: "pending",
+    read_attempts: 0,
+    read_at: null,
+    summary: null,
+    doc_date: null,
+    received_at: "2026-03-01T12:00:00Z",
+    reading: null,
+    ...over,
+  };
+}
+
+function reading(over: Partial<DocumentReading>): DocumentReading {
+  return {
+    docType: "other",
+    summary: "A document.",
+    docDate: null,
+    acceptanceDate: null,
+    conditions: [],
+    satisfies: [],
+    changes: [],
+    ...over,
+  };
+}
+
+const APS = reading({
+  docType: "aps",
+  summary: "Agreement of Purchase and Sale for 10 Example Court, $400,000.",
+  docDate: "2026-03-01",
+  acceptanceDate: "2026-03-01",
+  conditions: [
+    {
+      kind: "inspection",
+      label: "Home inspection",
+      benefits: "buyer",
+      deadline: "2026-03-10",
+      deadlineText: "on or before March 10, 2026",
+      clauseQuote: "This offer is conditional upon a home inspection satisfactory to the Buyer.",
+    },
+    {
+      kind: "financing",
+      label: "Financing",
+      benefits: "buyer",
+      deadline: "2026-03-12",
+      deadlineText: "on or before March 12, 2026",
+      clauseQuote: "This offer is conditional upon the Buyer obtaining financing.",
+    },
+  ],
+});
+
+const WAIVER = reading({
+  docType: "fulfillment_waiver",
+  summary: "Fulfillment of the home inspection condition.",
+  docDate: "2026-03-08",
+  satisfies: [{ kind: "inspection", label: null, outcome: "fulfilled" }],
+});
+
+let db: FakeDb;
+let ledger: ReturnType<typeof fakeSupabase>;
+let readings: Map<string, DocumentReading | Error>;
+let read: ReturnType<typeof vi.fn>;
+let download: ReturnType<typeof vi.fn>;
+
+function deps(): ReadDocumentsDeps {
+  return {
+    admin: ledger.client,
+    db,
+    read: read as unknown as ReadDocumentsDeps["read"],
+    download: download as unknown as ReadDocumentsDeps["download"],
+    now: () => NOW,
+  };
+}
+
+/** The ai_run_writes rows the ledger recorder inserted. */
+function ledgerRows(): Record<string, unknown>[] {
+  return ledger.writes.filter((w) => w.table === "ai_run_writes").flatMap((w) => w.payload as Record<string, unknown>[]);
+}
+
+beforeEach(() => {
+  db = new FakeDb();
+  ledger = fakeSupabase({ ai_runs: [] });
+  readings = new Map();
+  download = vi.fn(async (path: string) => new TextEncoder().encode(path));
+  read = vi.fn(async (input: { fileName: string }) => {
+    const r = readings.get(input.fileName);
+    if (!r) throw new Error("no reading");
+    if (r instanceof Error) throw r;
+    return { reading: r, model: "test-model" };
+  });
+});
+
+describe("runDocumentReading", () => {
+  it("(a) reads a pending APS: two conditions, the document read, all in the ledger", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res).toEqual({ read: 1, failed: 0, skipped: 0, conditions: 2, capped: 0 });
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ mimeType: "application/pdf", side: "buyer", userId: USER }));
+    expect(db.conds.map((c) => [c.kind, c.label, c.deadline, c.status, c.source_document_id])).toEqual([
+      ["inspection", "Home inspection", "2026-03-10", "open", "aps-1"],
+      ["financing", "Financing", "2026-03-12", "open", "aps-1"],
+    ]);
+    const d = db.docs[0]!;
+    expect(d).toMatchObject({
+      read_status: "read",
+      read_attempts: 1,
+      read_at: NOW.toISOString(),
+      summary: APS.summary,
+      doc_date: "2026-03-01",
+      doc_type: "aps",
+    });
+    expect(d.reading).toEqual(APS);
+
+    const rows = ledgerRows();
+    expect(rows.map((r) => [r.table_name, r.action])).toEqual([
+      ["deal_documents", "update"],
+      ["deal_conditions", "insert"],
+      ["deal_conditions", "insert"],
+    ]);
+    expect(rows[0]).toMatchObject({
+      tool_call_id: "doc:aps-1:reading",
+      before_image: expect.objectContaining({ read_status: "pending", doc_type: "other" }),
+      after_image: expect.objectContaining({ read_status: "read", doc_type: "aps" }),
+    });
+    expect(rows[1]!.irreversible_reason).toBe(UNDO_EXCLUDED.deal_conditions);
+  });
+
+  it("(b) reading the same APS again keeps two conditions and their status", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    db.conds[0]!.status = "fulfilled";
+    db.conds[0]!.alert_sent_at = "2026-03-09T12:00:00Z";
+    Object.assign(db.docs[0]!, { read_status: "pending" });
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res.read).toBe(1);
+    expect(res.conditions).toBe(0);
+    expect(db.conds).toHaveLength(2);
+    expect(db.conds[0]).toMatchObject({ status: "fulfilled", alert_sent_at: "2026-03-09T12:00:00Z" });
+  });
+
+  it("an APS re-read with a new deadline updates it and clears alert_sent_at, keeping the status", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    db.conds[0]!.alert_sent_at = "2026-03-09T12:00:00Z";
+    Object.assign(db.docs[0]!, { read_status: "pending" });
+    const moved = structuredClone(APS);
+    moved.conditions[0]!.deadline = "2026-03-11";
+    readings.set("aps-1.pdf", moved);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds[0]).toMatchObject({ deadline: "2026-03-11", alert_sent_at: null, status: "open" });
+    expect(db.conds[1]!.deadline).toBe("2026-03-12");
+  });
+
+  it("(c) a waiver read before the APS closes the inspection condition once the APS is read", async () => {
+    db.docs.push(doc("waiver-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T11:00:00Z" }));
+    readings.set("waiver-1.pdf", WAIVER);
+    readings.set("aps-1.pdf", APS);
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res.read).toBe(2);
+    const insp = db.conds.find((c) => c.kind === "inspection")!;
+    expect(insp).toMatchObject({ status: "fulfilled", satisfied_by_document_id: "waiver-1", satisfied_on: "2026-03-08" });
+    expect(db.conds.find((c) => c.kind === "financing")!.status).toBe("open");
+  });
+
+  it("a waiver read after the APS closes the matching open condition; label matches ignore case", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("waiver-1", { received_at: "2026-03-01T11:00:00Z" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set(
+      "waiver-1.pdf",
+      reading({ docType: "fulfillment_waiver", docDate: null, satisfies: [{ kind: "financing", label: "FINANCING", outcome: "waived" }] }),
+    );
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.find((c) => c.kind === "financing")).toMatchObject({
+      status: "waived",
+      satisfied_by_document_id: "waiver-1",
+      satisfied_on: "2026-03-05",
+    });
+    expect(db.conds.find((c) => c.kind === "inspection")!.status).toBe("open");
+    const waiverRows = ledgerRows().filter((r) => r.tool_call_id === "doc:waiver-1:reading");
+    expect(waiverRows.map((r) => [r.table_name, r.action])).toEqual([
+      ["deal_documents", "update"],
+      ["deal_conditions", "update"],
+    ]);
+  });
+
+  it("(d) a type the agent chose stays, and decides what the read does: an offer writes no conditions", async () => {
+    db.docs.push(doc("aps-1", { doc_type: "offer", doc_type_source: "user" }));
+    readings.set("aps-1.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.docs[0]!.doc_type).toBe("offer");
+    expect(db.docs[0]!.read_status).toBe("read");
+    expect(db.docs[0]!.summary).toBe(APS.summary);
+    expect(db.conds).toHaveLength(0);
+  });
+
+  it("a document the agent typed as an APS writes the conditions the model read", async () => {
+    db.docs.push(doc("aps-1", { doc_type: "aps", doc_type_source: "user" }));
+    readings.set("aps-1.pdf", { ...APS, docType: "offer" });
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.docs[0]!.doc_type).toBe("aps");
+    expect(db.conds).toHaveLength(2);
+  });
+
+  it("a document the agent typed as other, read as a waiver, closes nothing", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("note-1", { received_at: "2026-03-01T11:00:00Z", doc_type: "other", doc_type_source: "user" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set("note-1.pdf", WAIVER);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.docs[1]).toMatchObject({ doc_type: "other", read_status: "read" });
+    expect(db.conds.every((c) => c.status === "open")).toBe(true);
+  });
+
+  it("a stored waiver reading on a document the agent typed as other closes nothing when the APS is read", async () => {
+    db.docs.push(doc("note-1", { received_at: "2026-03-01T10:00:00Z", doc_type: "other", doc_type_source: "user" }));
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T11:00:00Z" }));
+    readings.set("note-1.pdf", WAIVER);
+    readings.set("aps-1.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds).toHaveLength(2);
+    expect(db.conds.every((c) => c.status === "open")).toBe(true);
+  });
+
+  it("a document the agent typed as an amendment, read as an APS, takes the amendment path", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("amend-1", { received_at: "2026-03-02T10:00:00Z", doc_type: "amendment", doc_type_source: "user" }));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 1 });
+    readings.set(
+      "amend-1.pdf",
+      reading({
+        docType: "aps",
+        conditions: [{ ...APS.conditions[1]!, label: "Mortgage", deadline: "2026-03-30" }],
+        changes: [
+          { kind: "inspection", label: "Home inspection", field: "deadline", from: "2026-03-10", to: "2026-03-14", quote: "Extended to March 14." },
+        ],
+      }),
+    );
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 1 });
+
+    expect(db.docs[1]!.doc_type).toBe("amendment");
+    // Its change is applied, with its flag.
+    expect(db.conds.find((c) => c.kind === "inspection")!.deadline).toBe("2026-03-14");
+    expect(db.flags).toHaveLength(1);
+    // Its condition matches by label only (an amendment adds), never the APS's financing row by kind alone.
+    expect(db.conds.find((c) => c.label === "Financing")!.deadline).toBe("2026-03-12");
+    expect(db.conds.find((c) => c.label === "Mortgage")).toMatchObject({ source_document_id: "amend-1", deadline: "2026-03-30" });
+  });
+
+  it("a stored amendment the agent typed as such re-applies when the APS is read, though the model read it as other", async () => {
+    db.docs.push(doc("amend-1", { received_at: "2026-03-01T10:00:00Z", doc_type: "amendment", doc_type_source: "user" }));
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T11:00:00Z" }));
+    readings.set("amend-1.pdf", {
+      ...reading({ docType: "other" }),
+      changes: [
+        { kind: "inspection", label: "Home inspection", field: "deadline", from: "2026-03-10", to: "2026-03-14", quote: "Extended." },
+      ],
+    });
+    readings.set("aps-1.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.find((c) => c.kind === "inspection")!.deadline).toBe("2026-03-14");
+  });
+
+  it("(e) a Word document is skipped without a model call", async () => {
+    db.docs.push(
+      doc("word-1", {
+        file_name: "notes.docx",
+        mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      }),
+    );
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res).toMatchObject({ read: 0, skipped: 1 });
+    expect(read).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+    expect(db.docs[0]).toMatchObject({ read_status: "skipped", read_at: NOW.toISOString() });
+  });
+
+  it("reads an upper-case MIME; skips images over 5 MB and PDFs over 20 MB", async () => {
+    db.docs.push(doc("photo-ok", { mime_type: "IMAGE/JPEG", file_name: "photo-ok.jpg", size_bytes: 4 * 1024 * 1024 }));
+    db.docs.push(doc("photo-big", { mime_type: "image/png", size_bytes: 5 * 1024 * 1024 + 1 }));
+    db.docs.push(doc("pdf-big", { size_bytes: 20 * 1024 * 1024 + 1 }));
+    readings.set("photo-ok.jpg", reading({ docType: "other" }));
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res).toMatchObject({ read: 1, skipped: 2 });
+    expect(db.docs.map((d) => d.read_status)).toEqual(["read", "skipped", "skipped"]);
+  });
+
+  it("(f) a read that throws three times across three runs ends failed", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    db.docs.push(doc("bad-1"));
+    readings.set("bad-1.pdf", new Error("model down"));
+
+    const runs = [];
+    for (let i = 0; i < 4; i++) runs.push(await runDocumentReading(deps(), { deadlineMs: DEADLINE }));
+
+    expect(runs.map((r) => r.failed)).toEqual([1, 1, 1, 0]);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(db.docs[0]).toMatchObject({ read_status: "failed", read_attempts: 3 });
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it("(g) an amendment moves the inspection deadline, clears alert_sent_at and raises one flag", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("amend-1", { received_at: "2026-03-02T10:00:00Z", file_name: "amend-1.pdf" }));
+    readings.set("aps-1.pdf", APS);
+    const amendment = reading({
+      docType: "amendment",
+      docDate: "2026-03-04",
+      changes: [
+        {
+          kind: "inspection",
+          label: "Home inspection",
+          field: "deadline",
+          from: "2026-03-10",
+          to: "2026-03-14",
+          quote: "The home inspection condition is extended to March 14, 2026.",
+        },
+      ],
+    });
+    readings.set("amend-1.pdf", amendment);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 1 });
+    db.conds[0]!.alert_sent_at = "2026-03-04T12:00:00Z";
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 1 });
+
+    expect(db.conds.find((c) => c.kind === "inspection")).toMatchObject({ deadline: "2026-03-14", alert_sent_at: null });
+    expect(db.flags).toHaveLength(1);
+    expect(db.flags[0]).toMatchObject({
+      kind: "document_change",
+      deal_file_id: FILE,
+      mail_message_id: null,
+      title: "Home inspection deadline moved from 10 Mar 2026 to 14 Mar 2026 on amend-1.pdf",
+      details: {
+        documentId: "amend-1",
+        fileName: "amend-1.pdf",
+        quote: "The home inspection condition is extended to March 14, 2026.",
+      },
+    });
+    const amendRows = ledgerRows().filter((r) => r.tool_call_id === "doc:amend-1:reading");
+    expect(amendRows.map((r) => r.table_name)).toEqual(["deal_documents", "deal_conditions", "assistant_flags"]);
+
+    // Read again: the deadline already matches, so no second flag.
+    Object.assign(db.docs[1]!, { read_status: "pending" });
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 1 });
+    expect(db.flags).toHaveLength(1);
+  });
+
+  it("an amendment listing the moved condition in both changes and conditions raises one flag", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("amend-1", { received_at: "2026-03-02T10:00:00Z" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set(
+      "amend-1.pdf",
+      reading({
+        docType: "amendment",
+        conditions: [{ ...APS.conditions[0]!, deadline: "2026-03-14", deadlineText: "on or before March 14, 2026" }],
+        changes: [
+          { kind: "inspection", label: "Home inspection", field: "deadline", from: "2026-03-10", to: "2026-03-14", quote: "Extended to March 14." },
+        ],
+      }),
+    );
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.flags).toHaveLength(1);
+    expect(db.flags[0]!.title).toBe("Home inspection deadline moved from 10 Mar 2026 to 14 Mar 2026 on amend-1.pdf");
+    expect(db.conds).toHaveLength(2);
+    expect(db.conds[0]).toMatchObject({ deadline: "2026-03-14", deadline_text: "on or before March 14, 2026" });
+  });
+
+  it("a condition whose label differs only in case updates the existing row", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    Object.assign(db.docs[0]!, { read_status: "pending" });
+    const recased = structuredClone(APS);
+    recased.conditions[0]!.label = "HOME INSPECTION";
+    recased.conditions[0]!.deadline = "2026-03-11";
+    readings.set("aps-1.pdf", recased);
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res.conditions).toBe(0);
+    expect(db.conds).toHaveLength(2);
+    expect(db.conds[0]).toMatchObject({ label: "Home inspection", deadline: "2026-03-11" });
+  });
+
+  it("a type the agent picks while the model reads stays theirs; the read still lands", async () => {
+    db.docs.push(doc("aps-1", { doc_type: "other", doc_type_source: "assistant" }));
+    read.mockImplementationOnce(async () => {
+      Object.assign(db.docs[0]!, { doc_type: "offer", doc_type_source: "user" });
+      return { reading: APS, model: "test-model" };
+    });
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res.read).toBe(1);
+    expect(db.docs[0]).toMatchObject({ doc_type: "offer", doc_type_source: "user", read_status: "read", summary: APS.summary });
+    expect(db.conds).toHaveLength(2);
+    expect(ledgerRows()[0]!.after_image).toMatchObject({ doc_type: "other", read_status: "read" });
+  });
+
+  it("a reading of other never retypes a document", async () => {
+    db.docs.push(doc("aps-1", { doc_type: "aps", doc_type_source: "assistant" }));
+    readings.set("aps-1.pdf", reading({ docType: "other" }));
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res.read).toBe(1);
+    expect(db.docs[0]).toMatchObject({ doc_type: "aps", read_status: "read" });
+  });
+
+  it("(h) at the daily cap nothing is read and the document waits", async () => {
+    db.readsTodayCount = 60;
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res).toEqual({ read: 0, failed: 0, skipped: 0, conditions: 0, capped: 1 });
+    expect(read).not.toHaveBeenCalled();
+    expect(db.docs[0]!.read_status).toBe("pending");
+    // Counted from the start of the Atlantic day (AST, UTC-4).
+    expect(db.readsSinceArgs[0]).toBe("2026-03-05T04:00:00.000Z");
+  });
+
+  it("counts reads made in this run toward the cap", async () => {
+    db.readsTodayCount = 59;
+    db.docs.push(doc("a", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("b", { received_at: "2026-03-01T11:00:00Z" }));
+    readings.set("a.pdf", reading({}));
+    readings.set("b.pdf", reading({}));
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res).toMatchObject({ read: 1, capped: 1 });
+  });
+
+  it("reads at most `batch` documents, oldest first, and stops past the deadline", async () => {
+    for (const [i, id] of ["d1", "d2", "d3", "d4"].entries()) {
+      db.docs.push(doc(id, { received_at: `2026-03-0${i + 1}T10:00:00Z` }));
+      readings.set(`${id}.pdf`, reading({}));
+    }
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    expect(res.read).toBe(3);
+    expect(db.docs.map((d) => d.read_status)).toEqual(["read", "read", "read", "pending"]);
+
+    const late = await runDocumentReading(deps(), { deadlineMs: NOW.getTime() - 1 });
+    expect(late.read).toBe(0);
+    expect(db.docs[3]!.read_status).toBe("pending");
+  });
+
+  it("never throws when a document's conditions fail to save; the document is retried", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+    db.insertCondition = async () => {
+      throw new Error("db down");
+    };
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res).toMatchObject({ read: 0, failed: 1 });
+    expect(db.docs[0]).toMatchObject({ read_status: "pending", read_attempts: 1 });
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  // ── Amendments read before the APS ──
+
+  const amendment = (to: string, docDate: string | null, label: string | null = "Home inspection") =>
+    reading({
+      docType: "amendment",
+      docDate,
+      changes: [{ kind: "inspection", label, field: "deadline", from: "2026-03-10", to, quote: `Extended to ${to}.` }],
+    });
+
+  it("an amendment read before the APS still moves the APS's deadline, with no flag", async () => {
+    db.docs.push(doc("amend-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T11:00:00Z" }));
+    readings.set("amend-1.pdf", amendment("2026-03-14", "2026-03-04"));
+    readings.set("aps-1.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.find((c) => c.kind === "inspection")).toMatchObject({ deadline: "2026-03-14", alert_sent_at: null });
+    expect(db.conds.find((c) => c.kind === "financing")!.deadline).toBe("2026-03-12");
+    expect(db.flags).toHaveLength(0);
+  });
+
+  it("amendments re-apply oldest document date first, so the latest wins", async () => {
+    // Received newest first: the later amendment (6 Mar) arrived before the earlier one (4 Mar).
+    db.docs.push(doc("amend-late", { received_at: "2026-03-01T09:00:00Z" }));
+    db.docs.push(doc("amend-early", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T11:00:00Z" }));
+    readings.set("amend-late.pdf", amendment("2026-03-20", "2026-03-06"));
+    readings.set("amend-early.pdf", amendment("2026-03-14", "2026-03-04"));
+    readings.set("aps-1.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.find((c) => c.kind === "inspection")!.deadline).toBe("2026-03-20");
+    expect(db.flags).toHaveLength(0);
+  });
+
+  it("an APS read again after an amendment keeps the amended deadline and its sent alert", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("amend-1", { received_at: "2026-03-02T10:00:00Z" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set("amend-1.pdf", amendment("2026-03-14", "2026-03-04"));
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    expect(db.flags).toHaveLength(1);
+    const insp = db.conds.find((c) => c.kind === "inspection")!;
+    insp.alert_sent_at = "2026-03-13T12:00:00Z";
+    Object.assign(db.docs[0]!, { read_status: "pending", read_attempts: 0 });
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.find((c) => c.kind === "inspection")).toMatchObject({
+      deadline: "2026-03-14",
+      alert_sent_at: "2026-03-13T12:00:00Z",
+    });
+    expect(db.flags).toHaveLength(1);
+  });
+
+  // ── Matching by kind alone ──
+
+  it("an APS re-read with a different label for the only condition of its kind updates that row", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    Object.assign(db.docs[0]!, { read_status: "pending" });
+    const relabelled = structuredClone(APS);
+    relabelled.conditions[0]!.label = "Inspection";
+    relabelled.conditions[0]!.deadline = "2026-03-11";
+    readings.set("aps-1.pdf", relabelled);
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res.conditions).toBe(0);
+    expect(db.conds).toHaveLength(2);
+    expect(db.conds[0]).toMatchObject({ kind: "inspection", label: "Home inspection", deadline: "2026-03-11" });
+  });
+
+  it("two conditions of the same kind are never matched by kind alone", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    Object.assign(db.docs[0]!, { read_status: "pending" });
+    const two = structuredClone(APS);
+    two.conditions[0]!.label = "Inspection";
+    two.conditions.push({ ...two.conditions[0]!, label: "Pest inspection" });
+    readings.set("aps-1.pdf", two);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.filter((c) => c.kind === "inspection").map((c) => c.label)).toEqual([
+      "Home inspection",
+      "Inspection",
+      "Pest inspection",
+    ]);
+  });
+
+  // ── Time left in the run ──
+
+  it("does not start a read with less than 90 seconds left", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+
+    const res = await runDocumentReading(deps(), { deadlineMs: NOW.getTime() + 89_000 });
+
+    expect(res).toEqual({ read: 0, failed: 0, skipped: 0, conditions: 0, capped: 0 });
+    expect(read).not.toHaveBeenCalled();
+    expect(db.docs[0]).toMatchObject({ read_status: "pending", read_attempts: 0 });
+  });
+
+  it("a read cut off by the deadline counts as an attempt when it started with a minute or more left", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    db.docs.push(doc("slow-1"));
+    let clock = NOW.getTime();
+    read.mockImplementationOnce(async () => {
+      clock = NOW.getTime() + 120_000;
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    });
+
+    const res = await runDocumentReading(
+      { ...deps(), now: () => new Date(clock) },
+      { deadlineMs: NOW.getTime() + 100_000 },
+    );
+
+    expect(res.failed).toBe(1);
+    expect(db.docs[0]).toMatchObject({ read_status: "pending", read_attempts: 1 });
+    vi.mocked(console.warn).mockRestore();
+  });
+});
