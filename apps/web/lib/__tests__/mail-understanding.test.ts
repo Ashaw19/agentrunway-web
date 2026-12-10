@@ -124,6 +124,28 @@ describe("validateUnderstanding", () => {
     expect(keep({ kind: "deposit_amount", value: "none", quote: "offer of $350,000" })).toBe(false);
   });
 
+  it("matches amounts as whole numbers, not digit substrings", () => {
+    const keepIn = (body: string, value: string, quote: string) =>
+      validateUnderstanding(base({ facts: [{ kind: "price", value, quote }] }), body, candidates, []).facts.length === 1;
+    expect(keepIn("an offer of $350,000 today", "$35,000", "offer of $350,000")).toBe(false);
+    expect(keepIn("2 bedrooms, offer $350,000", "$235,000", "2 bedrooms, offer $350,000")).toBe(false);
+    expect(keepIn("2 bedrooms, offer $350,000", "1", "2 bedrooms, offer $350,000")).toBe(false);
+    expect(keepIn("offer of $350,000 firm", "$350,000.00", "offer of $350,000")).toBe(true);
+    expect(keepIn("offer of $350,000.00 firm", "350000", "offer of $350,000.00")).toBe(true);
+
+    const receipt = (total: string, hst: string | null, quote: string) =>
+      validateUnderstanding(
+        base({ receipt: { vendor: "Shop", total, hst, businessOrPersonal: "business", quote } }),
+        `Receipt\n${quote}\nThanks`,
+        candidates,
+        [],
+      ).receipt;
+    expect(receipt("$10", null, "Total: $10.50")).toBeNull();
+    expect(receipt("$10.50", null, "Total: $10.50")).not.toBeNull();
+    expect(receipt("$104.65", "13.65", "HST $13.65 included, total $104.65")).not.toBeNull();
+    expect(receipt("$104.65", "13.65", "HST $13.65 included")).toBeNull();
+  });
+
   it("drops quotes shorter than 8 characters", () => {
     const out = validateUnderstanding(
       base({ facts: [{ kind: "other", value: "x", quote: "a" }] }),

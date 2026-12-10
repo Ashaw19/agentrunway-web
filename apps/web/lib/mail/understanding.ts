@@ -304,15 +304,27 @@ const MIN_QUOTE_LENGTH = 8;
 const AMOUNT_KINDS = new Set(["price", "deposit_amount"]);
 const DATE_KINDS = new Set(["closing_date", "possession_date", "condition_date", "deposit_date"]);
 
-function digitsOf(s: string): string {
-  return s.replace(/[^0-9.]/g, "");
+const NUMBER_TOKEN = /\d[\d,]*(?:\.\d+)?/g;
+
+/** "350,000.00" -> "350000"; "010.50" -> "10.50"; "0" stays "0". */
+function normNumber(tok: string): string {
+  const n = tok.replace(/,/g, "").replace(/\.0{1,2}$/, "");
+  return n.replace(/^0+(?=\d)/, "");
 }
 
-/** The amount's digits (a trailing ".00" ignored) appear in the quote's digits. */
+function numberTokens(s: string): string[] {
+  return (s.match(NUMBER_TOKEN) ?? []).map(normNumber);
+}
+
+/**
+ * The amount equals one whole number in the quote. The value must hold
+ * exactly one number ("$350,000.00", "CAD 350,000"); "$35,000" does not
+ * match "$350,000" and "$10" does not match "$10.50".
+ */
 function amountInQuote(value: string, quote: string): boolean {
-  const v = digitsOf(value).replace(/\.00$/, "").replace(/\.$/, "");
-  if (!/\d/.test(v)) return false;
-  return digitsOf(quote).includes(v);
+  const v = numberTokens(value.replace(/[\s$\u00a2\u00a3\u20ac]/g, ""));
+  if (v.length !== 1) return false;
+  return numberTokens(quote).includes(v[0]!);
 }
 
 /** A real calendar date written YYYY-MM-DD. */
