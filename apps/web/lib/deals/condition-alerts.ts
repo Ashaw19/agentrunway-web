@@ -19,7 +19,7 @@ import { CONDITION_KIND_LABELS, deadlineLabel } from "@agent-runway/core/lib/dea
 import { addDaysISO, atlanticISODate, atlanticWallClock } from "@agent-runway/core/lib/local-date";
 import type { DealCondition } from "@agent-runway/core/types/database";
 import type { createAlert } from "@/lib/microsoft/alert-calendar";
-import { agreementCandidates, type CandidateDocument } from "./agreement-candidates";
+import { agreementCandidates, CANDIDATE_COLUMNS, type CandidateDocument } from "./agreement-candidates";
 import { eligibleAmendments, governingAgreement } from "./governing-agreement";
 
 /** The earliest alert time: 5 minutes from now, so the phone still pops it. */
@@ -90,15 +90,16 @@ async function dealInfo(admin: SupabaseClient, userId: string, dealFileId: strin
 
 /**
  * The documents a deal file's alerts may come from: its governing agreement
- * and that agreement's eligible amendments, from the file's read documents.
+ * and that agreement's eligible amendments, from the same documents the read queue weighs (read, or failed with the
+ * reading it kept).
  */
 async function alertableDocuments(admin: SupabaseClient, userId: string, dealFileId: string): Promise<Set<string>> {
   const { data, error } = await admin
     .from("deal_documents")
-    .select("id, doc_type, doc_type_source, doc_date, received_at, reading")
+    .select(CANDIDATE_COLUMNS)
     .eq("user_id", userId)
     .eq("deal_file_id", dealFileId)
-    .eq("read_status", "read");
+    .in("read_status", ["read", "failed"]);
   if (error) throw new Error(`deal_documents: ${error.message}`);
   const candidates = agreementCandidates((data ?? []) as CandidateDocument[]);
   const governing = governingAgreement(candidates);

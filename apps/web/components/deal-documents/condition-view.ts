@@ -5,6 +5,7 @@
 import { docTypeLabel } from "@agent-runway/core/lib/deal-documents/checklist";
 import type { ConditionRow } from "@agent-runway/core/lib/deal-documents/conditions";
 import type { DealDocument } from "@agent-runway/core/types/database";
+import { countsForAgreement, effectiveDocType } from "@/lib/deals/agreement-candidates";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -49,7 +50,7 @@ export const NO_SIGNED_APS_LINE = "No signed Agreement of Purchase and Sale on f
 /** Shown when no signed agreement governs but an Agreement of Purchase and Sale has been read. */
 export function noSignedApsLine(governing: object | null, documents: DealDocument[]): string | null {
   if (governing) return null;
-  return documents.some((d) => d.doc_type === "aps" && d.read_status === "read") ? NO_SIGNED_APS_LINE : null;
+  return documents.some((d) => countsForAgreement(d) && effectiveDocType(d, d.reading?.docType) === "aps") ? NO_SIGNED_APS_LINE : null;
 }
 
 /** Under a document's name: "Reading…" while it waits, else its one-line summary, else nothing. */

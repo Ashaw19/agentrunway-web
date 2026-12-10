@@ -57,7 +57,10 @@ import type {
 import { recordAssistantWrites, type AssistantWrite } from "../mail/assistant-writes";
 import { dayLabel } from "../mail/deal-flags";
 import { READABLE_MIME, readDealDocument, type DocumentReading } from "./document-reader";
+import { agreementCandidate, countsForAgreement, effectiveDocType, isoDateOrNull } from "./agreement-candidates";
 import { eligibleAmendments, governingAgreement, type AgreementCandidate } from "./governing-agreement";
+
+export { effectiveDocType };
 
 const BUCKET = "deal-documents";
 const MAX_ATTEMPTS = 3;
@@ -287,19 +290,6 @@ const KINDS = new Set<string>(DEAL_CONDITION_KINDS);
 type Satisfy = DocumentReading["satisfies"][number];
 type Change = DocumentReading["changes"][number];
 
-/**
- * What a document is for its conditions: the type the agent chose when they
- * chose one, else the type the model read, except that a reading of "other"
- * leaves the type the document was filed with (it never retypes to other).
- */
-export function effectiveDocType(
-  doc: Pick<DealDocument, "doc_type" | "doc_type_source">,
-  readType: unknown,
-): string {
-  if (doc.doc_type_source === "user") return doc.doc_type;
-  return typeof readType === "string" && readType !== OTHER_DOC_TYPE ? readType : doc.doc_type;
-}
-
 /** The type of another read document on the file, by the same rule. */
 const storedType = (o: StoredReading) => effectiveDocType(o, o.reading?.docType);
 
@@ -336,8 +326,6 @@ function storedChanges(o: StoredReading): Change[] {
 
 type ReadingCondition = DocumentReading["conditions"][number];
 const BENEFITS = new Set<string>(["buyer", "seller", "both"]);
-const isoDateOrNull = (v: unknown): string | null =>
-  typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null;
 
 /** The conditions list of a stored reading of an APS or an amendment, else []. */
 function storedConditions(o: StoredReading): ReadingCondition[] {
@@ -367,24 +355,6 @@ type OnFile = {
   conditions: ReadingCondition[];
   changes: Change[];
 };
-
-/** The governing choice's view of a document. A reading without coSigned (an older one) is unsigned. */
-function agreementCandidate(
-  id: string,
-  type: string,
-  reading: Record<string, unknown> | null,
-  docDate: string | null,
-  receivedAt: string,
-): AgreementCandidate {
-  return {
-    documentId: id,
-    type,
-    coSigned: reading?.coSigned === true,
-    acceptanceDate: isoDateOrNull(reading?.acceptanceDate),
-    docDate: isoDateOrNull(docDate),
-    receivedAt,
-  };
-}
 
 // ── Runner ──────────────────────────────────────────────────────────────────
 
@@ -590,11 +560,19 @@ async function recomputeConditions(
   const waiting = (o: StoredReading) =>
     o.read_status === "pending" && (storedType(o) === "aps" || storedType(o) === "amendment");
   if (stored.some(waiting)) return 0;
-  const others = stored.filter((o) => o.read_status !== "pending");
+  const others = stored.filter(countsForAgreement);
   const conds = await db.conditions(userId, doc.deal_file_id);
   const self: OnFile = {
     id: doc.id,
-    candidate: agreementCandidate(doc.id, docType, reading, reading.docDate, doc.received_at),
+    candidate: agreementCandidate({
+      id: doc.id,
+      doc_type: docType,
+      doc_type_source: "user",
+      reading: reading as unknown as Record<string, unknown>,
+      doc_date: reading.docDate,
+      received_at: doc.received_at,
+      read_status: "read",
+    }),
     conditions: docType === "aps" || docType === "amendment" ? reading.conditions : [],
     changes: docType === "amendment" ? reading.changes : [],
   };
@@ -602,7 +580,7 @@ async function recomputeConditions(
     self,
     ...others.map((o): OnFile => ({
       id: o.id,
-      candidate: agreementCandidate(o.id, storedType(o), o.reading, o.doc_date, o.received_at),
+      candidate: agreementCandidate(o),
       conditions: storedConditions(o),
       changes: storedChanges(o),
     })),

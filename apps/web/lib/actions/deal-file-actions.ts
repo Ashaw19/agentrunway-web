@@ -102,7 +102,7 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
     if (docs.error || parties.error) return FAILED("load the deal file");
 
     const documents = (docs.data ?? []) as DealDocument[];
-    const governingDoc = governingAgreement(agreementCandidates(documents.filter((d) => d.read_status === "read")));
+    const governingDoc = governingAgreement(agreementCandidates(documents));
     const governing = governingDoc
       ? { documentId: governingDoc.documentId, acceptanceDate: governingDoc.acceptanceDate }
       : null;
