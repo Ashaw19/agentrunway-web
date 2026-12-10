@@ -40,6 +40,12 @@ async function graphError(label: string, res: Response): Promise<Error> {
   return err;
 }
 
+/**
+ * Immutable ids stay the same when a message moves folders, so the stored
+ * graph_id and the attachment lookups keep pointing at the same message.
+ */
+const IMMUTABLE_ID = 'IdType="ImmutableId"';
+
 const FOLDER_PATH: Record<MailFolder, string> = { inbox: "inbox", sent: "sentitems" };
 
 export async function deltaPage(
@@ -57,7 +63,7 @@ export async function deltaPage(
     method: "GET",
     headers: {
       Authorization: `Bearer ${accessToken}`,
-      Prefer: 'outlook.body-content-type="text", odata.maxpagesize=50',
+      Prefer: `outlook.body-content-type="text", odata.maxpagesize=50, ${IMMUTABLE_ID}`,
     },
   });
   if (!res.ok) throw await graphError("Outlook mail delta", res);
@@ -79,7 +85,7 @@ export async function listAttachments(
 ): Promise<GraphAttachmentMeta[]> {
   const res = await fetch(
     `${GRAPH}/me/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,contentType,size,isInline`,
-    { method: "GET", headers: { Authorization: `Bearer ${accessToken}` } }
+    { method: "GET", headers: { Authorization: `Bearer ${accessToken}`, Prefer: IMMUTABLE_ID } }
   );
   if (!res.ok) throw await graphError("Outlook attachments", res);
   const json = (await res.json()) as { value?: GraphAttachmentMeta[] };
@@ -102,6 +108,17 @@ function addresses(list?: GraphRecipient[]): string[] {
     .filter((a): a is string => !!a);
 }
 
+/**
+ * Cut to at most `max` UTF-16 units without leaving half of a surrogate pair
+ * (an emoji split at the cut would store an invalid character).
+ */
+export function trimBody(s: string, max: number = MAX_BODY_CHARS): string {
+  if (s.length <= max) return s;
+  const code = s.charCodeAt(max - 1);
+  const end = code >= 0xd800 && code <= 0xdbff ? max - 1 : max;
+  return s.slice(0, end);
+}
+
 export function toStoredMessage(
   m: GraphMessage,
   folder: MailFolder
@@ -120,7 +137,7 @@ export function toStoredMessage(
     cc_addresses: addresses(m.ccRecipients),
     subject: stripControlChars(m.subject ?? null),
     received_at: m.receivedDateTime,
-    body_text: m.body?.content != null ? stripControlChars(m.body.content).slice(0, MAX_BODY_CHARS) : null,
+    body_text: m.body?.content != null ? trimBody(stripControlChars(m.body.content)) : null,
     has_attachments: m.hasAttachments ?? false,
   };
 }

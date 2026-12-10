@@ -23,7 +23,7 @@ describe("deltaPage", () => {
     expect(decoded).toContain("/mailFolders/inbox/messages/delta");
     expect(decoded).toMatch(/\$filter=receivedDateTime ge 2026-12-10T12:00:00(\.000)?Z/);
     expect(decoded).toContain("$select=id,conversationId,subject,from,toRecipients,ccRecipients,receivedDateTime,hasAttachments,body");
-    expect(init.headers.Prefer).toBe('outlook.body-content-type="text", odata.maxpagesize=50');
+    expect(init.headers.Prefer).toBe('outlook.body-content-type="text", odata.maxpagesize=50, IdType="ImmutableId"');
     expect(init.headers.Authorization).toBe("Bearer tok");
     expect(out.deltaLink).toBe("https://graph/d1");
     expect(out.nextLink).toBeUndefined();
@@ -65,6 +65,19 @@ describe("listAttachments", () => {
     expect(String(f.mock.calls[0][0])).toContain("/me/messages/msg%2F1/attachments?$select=id,name,contentType,size,isInline");
     expect(out).toHaveLength(1);
   });
+  it("asks for immutable ids, like the delta call", async () => {
+    const f = mockFetch({ value: [] });
+    await listAttachments("tok", "m1");
+    expect(f.mock.calls[0][1].headers.Prefer).toBe('IdType="ImmutableId"');
+  });
+});
+
+describe("deltaPage on a saved link", () => {
+  it("still sends the immutable-id Prefer header", async () => {
+    const f = mockFetch({ value: [] });
+    await deltaPage("tok", { folder: "inbox", deltaLink: "https://graph/saved" });
+    expect(f.mock.calls[0][1].headers.Prefer).toContain('IdType="ImmutableId"');
+  });
 });
 
 describe("toStoredMessage", () => {
@@ -99,6 +112,15 @@ describe("toStoredMessage", () => {
     expect(s.subject).toBe("Offer");
     expect(s.from_name).toBe("Pat");
     expect(s.body_text).toBe("ab\tc\r\nde");
+  });
+  it("never splits a surrogate pair when trimming the body", () => {
+    // 19999 plain characters, then an emoji (two UTF-16 units) across the cut.
+    const content = "x".repeat(19999) + "\u{1F600}" + "tail";
+    const s = toStoredMessage({ ...base, body: { contentType: "text", content } }, "inbox");
+    const last = s.body_text!.charCodeAt(s.body_text!.length - 1);
+    expect(last >= 0xd800 && last <= 0xdbff).toBe(false);
+    expect(s.body_text!.length).toBeLessThanOrEqual(20000);
+    expect(s.body_text).toBe("x".repeat(19999));
   });
   it("handles missing fields", () => {
     const s = toStoredMessage({ id: "g2", receivedDateTime: "2026-12-10T10:00:00Z" }, "sent");
