@@ -7,7 +7,9 @@
  * Only the governing agreement writes conditions: the read, co-signed APS
  * with the latest acceptance date (governing-agreement.ts). Reading an APS,
  * an amendment or an offer works the deal file's conditions out again from
- * every read document on it, because mail arrives in any order:
+ * every document on it with a reading, because mail arrives in any order.
+ * Each condition's final state is built in memory first, then written in at
+ * most one update, only where it differs from the row:
  *   1. the governing APS's conditions, one row per (deal file, kind, label);
  *      a row already there is carried: it keeps its status, and its source
  *      moves to the governing APS. A condition matches by kind and label in
@@ -16,12 +18,17 @@
  *   2. the eligible amendments (co-signed, dated on or after the governing
  *      acceptance), oldest first: the conditions they add and the deadlines
  *      they move. Only the amendment just read raises document_change flags;
- *   3. every waiver on the file again;
- *   4. every other condition becomes "replaced". Nothing is ever deleted.
+ *   3. every other condition becomes "replaced". Nothing is ever deleted;
+ *   4. the waivers dated on or after the governing acceptance, again.
  * With no governing APS on the file, every condition is "replaced". A
  * replaced condition the governing APS or an amendment lists again opens
  * again, and its waivers close it again. A Fulfillment and/or Waiver closes
  * the open conditions it names.
+ *
+ * While an APS or an amendment on the file that was read before waits to be
+ * read again (00206 re-queued them all), its reading is out of date, so the
+ * conditions are left as they are; the last of them to be read works them
+ * out once. A document whose re-read failed counts with its stored reading.
  *
  * What a read does follows the document's type: the one the agent chose when
  * they chose one (doc_type_source "user"), else the one the model read. A
@@ -82,9 +89,10 @@ export type NewCondition = Pick<
 
 export type NewFlag = Omit<AssistantFlag, "id" | "status" | "created_at" | "updated_at">;
 
-/** A read document on the file and the reading stored with it. */
+/** A document on the file with a stored reading: read, or waiting or failed to be read again. */
 export type StoredReading = {
   id: string;
+  read_status: DealDocument["read_status"];
   doc_type: string;
   doc_type_source: DealDocument["doc_type_source"];
   doc_date: string | null;
@@ -108,7 +116,10 @@ export interface ReadDocumentsDb {
   /** Null when the (deal file, kind, label) row already exists. */
   insertCondition(row: NewCondition): Promise<DealCondition | null>;
   updateCondition(userId: string, id: string, patch: Partial<DealCondition>): Promise<DealCondition>;
-  /** The file's other read documents, oldest received first, with their stored readings. */
+  /**
+   * The file's other documents with a stored reading, oldest received first:
+   * read ones, and pending or failed ones that were read before.
+   */
   readDocumentsOnFile(userId: string, dealFileId: string, exceptId: string): Promise<StoredReading[]>;
   /** Null when the same flag is already there. */
   insertFlag(row: NewFlag): Promise<AssistantFlag | null>;
@@ -238,10 +249,11 @@ export function supabaseReadDocumentsDb(admin: SupabaseClient): ReadDocumentsDb 
     async readDocumentsOnFile(userId, dealFileId, exceptId) {
       const { data, error } = await admin
         .from("deal_documents")
-        .select("id, doc_type, doc_type_source, doc_date, reading, received_at")
+        .select("id, read_status, doc_type, doc_type_source, doc_date, reading, received_at")
         .eq("user_id", userId)
         .eq("deal_file_id", dealFileId)
-        .eq("read_status", "read")
+        .in("read_status", ["read", "pending", "failed"])
+        .or("read_status.eq.read,reading.not.is.null")
         .neq("id", exceptId)
         .order("received_at", { ascending: true });
       fail("deal_documents read on file", error);
@@ -372,24 +384,6 @@ function agreementCandidate(
     docDate: isoDateOrNull(docDate),
     receivedAt,
   };
-}
-
-/** Whether two changes name the same condition: same kind, and the same label when both give one. */
-const sameTarget = (a: Change, b: Change) =>
-  a.kind === b.kind && (a.label == null || b.label == null || sameLabel(a.label, b.label));
-
-/**
- * A document's conditions with the later amendments' deadline changes
- * already applied, so a re-read APS doesn't put an amended deadline back (and
- * send its alert again) before the change is re-applied to the rows.
- */
-function withAmendedDeadlines(conditions: DocumentReading["conditions"], changes: Change[]): DocumentReading["conditions"] {
-  const out = conditions.map((c) => ({ ...c }));
-  for (const ch of changes) {
-    const hits = out.filter((c) => c.kind === ch.kind && (ch.label == null || sameLabel(c.label, ch.label)));
-    if (hits.length === 1) hits[0]!.deadline = ch.to;
-  }
-  return out;
 }
 
 // ── Runner ──────────────────────────────────────────────────────────────────
@@ -558,32 +552,7 @@ async function processDocument(
     const docType = effectiveDocType(doc, reading.docType);
     if (docType === "aps" || docType === "amendment" || docType === "offer") {
       // An offer too: it may be a former APS the agent retyped.
-      const conds = await db.conditions(userId, doc.deal_file_id);
-      const others = await db.readDocumentsOnFile(userId, doc.deal_file_id, doc.id);
-      const self: OnFile = {
-        id: doc.id,
-        candidate: agreementCandidate(doc.id, docType, reading, reading.docDate, doc.received_at),
-        conditions: docType === "aps" || docType === "amendment" ? reading.conditions : [],
-        changes: docType === "amendment" ? reading.changes : [],
-      };
-      const onFile = [
-        self,
-        ...others.map((o): OnFile => ({
-          id: o.id,
-          candidate: agreementCandidate(o.id, storedType(o), o.reading, o.doc_date, o.received_at),
-          conditions: storedConditions(o),
-          changes: storedChanges(o),
-        })),
-      ];
-      const governing = governingDocuments(onFile);
-      const keep = new Set(governing ? [governing.aps.id, ...governing.amendments.map((a) => a.id)] : []);
-      if (governing) {
-        added = await writeGoverningConditions(db, doc, governing, conds, keep, writes);
-        for (const w of others) {
-          await applySatisfies(db, userId, conds, storedSatisfies(w), w.id, satisfiedOn(w.doc_date), writes);
-        }
-      }
-      await replaceUngoverned(db, userId, conds, keep, writes);
+      added = await recomputeConditions(db, doc, docType, reading, writes, satisfiedOn);
     } else if (docType === "fulfillment_waiver" && reading.satisfies.length > 0) {
       const conds = await db.conditions(userId, doc.deal_file_id);
       await applySatisfies(db, userId, conds, reading.satisfies, doc.id, satisfiedOn(reading.docDate), writes);
@@ -602,6 +571,59 @@ async function processDocument(
   return { kind: "read", conditions: added };
 }
 
+/**
+ * Works the deal file's conditions out again after reading an APS, an
+ * amendment or an offer (see the top of this file). Writes nothing while an
+ * APS or an amendment read before waits to be read again. Returns how many
+ * rows were added.
+ */
+async function recomputeConditions(
+  db: ReadDocumentsDb,
+  doc: PendingDocument,
+  docType: string,
+  reading: DocumentReading,
+  writes: AssistantWrite[],
+  satisfiedOn: (d: string | null) => string,
+): Promise<number> {
+  const userId = doc.user_id;
+  const stored = await db.readDocumentsOnFile(userId, doc.deal_file_id, doc.id);
+  const waiting = (o: StoredReading) =>
+    o.read_status === "pending" && (storedType(o) === "aps" || storedType(o) === "amendment");
+  if (stored.some(waiting)) return 0;
+  const others = stored.filter((o) => o.read_status !== "pending");
+  const conds = await db.conditions(userId, doc.deal_file_id);
+  const self: OnFile = {
+    id: doc.id,
+    candidate: agreementCandidate(doc.id, docType, reading, reading.docDate, doc.received_at),
+    conditions: docType === "aps" || docType === "amendment" ? reading.conditions : [],
+    changes: docType === "amendment" ? reading.changes : [],
+  };
+  const onFile = [
+    self,
+    ...others.map((o): OnFile => ({
+      id: o.id,
+      candidate: agreementCandidate(o.id, storedType(o), o.reading, o.doc_date, o.received_at),
+      conditions: storedConditions(o),
+      changes: storedChanges(o),
+    })),
+  ];
+  const governing = governingDocuments(onFile);
+  const keep = new Set(governing ? [governing.aps.id, ...governing.amendments.map((a) => a.id)] : []);
+  const added = governing ? await writeGoverningConditions(db, doc, governing, conds, keep, writes) : 0;
+  await replaceUngoverned(db, userId, conds, keep, writes);
+  // Waivers dated (else received) on or after the governing acceptance, so an
+  // older agreement's waiver never closes a condition of the governing one.
+  // With an undated governing APS there is nothing to compare with: none.
+  const from = governing ? (governing.aps.candidate.acceptanceDate ?? governing.aps.candidate.docDate) : null;
+  if (from === null) return added;
+  for (const w of others) {
+    const dated = isoDateOrNull(w.doc_date) ?? atlanticISODate(new Date(w.received_at));
+    if (dated < from) continue;
+    await applySatisfies(db, userId, conds, storedSatisfies(w), w.id, satisfiedOn(w.doc_date), writes);
+  }
+  return added;
+}
+
 /** The governing APS on the file and its eligible amendments, oldest first; null when no APS is co-signed. */
 function governingDocuments(onFile: OnFile[]): { aps: OnFile; amendments: OnFile[] } | null {
   const candidates = onFile.map((f) => f.candidate);
@@ -614,17 +636,89 @@ function governingDocuments(onFile: OnFile[]): { aps: OnFile; amendments: OnFile
   };
 }
 
-/** A condition from the governing APS or one of its eligible amendments. */
-const governed = (c: DealCondition, keep: Set<string>) =>
-  c.status !== "replaced" && c.source_document_id !== null && keep.has(c.source_document_id);
+/** What a governing condition comes to once every governing document is applied. */
+type Want = {
+  kind: DealConditionKind;
+  label: string;
+  benefits: ReadingCondition["benefits"];
+  deadline: string | null;
+  deadlineText: string | null;
+  clauseQuote: string;
+  /** The document that first lists it: the governing APS or an amendment. */
+  source: string;
+  /** The row it is, when the file has it. */
+  row: DealCondition | null;
+  /** The change that last set its deadline, for the flag. */
+  movedBy: { documentId: string; change: Change } | null;
+};
+
+/** Whether a kind and label (any label when null) name the condition, by its label or its row's. */
+const names = (w: Want, kind: string, label: string | null) =>
+  w.kind === kind && (label == null || sameLabel(w.label, label) || (w.row !== null && sameLabel(w.row.label, label)));
 
 /**
- * Writes the governing APS's conditions, then each eligible amendment's,
- * oldest first, then the deadlines the amendments move. Each list is written
- * with the deadlines the amendments after it move already applied, so a
- * deadline doesn't step back and forth (and clear its sent alert) on every
- * read. The amendment just read moves its own deadlines first, with its
- * flags. Returns how many rows were added. `conds` is kept up to date.
+ * The row a condition is, among rows no other condition took: same kind and
+ * label in any case (the unique key is exact), or with `alone` (the APS has
+ * the only condition of its kind) the file's only row of its kind. A row
+ * still in force is matched before a replaced one.
+ */
+function matchRow(conds: DealCondition[], used: Set<string>, c: ReadingCondition, alone: boolean): DealCondition | null {
+  const free = conds.filter((x) => !used.has(x.id) && x.kind === c.kind);
+  const live = free.filter((x) => x.status !== "replaced");
+  const byLabel = (rows: DealCondition[]) => rows.find((x) => sameLabel(x.label, c.label)) ?? null;
+  const only = (rows: DealCondition[]) => (rows.length === 1 ? rows[0]! : null);
+  return byLabel(live) ?? (alone ? only(live) : null) ?? byLabel(free) ?? (alone && live.length === 0 ? only(free) : null);
+}
+
+/**
+ * The governing conditions in memory: the governing APS's, then each
+ * eligible amendment's, oldest first (an amendment lists only conditions it
+ * adds, so they match by label only), each amendment's deadline changes
+ * applied after its conditions.
+ */
+function buildWants(governing: { aps: OnFile; amendments: OnFile[] }, conds: DealCondition[]): Want[] {
+  const wants: Want[] = [];
+  const used = new Set<string>();
+  const add = (c: ReadingCondition, source: string, alone: boolean) => {
+    const fields = {
+      benefits: c.benefits,
+      deadline: c.deadline,
+      deadlineText: c.deadlineText,
+      clauseQuote: c.clauseQuote,
+    };
+    const listed = wants.find((w) => names(w, c.kind, c.label));
+    if (listed) {
+      Object.assign(listed, fields, { movedBy: null });
+      return;
+    }
+    const row = matchRow(conds, used, c, alone);
+    if (row) used.add(row.id);
+    wants.push({ kind: c.kind, label: c.label, ...fields, source, row, movedBy: null });
+  };
+  const { aps, amendments } = governing;
+  for (const c of aps.conditions) add(c, aps.id, aps.conditions.filter((x) => x.kind === c.kind).length === 1);
+  for (const a of amendments) {
+    for (const c of a.conditions) add(c, a.id, false);
+    for (const ch of a.changes) {
+      const hits = wants.filter((w) => names(w, ch.kind, ch.label));
+      // Without a label, a kind with more than one condition is ambiguous.
+      if (hits.length !== 1) continue;
+      hits[0]!.deadline = ch.to;
+      hits[0]!.movedBy = { documentId: a.id, change: ch };
+    }
+  }
+  return wants;
+}
+
+/**
+ * Writes the governing conditions built in memory: a new one is inserted, a
+ * row is updated once and only where it differs. A carried row keeps its
+ * status and its label; its source moves to the governing APS (to an
+ * amendment only from a document that no longer governs). A replaced row
+ * opens again with its satisfied fields cleared and its alert_sent_at kept:
+ * the waivers re-applied after this close it again. A new deadline clears
+ * alert_sent_at. A deadline the amendment just read moved raises its flag.
+ * Returns how many rows were added. `conds` is kept up to date.
  */
 async function writeGoverningConditions(
   db: ReadDocumentsDb,
@@ -634,79 +728,20 @@ async function writeGoverningConditions(
   keep: Set<string>,
   writes: AssistantWrite[],
 ): Promise<number> {
-  const { aps, amendments } = governing;
-  const changesAfter = (i: number) => amendments.slice(i + 1).flatMap((a) => a.changes);
-
-  // A deadline a later amendment moves again is that one's, so no flag for it.
-  const own = amendments.findIndex((a) => a.id === doc.id);
-  if (own >= 0) {
-    const later = changesAfter(own);
-    const changes = amendments[own]!.changes.filter((ch) => !later.some((l) => sameTarget(l, ch)));
-    await applyChanges(db, doc, changes, conds, keep, writes, true);
-  }
-
-  let added = await upsertConditions(db, doc, aps.id, withAmendedDeadlines(aps.conditions, changesAfter(-1)), conds, writes, {
-    byKindAlone: true,
-    claim: () => true,
-  });
-  for (const [i, a] of amendments.entries()) {
-    // An amendment lists only conditions it adds, so they match by label only.
-    added += await upsertConditions(db, doc, a.id, withAmendedDeadlines(a.conditions, changesAfter(i)), conds, writes, {
-      byKindAlone: false,
-      claim: (row) => row.source_document_id === null || !keep.has(row.source_document_id),
-    });
-  }
-  await applyChanges(db, doc, changesAfter(-1), conds, keep, writes, false);
-  return added;
-}
-
-/**
- * Adds the conditions of `sourceId`. A row already there for (kind, label)
- * is carried: it keeps its status (a replaced row opens again, for its
- * waivers to close again), its deadline, wording and benefit follow the
- * document, a new deadline clears alert_sent_at so the alert is sent for the
- * new date, and its source moves to `sourceId` when `claim` says so. With
- * `byKindAlone` (an APS), a condition whose label matches nothing is the
- * same as the file's only condition of its kind when it is also the only one
- * of its kind in the document; that row keeps its label. A row still in force
- * is matched before a replaced one.
- * Returns how many rows were added. `conds` is kept up to date.
- */
-async function upsertConditions(
-  db: ReadDocumentsDb,
-  doc: PendingDocument,
-  sourceId: string,
-  conditions: ReadingCondition[],
-  conds: DealCondition[],
-  writes: AssistantWrite[],
-  opts: { byKindAlone: boolean; claim: (row: DealCondition) => boolean },
-): Promise<number> {
-  const live = (x: DealCondition) => x.status !== "replaced";
-  /** The only row of the kind among `rows`, or -1. */
-  const onlyOfKind = (kind: string, rows: DealCondition[]) => {
-    const ofKind = rows.filter((x) => x.kind === kind);
-    return ofKind.length === 1 ? conds.indexOf(ofKind[0]!) : -1;
-  };
   let added = 0;
-  for (const c of conditions) {
-    // Same kind and label in any case is the same condition (the unique key is exact).
-    const byLabel = (x: DealCondition) => x.kind === c.kind && sameLabel(x.label, c.label);
-    const alone = opts.byKindAlone && conditions.filter((x) => x.kind === c.kind).length === 1;
-    let i = conds.findIndex((x) => live(x) && byLabel(x));
-    if (i < 0 && alone) i = onlyOfKind(c.kind, conds.filter(live));
-    if (i < 0) i = conds.findIndex(byLabel);
-    if (i < 0 && alone && !conds.some((x) => live(x) && x.kind === c.kind)) i = onlyOfKind(c.kind, conds);
-    if (i < 0) {
+  for (const w of buildWants(governing, conds)) {
+    const existing = w.row;
+    if (!existing) {
       const row = await db.insertCondition({
         user_id: doc.user_id,
         deal_file_id: doc.deal_file_id,
-        kind: c.kind,
-        label: c.label,
-        benefits: c.benefits,
-        deadline: c.deadline,
-        deadline_text: c.deadlineText,
-        clause_quote: c.clauseQuote,
-        source_document_id: sourceId,
+        kind: w.kind,
+        label: w.label,
+        benefits: w.benefits,
+        deadline: w.deadline,
+        deadline_text: w.deadlineText,
+        clause_quote: w.clauseQuote,
+        source_document_id: w.source,
       });
       if (!row) continue;
       conds.push(row);
@@ -714,24 +749,30 @@ async function upsertConditions(
       added++;
       continue;
     }
-    const existing = conds[i]!;
     const p: Partial<DealCondition> = {};
     if (existing.status === "replaced") {
       p.status = "open";
       p.satisfied_by_document_id = null;
       p.satisfied_on = null;
     }
-    if (existing.source_document_id !== sourceId && opts.claim(existing)) p.source_document_id = sourceId;
-    if (existing.deadline !== c.deadline) {
-      p.deadline = c.deadline;
+    const claim =
+      w.source === governing.aps.id || existing.source_document_id === null || !keep.has(existing.source_document_id);
+    if (claim && existing.source_document_id !== w.source) p.source_document_id = w.source;
+    if (existing.deadline !== w.deadline) {
+      p.deadline = w.deadline;
       p.alert_sent_at = null;
     }
-    if (existing.deadline_text !== c.deadlineText) p.deadline_text = c.deadlineText;
-    if (existing.clause_quote !== c.clauseQuote) p.clause_quote = c.clauseQuote;
-    if (existing.benefits !== c.benefits) p.benefits = c.benefits;
+    if (existing.deadline_text !== w.deadlineText) p.deadline_text = w.deadlineText;
+    if (existing.clause_quote !== w.clauseQuote) p.clause_quote = w.clauseQuote;
+    if (existing.benefits !== w.benefits) p.benefits = w.benefits;
     if (Object.keys(p).length === 0) continue;
-    conds[i] = await db.updateCondition(doc.user_id, existing.id, p);
-    writes.push({ table: "deal_conditions", rowId: existing.id, action: "update", before: { ...existing }, after: { ...conds[i] } });
+    const i = conds.indexOf(existing);
+    const updated = await db.updateCondition(doc.user_id, existing.id, p);
+    conds[i] = updated;
+    writes.push({ table: "deal_conditions", rowId: existing.id, action: "update", before: { ...existing }, after: { ...updated } });
+    if (p.deadline !== undefined && w.movedBy?.documentId === doc.id) {
+      await raiseMovedFlag(db, doc, existing.label, existing.deadline ?? w.movedBy.change.from, w.movedBy.change, writes);
+    }
   }
   return added;
 }
@@ -741,52 +782,30 @@ function matching(conds: DealCondition[], kind: string, label: string | null): D
   return conds.filter((c) => c.kind === kind && (label == null || sameLabel(c.label, label)));
 }
 
-/**
- * Amendments' moved deadlines, on the governing conditions only: each
- * condition takes the last date the changes give it, in one update. With
- * `raiseFlags` (the amendment just read), each move raises a flag.
- */
-async function applyChanges(
+/** A document_change flag for a deadline the amendment just read moved. */
+async function raiseMovedFlag(
   db: ReadDocumentsDb,
   doc: PendingDocument,
-  changes: Change[],
-  conds: DealCondition[],
-  keep: Set<string>,
+  label: string,
+  old: string | null,
+  ch: Change,
   writes: AssistantWrite[],
-  raiseFlags: boolean,
 ): Promise<void> {
-  const moves = new Map<string, Change>();
-  for (const ch of changes) {
-    const hits = matching(conds.filter((c) => governed(c, keep)), ch.kind, ch.label);
-    // Without a label, a kind with more than one condition is ambiguous.
-    if (hits.length === 1) moves.set(hits[0]!.id, ch);
-  }
-  for (const [id, ch] of moves) {
-    const i = conds.findIndex((c) => c.id === id);
-    const existing = conds[i]!;
-    if (existing.deadline === ch.to) continue;
-    const updated = await db.updateCondition(doc.user_id, existing.id, { deadline: ch.to, alert_sent_at: null });
-    conds[i] = updated;
-    writes.push({ table: "deal_conditions", rowId: existing.id, action: "update", before: { ...existing }, after: { ...updated } });
-    if (!raiseFlags) continue;
-
-    const old = existing.deadline ?? ch.from;
-    // The amendment's file name makes the title this deal's own: the flag's
-    // unique key is per user, not per deal file.
-    const on = ` on ${doc.file_name.replace(/\s+/g, " ").trim().slice(0, 120)}`;
-    const title = old
-      ? `${existing.label} deadline moved from ${dayLabel(old)} to ${dayLabel(ch.to)}${on}`
-      : `${existing.label} deadline moved to ${dayLabel(ch.to)}${on}`;
-    const flag = await db.insertFlag({
-      user_id: doc.user_id,
-      kind: "document_change",
-      deal_file_id: doc.deal_file_id,
-      mail_message_id: null,
-      title,
-      details: { documentId: doc.id, fileName: doc.file_name, quote: ch.quote },
-    });
-    if (flag) writes.push({ table: "assistant_flags", rowId: flag.id, action: "insert", before: null, after: { ...flag } });
-  }
+  // The amendment's file name makes the title this deal's own: the flag's
+  // unique key is per user, not per deal file.
+  const on = ` on ${doc.file_name.replace(/\s+/g, " ").trim().slice(0, 120)}`;
+  const title = old
+    ? `${label} deadline moved from ${dayLabel(old)} to ${dayLabel(ch.to)}${on}`
+    : `${label} deadline moved to ${dayLabel(ch.to)}${on}`;
+  const flag = await db.insertFlag({
+    user_id: doc.user_id,
+    kind: "document_change",
+    deal_file_id: doc.deal_file_id,
+    mail_message_id: null,
+    title,
+    details: { documentId: doc.id, fileName: doc.file_name, quote: ch.quote },
+  });
+  if (flag) writes.push({ table: "assistant_flags", rowId: flag.id, action: "insert", before: null, after: { ...flag } });
 }
 
 /**
