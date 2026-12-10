@@ -48,6 +48,12 @@ class FakeDb implements ReadDocumentsDb {
     Object.assign(d, patch);
     return true;
   }
+  async retypeDocument(userId: string, id: string, docType: string) {
+    const d = this.docs.find((x) => x.id === id && x.user_id === userId);
+    if (!d || d.doc_type_source !== "assistant") return false;
+    d.doc_type = docType;
+    return true;
+  }
   async dealSide() {
     return this.side;
   }
@@ -383,7 +389,7 @@ describe("runDocumentReading", () => {
       kind: "document_change",
       deal_file_id: FILE,
       mail_message_id: null,
-      title: "Home inspection deadline moved from 10 Mar 2026 to 14 Mar 2026",
+      title: "Home inspection deadline moved from 10 Mar 2026 to 14 Mar 2026 on amend-1.pdf",
       details: {
         documentId: "amend-1",
         fileName: "amend-1.pdf",
@@ -397,6 +403,71 @@ describe("runDocumentReading", () => {
     Object.assign(db.docs[1]!, { read_status: "pending" });
     await runDocumentReading(deps(), { deadlineMs: DEADLINE, batch: 1 });
     expect(db.flags).toHaveLength(1);
+  });
+
+  it("an amendment listing the moved condition in both changes and conditions raises one flag", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("amend-1", { received_at: "2026-03-02T10:00:00Z" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set(
+      "amend-1.pdf",
+      reading({
+        docType: "amendment",
+        conditions: [{ ...APS.conditions[0]!, deadline: "2026-03-14", deadlineText: "on or before March 14, 2026" }],
+        changes: [
+          { kind: "inspection", label: "Home inspection", field: "deadline", from: "2026-03-10", to: "2026-03-14", quote: "Extended to March 14." },
+        ],
+      }),
+    );
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.flags).toHaveLength(1);
+    expect(db.flags[0]!.title).toBe("Home inspection deadline moved from 10 Mar 2026 to 14 Mar 2026 on amend-1.pdf");
+    expect(db.conds).toHaveLength(2);
+    expect(db.conds[0]).toMatchObject({ deadline: "2026-03-14", deadline_text: "on or before March 14, 2026" });
+  });
+
+  it("a condition whose label differs only in case updates the existing row", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    Object.assign(db.docs[0]!, { read_status: "pending" });
+    const recased = structuredClone(APS);
+    recased.conditions[0]!.label = "HOME INSPECTION";
+    recased.conditions[0]!.deadline = "2026-03-11";
+    readings.set("aps-1.pdf", recased);
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res.conditions).toBe(0);
+    expect(db.conds).toHaveLength(2);
+    expect(db.conds[0]).toMatchObject({ label: "Home inspection", deadline: "2026-03-11" });
+  });
+
+  it("a type the agent picks while the model reads stays theirs; the read still lands", async () => {
+    db.docs.push(doc("aps-1", { doc_type: "other", doc_type_source: "assistant" }));
+    read.mockImplementationOnce(async () => {
+      Object.assign(db.docs[0]!, { doc_type: "offer", doc_type_source: "user" });
+      return { reading: APS, model: "test-model" };
+    });
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res.read).toBe(1);
+    expect(db.docs[0]).toMatchObject({ doc_type: "offer", doc_type_source: "user", read_status: "read", summary: APS.summary });
+    expect(db.conds).toHaveLength(2);
+    expect(ledgerRows()[0]!.after_image).toMatchObject({ doc_type: "other", read_status: "read" });
+  });
+
+  it("a reading of other never retypes a document", async () => {
+    db.docs.push(doc("aps-1", { doc_type: "aps", doc_type_source: "assistant" }));
+    readings.set("aps-1.pdf", reading({ docType: "other" }));
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res.read).toBe(1);
+    expect(db.docs[0]).toMatchObject({ doc_type: "aps", read_status: "read" });
   });
 
   it("(h) at the daily cap nothing is read and the document waits", async () => {

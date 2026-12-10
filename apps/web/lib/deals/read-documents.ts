@@ -20,6 +20,7 @@
  * part "reading".
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { OTHER_DOC_TYPE } from "@agent-runway/core/lib/deal-documents/checklist";
 import { DEAL_CONDITION_KINDS } from "@agent-runway/core/lib/deal-documents/conditions";
 import { atlanticDayStart, atlanticISODate } from "@agent-runway/core/lib/local-date";
 import type {
@@ -66,6 +67,8 @@ export interface ReadDocumentsDb {
   readsSince(userId: string, sinceIso: string): Promise<number>;
   /** False when no row changed (with onlyIfPending: another run got there first). */
   updateDocument(userId: string, id: string, patch: Record<string, unknown>, onlyIfPending: boolean): Promise<boolean>;
+  /** Sets doc_type only while doc_type_source is still "assistant"; false when the agent retyped it. */
+  retypeDocument(userId: string, id: string, docType: string): Promise<boolean>;
   /** Andrew's side on the deal file's transaction or pipeline deal; "both" when unknown. */
   dealSide(userId: string, dealFileId: string): Promise<Side>;
   conditions(userId: string, dealFileId: string): Promise<DealCondition[]>;
@@ -148,6 +151,17 @@ export function supabaseReadDocumentsDb(admin: SupabaseClient): ReadDocumentsDb 
       fail("deal_documents update", error);
       return (data ?? []).length > 0;
     },
+    async retypeDocument(userId, id, docType) {
+      const { data, error } = await admin
+        .from("deal_documents")
+        .update({ doc_type: docType })
+        .eq("id", id)
+        .eq("user_id", userId)
+        .eq("doc_type_source", "assistant")
+        .select("id");
+      fail("deal_documents retype", error);
+      return (data ?? []).length > 0;
+    },
     async dealSide(userId, dealFileId) {
       const { data: file, error } = await admin
         .from("deal_files")
@@ -226,7 +240,6 @@ function skipReason(mime: string, sizeBytes: number | null): string | null {
   return null;
 }
 
-const condKey = (kind: string, label: string) => `${kind}\u0000${label}`;
 const sameLabel = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const KINDS = new Set<string>(DEAL_CONDITION_KINDS);
 
@@ -380,9 +393,19 @@ async function processDocument(
     read_attempts: attempts,
     reading,
   };
-  if (doc.doc_type_source === "assistant" && reading.docType !== doc.doc_type) patch.doc_type = reading.docType;
   const docWrite = await updateDoc(patch, true);
   if (!docWrite) return { kind: "none" };
+  // The type in its own update, guarded on doc_type_source, so a type the
+  // agent picked while the model was reading stays theirs. Never "other": a
+  // reading that finds no type leaves the one the document was filed with.
+  if (
+    doc.doc_type_source === "assistant" &&
+    reading.docType !== OTHER_DOC_TYPE &&
+    reading.docType !== doc.doc_type &&
+    (await db.retypeDocument(userId, doc.id, reading.docType))
+  ) {
+    docWrite.after = { ...docWrite.after, doc_type: reading.docType };
+  }
   writes.push(docWrite);
   ctx.readsToday.set(userId, (ctx.readsToday.get(userId) ?? 0) + 1);
 
@@ -392,8 +415,10 @@ async function processDocument(
     const satisfiedOn = (d: string | null) => d ?? atlanticISODate(readAt);
     if (reading.docType === "aps" || reading.docType === "amendment") {
       const conds = await db.conditions(userId, doc.deal_file_id);
-      added = await upsertConditions(db, doc, reading, conds, writes);
+      // Changes first, so a moved deadline raises its flag even when the
+      // amendment also lists the condition with its new date.
       if (reading.docType === "amendment") await applyChanges(db, doc, reading, conds, writes);
+      added = await upsertConditions(db, doc, reading, conds, writes);
       for (const w of await db.readWaivers(userId, doc.deal_file_id, doc.id)) {
         await applySatisfies(db, userId, conds, storedSatisfies(w.reading), w.id, satisfiedOn(w.doc_date), writes);
       }
@@ -430,7 +455,8 @@ async function upsertConditions(
 ): Promise<number> {
   let added = 0;
   for (const c of reading.conditions) {
-    const i = conds.findIndex((x) => condKey(x.kind, x.label) === condKey(c.kind, c.label));
+    // Same kind and label in any case is the same condition (the unique key is exact).
+    const i = conds.findIndex((x) => x.kind === c.kind && sameLabel(x.label, c.label));
     if (i < 0) {
       const row = await db.insertCondition({
         user_id: doc.user_id,
@@ -489,9 +515,12 @@ async function applyChanges(
     writes.push({ table: "deal_conditions", rowId: existing.id, action: "update", before: { ...existing }, after: { ...updated } });
 
     const old = existing.deadline ?? ch.from;
+    // The amendment's file name makes the title this deal's own: the flag's
+    // unique key is per user, not per deal file.
+    const on = ` on ${doc.file_name.replace(/\s+/g, " ").trim().slice(0, 120)}`;
     const title = old
-      ? `${existing.label} deadline moved from ${dayLabel(old)} to ${dayLabel(ch.to)}`
-      : `${existing.label} deadline moved to ${dayLabel(ch.to)}`;
+      ? `${existing.label} deadline moved from ${dayLabel(old)} to ${dayLabel(ch.to)}${on}`
+      : `${existing.label} deadline moved to ${dayLabel(ch.to)}${on}`;
     const flag = await db.insertFlag({
       user_id: doc.user_id,
       kind: "document_change",
