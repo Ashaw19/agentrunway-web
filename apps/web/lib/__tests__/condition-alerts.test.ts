@@ -43,7 +43,9 @@ function fakeAdmin() {
     id: "c1", user_id: "u1", deal_file_id: "f1", kind: "inspection", label: "Home inspection",
     status: "open", deadline: "2026-12-15", alert_sent_at: null,
   };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const chain = (table: string): any => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const q: any = {};
     for (const m of ["select", "eq", "is", "not", "gte", "lte", "order", "limit"]) q[m] = () => q;
     q.update = (patch: Record<string, unknown>) => { updates.push(patch); return q; };
