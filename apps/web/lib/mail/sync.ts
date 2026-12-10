@@ -249,7 +249,7 @@ export async function runMailSync(
 }
 
 /** Sent mail is "known" when it goes to a client or work contact. */
-function knownCounterparty(row: Parameters<typeof matchCandidates>[0], folder: MailFolder, directory: MailDirectory): boolean {
+export function knownCounterparty(row: Parameters<typeof matchCandidates>[0], folder: MailFolder, directory: MailDirectory): boolean {
   if (folder === "inbox") return isKnownSender(row.from_address, directory);
   const c = matchCandidates(row, directory);
   return c.clients.length > 0 || c.workContacts.length > 0;

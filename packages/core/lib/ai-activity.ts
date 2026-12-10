@@ -210,6 +210,14 @@ export const UNDO_TABLES: ReadonlySet<string> = new Set([
   "vehicle_odometer_readings",
   "mileage_places",
   "workflow_drafts",
+  // Email assistant backfill (00195, 00203). A created person or link or flag
+  // is undone by deleting it (own-row DELETE policy on the first two; undo
+  // runs as the agent). Deleting a work contact cascades its deal_parties
+  // rows; fn_ai_row_references counts deal_parties.work_contact_id, so undo
+  // is refused while a party row (the assistant's own, in the same call, is
+  // excluded) still points at it. No trigger writes another table.
+  "work_contacts",
+  "deal_parties",
 ]);
 
 /**
@@ -236,6 +244,12 @@ export const UNDO_EXCLUDED: Readonly<Record<string, string>> = {
   statement_lines:
     "a statement line goes back with \"Back to review\" on Expenses → Imports, which also removes the expense it added",
   imported_statements: "an import is removed on Expenses → Imports",
+  // Assistant flags (00203): dismissed, never deleted (no DELETE grant).
+  assistant_flags: "a flag is cleared with Done on the Assistant page",
+  // Deal documents (00195) are kept at least seven years: no DELETE policy.
+  deal_documents:
+    "a filed document is kept for the record; change its type or move it to another deal in the deal's Documents panel",
+  deal_files: "a deal file is kept for the record with its documents",
 };
 
 /** Why a table can't be undone, or null when it can. */
@@ -620,6 +634,7 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
   skipSuggestedClient: "Skipped a suggested client",
   snoozeSuggestedClient: "Put a suggested client on Later",
   stopSuggestingClient: "Stopped suggesting a client",
+  emailAssistant: "Email assistant",
 };
 
 /** "Logged an expense": the tool's plain-words label. */
@@ -630,7 +645,8 @@ export function toolLabel(toolName: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-const NAME_FIELDS = ["name", "client_name", "address", "title", "vendor", "merchant", "description"];
+// file_name last: a filed deal document (deal_documents) has no other name.
+const NAME_FIELDS = ["name", "client_name", "address", "title", "vendor", "merchant", "description", "file_name"];
 
 /** A short name for a record from its image ("Pat Example", "12 Elm St"). */
 export function recordName(image: Record<string, unknown> | null): string | null {

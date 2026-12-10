@@ -13,7 +13,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FileText, Loader2, UploadCloud } from "lucide-react";
+import { FileText, Loader2, Mail, UploadCloud } from "lucide-react";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -48,6 +48,7 @@ import {
   type DealFileView,
 } from "@/lib/actions/deal-file-actions";
 import { ALLOWED_DEAL_DOC_MIME, MAX_DEAL_DOC_BYTES, inferDealDocMime } from "@/lib/deal-upload";
+import { dealBackfillLine, type DealBackfillSummary } from "@/lib/mail/deal-backfill-summary";
 
 export interface DealDocumentsApi extends DealPeopleApi {
   getDealFile: (ref: DealRef) => Promise<ActionResult<DealFileView>>;
@@ -65,6 +66,8 @@ export interface DealDocumentsApi extends DealPeopleApi {
     file: File,
     docType: string,
   ) => Promise<{ ok: true; result: "added" | "duplicate" } | { ok: false; error: string }>;
+  /** Searches Outlook for the deal's address and files what it finds on this deal. */
+  findInEmail: (ref: DealRef) => Promise<{ ok: true; summary: DealBackfillSummary } | { ok: false; error: string }>;
 }
 
 async function sha256Hex(file: File): Promise<string> {
@@ -104,6 +107,24 @@ async function uploadFromBrowser(
   return { ok: true, result: reg.duplicate ? "duplicate" : "added" };
 }
 
+/** POST /api/deals/email-backfill. A run can take a few minutes. */
+async function findInEmail(
+  ref: DealRef,
+): Promise<{ ok: true; summary: DealBackfillSummary } | { ok: false; error: string }> {
+  try {
+    const res = await fetch("/api/deals/email-backfill", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ref),
+    });
+    const json = (await res.json().catch(() => null)) as (DealBackfillSummary & { error?: string }) | null;
+    if (!res.ok || !json) return { ok: false, error: json?.error ?? "Could not search your email. Try again in a minute." };
+    return { ok: true, summary: json };
+  } catch {
+    return { ok: false, error: "Could not search your email. Try again in a minute." };
+  }
+}
+
 const realApi: DealDocumentsApi = {
   getDealFile,
   setDealDocType,
@@ -112,6 +133,7 @@ const realApi: DealDocumentsApi = {
   setPropertyFlags,
   getDocumentUrl,
   uploadDocument: uploadFromBrowser,
+  findInEmail,
   listWorkContacts,
   saveWorkContact,
   addDealParty,
@@ -159,6 +181,8 @@ export function DealDocumentsSheet({
   const [uploadType, setUploadType] = useState<string>(OTHER_DOC_TYPE);
   const [dragging, setDragging] = useState(false);
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [emailLine, setEmailLine] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   // Set only by a checklist item's Upload button; cleared when the picker is cancelled.
   const itemType = useRef<string | null>(null);
@@ -227,6 +251,17 @@ export function DealDocumentsSheet({
     setNotice(messages.length ? messages.join(". ") : null);
     await load();
     setBusy(false);
+  }
+
+  async function searchEmail() {
+    setSearching(true);
+    setError(null);
+    setEmailLine(null);
+    const res = await api.findInEmail(dealRef);
+    if (res.ok) setEmailLine(dealBackfillLine(res.summary));
+    else setError(res.error);
+    await load();
+    setSearching(false);
   }
 
   function chooseFor(docType: string) {
@@ -369,6 +404,33 @@ export function DealDocumentsSheet({
 
           {view && (
             <>
+              <section aria-label="Find documents in my email" className="space-y-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || searching}
+                  onClick={() => void searchEmail()}
+                  data-testid="deal-documents-find-in-email"
+                >
+                  {searching ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />
+                  ) : (
+                    <Mail className="mr-1.5 h-3.5 w-3.5" aria-hidden />
+                  )}
+                  Find documents in my email
+                </Button>
+                {searching && (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    Searching your email for this deal…
+                  </p>
+                )}
+                {!searching && emailLine && (
+                  <p role="status" className="text-sm text-foreground" data-testid="deal-documents-email-result">
+                    {emailLine}
+                  </p>
+                )}
+              </section>
+
               <section aria-label="Property details" className="grid gap-2 sm:grid-cols-3">
                 {flag("rural", "Rural", view.file.rural)}
                 {flag("condo", "Condo", view.file.condo)}

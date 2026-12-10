@@ -54,24 +54,49 @@ async function findFile(db: DbClient, userId: string, col: string, id: string): 
   return (data as DealFile | null) ?? null;
 }
 
-/** The deal's file, created on first use. Asking twice returns the same file. */
-export async function getOrCreateDealFile(db: DbClient, userId: string, ref: DealRef): Promise<DealFile> {
+/**
+ * The deal's file as getOrCreateDealFile would find it, or null; never
+ * creates one. `pipelineId` is the pipeline deal a new file would hang on.
+ */
+async function lookupDealFile(
+  db: DbClient,
+  userId: string,
+  ref: DealRef,
+): Promise<{ file: DealFile | null; pipelineId: string | null }> {
   const col = "pipelineDealId" in ref ? "pipeline_deal_id" : "transaction_id";
   const id = "pipelineDealId" in ref ? ref.pipelineDealId : ref.transactionId;
+  let pipelineId: string | null = "pipelineDealId" in ref ? ref.pipelineDealId : null;
 
   const existing = await findFile(db, userId, col, id);
-  if (existing) return existing;
+  if (existing) return { file: existing, pipelineId };
 
   // A closed deal's file may still sit on its pipeline deal if the hand-off at close failed.
-  let pipelineId: string | null = "pipelineDealId" in ref ? ref.pipelineDealId : null;
   if ("transactionId" in ref) {
     const { data: tx } = await db.from("transactions").select("pipeline_deal_id").eq("id", id).eq("user_id", userId).maybeSingle();
     pipelineId = (tx as { pipeline_deal_id: string | null } | null)?.pipeline_deal_id ?? null;
     if (pipelineId) {
       const viaPipeline = await findFile(db, userId, "pipeline_deal_id", pipelineId);
-      if (viaPipeline) return viaPipeline;
+      if (viaPipeline) return { file: viaPipeline, pipelineId };
     }
   }
+  return { file: null, pipelineId };
+}
+
+/**
+ * The deal's file if it has one, including a closed deal's file that still
+ * sits on its pipeline deal. Never creates a file.
+ */
+export async function findDealFile(db: DbClient, userId: string, ref: DealRef): Promise<DealFile | null> {
+  return (await lookupDealFile(db, userId, ref)).file;
+}
+
+/** The deal's file, created on first use. Asking twice returns the same file. */
+export async function getOrCreateDealFile(db: DbClient, userId: string, ref: DealRef): Promise<DealFile> {
+  const col = "pipelineDealId" in ref ? "pipeline_deal_id" : "transaction_id";
+  const id = "pipelineDealId" in ref ? ref.pipelineDealId : ref.transactionId;
+
+  const { file: existing, pipelineId } = await lookupDealFile(db, userId, ref);
+  if (existing) return existing;
 
   const row = {
     id: crypto.randomUUID(),

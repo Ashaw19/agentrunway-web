@@ -8,6 +8,7 @@ import { FakeDb } from "./ai-ledger-fixtures";
 import {
   addDealDocument,
   dealDocumentPath,
+  findDealFile,
   getOrCreateDealFile,
   isOwnStoragePath,
   linkDealFileToTransaction,
@@ -110,6 +111,19 @@ describe("getOrCreateDealFile", () => {
     const a = await getOrCreateDealFile(db, "u1", { pipelineDealId: "pd1" });
     const b = await getOrCreateDealFile(db, "u1", { transactionId: "t1" });
     expect(b.id).toBe(a.id);
+  });
+});
+
+describe("findDealFile", () => {
+  it("finds a closed deal's file on its pipeline deal and never creates one", async () => {
+    const db = new UniqueDb({ transactions: [{ id: "t1", user_id: "u1", pipeline_deal_id: "pd1" }, { id: "t2", user_id: "u1", pipeline_deal_id: null }] });
+    expect(await findDealFile(db, "u1", { transactionId: "t1" })).toBeNull();
+    expect(await findDealFile(db, "u1", { transactionId: "t2" })).toBeNull();
+    expect(db.rows("deal_files")).toHaveLength(0);
+    const pd = await getOrCreateDealFile(db, "u1", { pipelineDealId: "pd1" });
+    expect((await findDealFile(db, "u1", { transactionId: "t1" }))?.id).toBe(pd.id);
+    expect((await findDealFile(db, "u1", { pipelineDealId: "pd1" }))?.id).toBe(pd.id);
+    expect(await findDealFile(db, "u2", { pipelineDealId: "pd1" })).toBeNull();
   });
 });
 

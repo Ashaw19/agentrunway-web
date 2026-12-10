@@ -1,9 +1,12 @@
 "use client";
 
 /**
- * What Agent Runway understood: a read-only look at how recent mail was read.
- * Nothing here changes data. Every email-derived string is rendered as plain
- * React text, never as HTML.
+ * What Agent Runway understood: how recent mail was read, and the flags
+ * ("Needs your eye") the deal backfill raised. New mail read by the 5-minute
+ * sync changes no contact or deal; Find documents in my email, run on one
+ * deal, files that deal's documents and links its people, each change
+ * recorded in AI activity. This page writes only a flag's dismissal. Every
+ * email-derived string is rendered as plain React text, never as HTML.
  *
  * `api` is a seam for local previews with made-up data. Production callers
  * leave it out and get the real server action.
@@ -11,26 +14,37 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, MailCheck } from "lucide-react";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
 import { docTypeLabel } from "@agent-runway/core/lib/deal-documents/checklist";
 import { workContactRoleLabel } from "@/lib/work-contacts";
 import type { ActionResult } from "@/lib/actions/deal-file-actions";
-import { listMailReview } from "@/lib/actions/mail-review-actions";
+import { dismissFlag, listMailReview, listOpenFlags } from "@/lib/actions/mail-review-actions";
 import {
   confidenceLabel,
   dealLabel,
   factKindLabel,
+  flagKindLabel,
+  flagView,
   receiptTypeLabel,
   senderRoleLabel,
   skipReasonLabel,
   truncateError,
   whoLabel,
+  type AssistantFlagItem,
   type MailReviewFilter,
   type MailReviewItem,
 } from "@/lib/mail/review-display";
 
 type Api = (filter: MailReviewFilter) => Promise<ActionResult<{ items: MailReviewItem[] }>>;
+
+type FlagApi = {
+  list: () => Promise<ActionResult<{ flags: AssistantFlagItem[] }>>;
+  dismiss: (id: string) => Promise<ActionResult>;
+};
+
+type Tab = "flags" | MailReviewFilter;
 
 const TABS: { id: MailReviewFilter; label: string }[] = [
   { id: "understood", label: "Understood" },
@@ -207,11 +221,63 @@ function Card({ item }: { item: MailReviewItem }) {
   );
 }
 
-export function AssistantContent({ api = listMailReview }: { api?: Api }) {
-  const [filter, setFilter] = useState<MailReviewFilter>("understood");
+function FlagCard({ flag, onDone }: { flag: AssistantFlagItem; onDone: (id: string) => void }) {
+  const view = flagView(flag.kind, flag.details);
+  return (
+    <li className="rounded-lg border border-border bg-card p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-medium uppercase tracking-wide text-amber-300">{flagKindLabel(flag.kind)}</p>
+          <p className="mt-0.5 break-words text-sm text-muted-foreground">{flag.dealAddress ?? "No deal address"}</p>
+          <h3 className="mt-1 break-words text-base font-semibold">{flag.title}</h3>
+          {view.lines.map((l, i) => (
+            <p key={i} className="mt-0.5 break-words text-sm">
+              {l}
+            </p>
+          ))}
+          {view.quote ? <Quote>{view.quote}</Quote> : null}
+          <p className="mt-1.5 text-xs text-muted-foreground">{formatWhen(flag.createdAt)}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onDone(flag.id)}
+          className="shrink-0 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted"
+        >
+          Done
+        </button>
+      </div>
+    </li>
+  );
+}
+
+const FLAGS_API: FlagApi = { list: listOpenFlags, dismiss: dismissFlag };
+
+export function AssistantContent({ api = listMailReview, flagApi = FLAGS_API }: { api?: Api; flagApi?: FlagApi }) {
+  const [tab, setTab] = useState<Tab | null>(null); // null until the flags have loaded
+  const [flags, setFlags] = useState<AssistantFlagItem[] | null>(null);
+  const [flagsError, setFlagsError] = useState<string | null>(null);
   const [items, setItems] = useState<MailReviewItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const latest = useRef(filter);
+  const latest = useRef<Tab | null>(null);
+
+  // Flags load first: they decide which tab opens.
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const r = await flagApi.list();
+      if (!live) return;
+      if (r.ok) {
+        setFlags(r.flags);
+        setTab((t) => t ?? (r.flags.length > 0 ? "flags" : "understood"));
+      } else {
+        setFlagsError(r.error);
+        setTab((t) => t ?? "understood");
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [flagApi]);
 
   const load = useCallback(
     async (f: MailReviewFilter) => {
@@ -227,8 +293,40 @@ export function AssistantContent({ api = listMailReview }: { api?: Api }) {
   );
 
   useEffect(() => {
-    void load(filter);
-  }, [filter, load]);
+    if (tab === null) return;
+    if (tab === "flags") {
+      latest.current = "flags";
+      return;
+    }
+    void load(tab);
+  }, [tab, load]);
+
+  const done = useCallback(
+    async (id: string) => {
+      const before = flags;
+      if (!before) return;
+      setFlags(before.filter((f) => f.id !== id));
+      let ok = false;
+      try {
+        ok = (await flagApi.dismiss(id)).ok;
+      } catch {
+        ok = false;
+      }
+      if (!ok) {
+        toast.error("Could not mark that done. Try again.");
+        // Put it back in its original place without undoing other dismissals.
+        setFlags((cur) => {
+          const list = cur ?? [];
+          if (list.some((f) => f.id === id)) return list;
+          const restored = before.filter((f) => f.id === id || list.some((c) => c.id === f.id));
+          return restored;
+        });
+      }
+    },
+    [flags, flagApi],
+  );
+
+  const flagLabel = flags ? `Needs your eye (${flags.length})` : "Needs your eye";
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-4 p-4 sm:p-6">
@@ -238,22 +336,23 @@ export function AssistantContent({ api = listMailReview }: { api?: Api }) {
           What Agent Runway understood
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Agent Runway reads new mail every few minutes. For now it only shows what it would do; nothing in your
-          contacts or deals changes yet.
+          Agent Runway reads new mail every few minutes and shows what it would do here; it doesn&apos;t change your
+          contacts or deals from new mail yet. On a deal, Find documents in my email files that deal&apos;s documents
+          and adds the people involved; every change shows in AI activity.
         </p>
       </header>
 
-      <div role="tablist" aria-label="Filter" className="flex gap-1 border-b border-border">
-        {TABS.map((t) => (
+      <div role="tablist" aria-label="Filter" className="flex gap-1 overflow-x-auto border-b border-border">
+        {[{ id: "flags" as Tab, label: flagLabel }, ...TABS].map((t) => (
           <button
             key={t.id}
             type="button"
             role="tab"
-            aria-selected={filter === t.id}
-            onClick={() => setFilter(t.id)}
+            aria-selected={tab === t.id}
+            onClick={() => setTab(t.id)}
             className={cn(
-              "-mb-px border-b-2 px-3 py-2 text-sm font-medium",
-              filter === t.id
+              "-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium",
+              tab === t.id
                 ? "border-sky-400 text-foreground"
                 : "border-transparent text-muted-foreground hover:text-foreground",
             )}
@@ -263,14 +362,34 @@ export function AssistantContent({ api = listMailReview }: { api?: Api }) {
         ))}
       </div>
 
-      {error ? (
+      {tab === null ? (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading
+        </p>
+      ) : tab === "flags" ? (
+        flagsError ? (
+          <p className="text-sm text-red-400">{flagsError}</p>
+        ) : flags === null ? (
+          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading
+          </p>
+        ) : flags.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Nothing needs your eye.</p>
+        ) : (
+          <ul className="space-y-3">
+            {flags.map((f) => (
+              <FlagCard key={f.id} flag={f} onDone={done} />
+            ))}
+          </ul>
+        )
+      ) : error ? (
         <p className="text-sm text-red-400">{error}</p>
       ) : items === null ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading
         </p>
       ) : items.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{EMPTY[filter]}</p>
+        <p className="text-sm text-muted-foreground">{EMPTY[tab]}</p>
       ) : (
         <ul className="space-y-3">
           {items.map((it) => (
