@@ -19,9 +19,11 @@ const ALERT_LENGTH_MS = 15 * 60 * 1000;
  * "free" events (laptop did, 2026-12-10). Alerts copy a normal meeting
  * instead: the event starts this many minutes after the alert time, marked
  * busy, with the reminder this many minutes before start, so it fires at
- * the alert time.
+ * the alert time. Five minutes because Outlook on Andrew's iPhone alerts 5
+ * minutes before an event whatever the event's own reminder says (seen
+ * 2026-12-10); with 5 the phone and the laptop both fire at the alert time.
  */
-const REMINDER_LEAD_MIN = 15;
+const REMINDER_LEAD_MIN = 5;
 
 export interface AlertInput {
   at: Date;
