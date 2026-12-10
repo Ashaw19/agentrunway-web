@@ -138,6 +138,15 @@ describe("addDealDocument", () => {
     expect(second.document.id).toBe(first.document.id);
     expect(db.rows("deal_documents")).toHaveLength(1);
   });
+
+  it("writes doc_type_source from docTypeSource and defaults to assistant", async () => {
+    const db = new UniqueDb({});
+    const file = await getOrCreateDealFile(db, "u1", { pipelineDealId: "pd1" });
+    const chosen = await addDealDocument(db, "u1", { ...doc(file.id, "sha-u"), docTypeSource: "user" });
+    const plain = await addDealDocument(db, "u1", doc(file.id, "sha-d"));
+    expect(chosen.document.doc_type_source).toBe("user");
+    expect(plain.document.doc_type_source).toBe("assistant");
+  });
 });
 
 describe("linkDealFileToTransaction", () => {
