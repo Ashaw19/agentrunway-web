@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { deltaPage, listAttachments, toStoredMessage, type GraphMessage } from "@/lib/microsoft/mail-client";
+import { deltaPage, listAttachments, searchMessages, getAttachmentBytes, toStoredMessage, type GraphMessage } from "@/lib/microsoft/mail-client";
 
 function mockFetch(body: unknown, status = 200) {
   const fn = vi.fn().mockResolvedValue({
@@ -125,5 +125,97 @@ describe("toStoredMessage", () => {
   it("handles missing fields", () => {
     const s = toStoredMessage({ id: "g2", receivedDateTime: "2026-12-10T10:00:00Z" }, "sent");
     expect(s).toMatchObject({ from_address: null, from_name: null, to_addresses: [], cc_addresses: [], subject: null, body_text: null, has_attachments: false, folder: "sent" });
+  });
+});
+
+describe("searchMessages", () => {
+  const msg = (id: string) => ({ id, receivedDateTime: "2026-12-01T10:00:00Z", parentFolderId: "f1" });
+
+  it("builds the search URL, quotes the query and sends the headers", async () => {
+    const f = mockFetch({ value: [msg("a")] });
+    const out = await searchMessages("tok", "12 Test Lane");
+    const [url, init] = f.mock.calls[0];
+    const decoded = decodeURIComponent(String(url));
+    expect(decoded).toContain("/me/messages?");
+    expect(decoded).toContain('$search="12 Test Lane"');
+    expect(decoded).toContain("$select=id,conversationId,subject,from,toRecipients,ccRecipients,receivedDateTime,hasAttachments,body,parentFolderId");
+    expect(decoded).toContain("$top=50");
+    expect(decoded).not.toContain("$orderby");
+    expect(init.headers.Prefer).toBe('outlook.body-content-type="text", IdType="ImmutableId"');
+    expect(init.headers.ConsistencyLevel).toBe("eventual");
+    expect(init.headers.Authorization).toBe("Bearer tok");
+    expect(out).toHaveLength(1);
+  });
+
+  it("removes double quotes from inside the query", async () => {
+    const f = mockFetch({ value: [] });
+    await searchMessages("tok", 'the "Test" house');
+    expect(decodeURIComponent(String(f.mock.calls[0][0]))).toContain('$search="the Test house"');
+  });
+
+  it("follows nextLink and stops at maxResults", async () => {
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ value: [msg("1"), msg("2")], "@odata.nextLink": "https://graph/p2" }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ value: [msg("3"), msg("4")], "@odata.nextLink": "https://graph/p3" }) });
+    vi.stubGlobal("fetch", f);
+    const out = await searchMessages("tok", "x", { maxResults: 3 });
+    expect(out.map((m) => m.id)).toEqual(["1", "2", "3"]);
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(String(f.mock.calls[1][0])).toBe("https://graph/p2");
+    expect(f.mock.calls[1][1].headers.ConsistencyLevel).toBe("eventual");
+  });
+
+  it("throws with status on a failure", async () => {
+    mockFetch({ error: "nope" }, 403);
+    await expect(searchMessages("tok", "x")).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe("getAttachmentBytes", () => {
+  function bytesFetch(opts: { status?: number; headers?: Record<string, string>; bytes?: Uint8Array }) {
+    const status = opts.status ?? 200;
+    const arrayBuffer = vi.fn().mockResolvedValue((opts.bytes ?? new Uint8Array([1, 2, 3])).buffer);
+    const fn = vi.fn().mockResolvedValue({
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: (k: string) => opts.headers?.[k.toLowerCase()] ?? null },
+      arrayBuffer,
+      text: async () => "err",
+    });
+    vi.stubGlobal("fetch", fn);
+    return { fn, arrayBuffer };
+  }
+
+  it("fetches the $value URL with the immutable-id header and returns bytes and type", async () => {
+    const { fn } = bytesFetch({ headers: { "content-type": "application/pdf", "content-length": "3" } });
+    const out = await getAttachmentBytes("tok", "m/1", "a/1");
+    const [url, init] = fn.mock.calls[0];
+    expect(String(url)).toBe("https://graph.microsoft.com/v1.0/me/messages/m%2F1/attachments/a%2F1/$value");
+    expect(init.headers.Prefer).toBe('IdType="ImmutableId"');
+    expect(init.headers.Authorization).toBe("Bearer tok");
+    expect(Array.from(out.bytes)).toEqual([1, 2, 3]);
+    expect(out.contentType).toBe("application/pdf");
+  });
+
+  it("returns a null content type when the header is missing", async () => {
+    bytesFetch({});
+    expect((await getAttachmentBytes("tok", "m", "a")).contentType).toBeNull();
+  });
+
+  it("refuses over 50 MB by content-length without reading the body", async () => {
+    const { arrayBuffer } = bytesFetch({ headers: { "content-length": String(50 * 1024 * 1024 + 1) } });
+    await expect(getAttachmentBytes("tok", "m", "a")).rejects.toThrow(/too large/i);
+    expect(arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the buffer is over 50 MB even without a content-length", async () => {
+    bytesFetch({ bytes: new Uint8Array(50 * 1024 * 1024 + 1) });
+    await expect(getAttachmentBytes("tok", "m", "a")).rejects.toThrow(/too large/i);
+  });
+
+  it("throws with status on a 404", async () => {
+    bytesFetch({ status: 404 });
+    await expect(getAttachmentBytes("tok", "m", "a")).rejects.toMatchObject({ status: 404 });
   });
 });

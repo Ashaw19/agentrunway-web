@@ -92,6 +92,67 @@ export async function listAttachments(
   return json.value ?? [];
 }
 
+const SEARCH_SELECT = `${SELECT},parentFolderId`;
+const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Search the whole mailbox ($search cannot be combined with $orderby, so the
+ * order is Graph's relevance order). The query is wrapped in double quotes
+ * with any inner double quotes removed.
+ */
+export async function searchMessages(
+  accessToken: string,
+  query: string,
+  opts: { maxResults?: number } = {}
+): Promise<Array<GraphMessage & { parentFolderId?: string }>> {
+  const maxResults = opts.maxResults ?? 250;
+  const phrase = `"${query.replace(/"/g, "")}"`;
+  let url: string | undefined =
+    `${GRAPH}/me/messages?$search=${encodeURIComponent(phrase)}` +
+    `&$select=${SEARCH_SELECT}&$top=50`;
+  const out: Array<GraphMessage & { parentFolderId?: string }> = [];
+  while (url && out.length < maxResults) {
+    const res: Response = await fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Prefer: `outlook.body-content-type="text", ${IMMUTABLE_ID}`,
+        ConsistencyLevel: "eventual",
+      },
+    });
+    if (!res.ok) throw await graphError("Outlook mail search", res);
+    const json = (await res.json()) as {
+      value?: Array<GraphMessage & { parentFolderId?: string }>;
+      "@odata.nextLink"?: string;
+    };
+    out.push(...(json.value ?? []));
+    url = json["@odata.nextLink"];
+  }
+  return out.slice(0, maxResults);
+}
+
+/** Download one attachment's raw bytes. Refuses anything over 50 MB. */
+export async function getAttachmentBytes(
+  accessToken: string,
+  messageId: string,
+  attachmentId: string
+): Promise<{ bytes: Uint8Array; contentType: string | null }> {
+  const res = await fetch(
+    `${GRAPH}/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}/$value`,
+    { method: "GET", headers: { Authorization: `Bearer ${accessToken}`, Prefer: IMMUTABLE_ID } }
+  );
+  if (!res.ok) throw await graphError("Outlook attachment download", res);
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_ATTACHMENT_BYTES) {
+    throw new Error("Outlook attachment download refused: attachment too large");
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.length > MAX_ATTACHMENT_BYTES) {
+    throw new Error("Outlook attachment download refused: attachment too large");
+  }
+  return { bytes, contentType: res.headers.get("content-type") };
+}
+
 /**
  * Postgres text can't hold NUL, and other C0 controls are noise. Keep tab,
  * newline and carriage return.
