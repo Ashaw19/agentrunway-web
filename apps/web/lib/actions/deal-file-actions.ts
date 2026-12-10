@@ -32,7 +32,12 @@ import {
   isExpectedDealPath,
   isSha256Hex,
 } from "@/lib/deal-upload";
-import type { DealDocument, DealFile, DealParty, WorkContact } from "@agent-runway/core/types/database";
+import {
+  applyConditionsToChecklist,
+  conditionRows,
+  type ConditionRow,
+} from "@agent-runway/core/lib/deal-documents/conditions";
+import type { DealCondition, DealDocument, DealFile, DealParty, WorkContact } from "@agent-runway/core/types/database";
 
 export type ActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -41,6 +46,9 @@ export type DealFileView = {
   documents: DealDocument[];
   parties: (DealParty & { work_contact: WorkContact | null })[];
   checklist: ReturnType<typeof checklistStatus>;
+  /** True once an Agreement of Purchase and Sale (or amendment) on the file has been read. */
+  apsRead: boolean;
+  conditionRows: ConditionRow[];
 };
 
 const SIGNED_URL_SECONDS = 600;
@@ -82,18 +90,33 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
     if (docs.error || parties.error) return FAILED("load the deal file");
 
     const documents = (docs.data ?? []) as DealDocument[];
-    const items = checklistFor({
-      side: sideFromDeal(side),
-      rural: file.rural,
-      condo: file.condo,
-      newConstruction: file.new_construction,
-    });
+    const apsRead = documents.some(
+      (d) => (d.doc_type === "aps" || d.doc_type === "amendment") && d.read_status === "read",
+    );
+    let conditions: DealCondition[] | null = null;
+    if (apsRead) {
+      const found = await supabase.from("deal_conditions").select("*").eq("deal_file_id", file.id).eq("user_id", userId);
+      if (found.error) return FAILED("load the deal file");
+      conditions = (found.data ?? []) as DealCondition[];
+    }
+    const docTypes = documents.map((d) => d.doc_type);
+    const items = applyConditionsToChecklist(
+      checklistFor({
+        side: sideFromDeal(side),
+        rural: file.rural,
+        condo: file.condo,
+        newConstruction: file.new_construction,
+      }),
+      conditions,
+    );
     return {
       ok: true,
       file,
       documents,
       parties: (parties.data ?? []) as DealFileView["parties"],
-      checklist: checklistStatus(items, documents.map((d) => d.doc_type), file.not_needed ?? []),
+      checklist: checklistStatus(items, docTypes, file.not_needed ?? []),
+      apsRead,
+      conditionRows: conditions ? conditionRows(conditions, docTypes) : [],
     };
   } catch {
     return FAILED("open the deal file");
