@@ -51,7 +51,7 @@ export type ConditionRow = {
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** "2026-03-03" -> "Due 3 Mar 2026", from the string parts only. */
-function deadlineLabel(deadline: string | null): string {
+export function deadlineLabel(deadline: string | null): string {
   const m = deadline ? /^(\d{4})-(\d{2})-(\d{2})/.exec(deadline) : null;
   if (!m) return "No deadline found";
   const month = MONTHS[Number(m[2]) - 1];
