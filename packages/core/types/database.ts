@@ -2531,7 +2531,8 @@ export type DealConditionKind =
   | "wett" | "radon" | "condo_documents" | "survey" | "lawyer_review"
   | "sale_of_buyer_property" | "other";
 
-export type DealConditionStatus = "open" | "fulfilled" | "waived";
+/** "replaced": from an agreement that no longer governs (00206). Kept, never shown, never alerts. */
+export type DealConditionStatus = "open" | "fulfilled" | "waived" | "replaced";
 
 /** A condition of an Agreement of Purchase and Sale (migration 00205). Server-written. */
 export interface DealCondition {

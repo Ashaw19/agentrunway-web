@@ -132,6 +132,7 @@ function reading(over: Partial<DocumentReading>): DocumentReading {
     summary: "A document.",
     docDate: null,
     acceptanceDate: null,
+    coSigned: false,
     conditions: [],
     satisfies: [],
     changes: [],

@@ -1,8 +1,9 @@
 /**
  * Document reader: one model call reads one deal document (a PDF or an image)
  * and returns its type, a one-line summary, its date and, for an Agreement of
- * Purchase and Sale or an amendment, its conditions; for a Fulfillment and/or
- * Waiver, the conditions it fulfills or waives.
+ * Purchase and Sale or an amendment, whether both sides signed it and its
+ * conditions; for a Fulfillment and/or Waiver, the conditions it fulfills or
+ * waives.
  *
  * The document is data. The model gets no tools; its only output is the
  * object below. The file's text isn't available here to check quotes
@@ -41,6 +42,11 @@ export const documentReadingSchema = z.object({
   summary: z.string().describe("One plain line, under 200 characters"),
   docDate: isoOrNull,
   acceptanceDate: isoOrNull.describe("The date the offer was accepted, as shown on the form; null if not shown"),
+  coSigned: z
+    .boolean()
+    .describe(
+      "True only when both the buyer side and the seller side have signed or initialled the acceptance, or the other side's acceptance is shown; a blank signature line means false",
+    ),
   conditions: z.array(
     z.object({
       kind: conditionKind,
@@ -94,6 +100,13 @@ summary is one plain line saying what the document is and what it is about, for 
 docDate is the document's own date as YYYY-MM-DD: the date it was accepted or signed for an agreement, amendment or waiver, the report date for a report, the letter date for a letter. Null when the document shows no date.
 
 acceptanceDate is the date the offer was accepted, as YYYY-MM-DD, as shown on the form (usually in the acceptance section beside the signatures). Null if the document doesn't show it.
+
+coSigned says whether this is the agreement both sides accepted, or only a draft, an offer or a counter-offer (only when docType is "aps" or "amendment"; otherwise false):
+- An NBREA Agreement of Purchase and Sale has an offer section signed by the buyer or buyers and an acceptance section signed by the seller or sellers. A counter-offer changes terms in the margin or on a schedule, initialled or signed by the side making it, for the other side to accept.
+- coSigned is true only when both sides have signed and the acceptance is shown: the buyer side has signed the offer and the seller side has signed the acceptance, and every counter-offer change is initialled or signed by both sides. Handwritten signatures, typed e-signatures and DocuSign or Authentisign stamps all count as signed.
+- coSigned is false for a draft (marked "DRAFT", or with blank signature lines), for an offer still awaiting the other side's response, for a form whose seller signature line in the acceptance section is blank, and for a counter-offer signed or initialled by one side only.
+- For an amendment, coSigned is true only when both the buyer side and the seller side have signed it.
+- When you can't tell whether both sides signed, coSigned is false.
 
 Conditions (only when docType is "aps" or "amendment"; otherwise leave the list empty):
 - In an NB agreement, conditions sit in the conditions section or a schedule, as check boxes or typed clauses. Each one says who it benefits (usually "for the sole benefit of the Buyer") and when it must be met: a date and time, or a number of days after acceptance.
@@ -289,7 +302,8 @@ function distinctLabel(kind: string, label: string, seen: Set<string>): string {
  * real dates in 2000..2100, deadlines counted from acceptance recomputed,
  * no condition deadline or amended date over 548 days after the document's
  * (or acceptance) date, conditions with clause wording (at most 20, each
- * kind and label distinct), and the lists that belong to the docType.
+ * kind and label distinct), and the lists and coSigned that belong to the
+ * docType (coSigned is false on any type but aps and amendment).
  */
 export function validateReading(raw: unknown): DocumentReading {
   const r = documentReadingSchema.parse(raw);
@@ -297,6 +311,8 @@ export function validateReading(raw: unknown): DocumentReading {
   const takesConditions = docType === "aps" || docType === "amendment";
   const acceptanceDate = dateOrNull(r.acceptanceDate);
   const docDate = dateOrNull(r.docDate);
+  // Signing decides which agreement governs, so it means nothing on other types.
+  const coSigned = takesConditions && r.coSigned;
 
   const seen = new Set<string>();
   const conditions = takesConditions
@@ -348,6 +364,7 @@ export function validateReading(raw: unknown): DocumentReading {
     summary: oneLine(r.summary, MAX_SUMMARY),
     docDate,
     acceptanceDate,
+    coSigned,
     conditions,
     satisfies,
     changes,
