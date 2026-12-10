@@ -25,18 +25,20 @@ function fakeAdmin(opts: { runId?: string | null; insertError?: boolean; insertT
 
 const writes: AssistantWrite[] = [
   { table: "deal_documents", rowId: "doc-1", action: "insert", before: null, after: { id: "doc-1", file_name: "offer.pdf" } },
+  { table: "deal_files", rowId: "file-1", action: "insert", before: null, after: { id: "file-1" } },
   { table: "assistant_flags", rowId: "flag-1", action: "insert", before: null, after: { id: "flag-1", kind: "signed" } },
   { table: "work_contacts", rowId: "wc-1", action: "update", before: { id: "wc-1", name: "Pat" }, after: { id: "wc-1", name: "Pat Example" } },
 ];
+const docs = writes.slice(0, 2);
 
 describe("recordAssistantWrites", () => {
   it("writes one ordered ai_run_writes row per write", async () => {
     const { admin, inserted } = fakeAdmin({ runId: "run-9" });
-    await recordAssistantWrites(admin, "user-1", "graph-msg-1", "documents", writes);
+    await recordAssistantWrites(admin, "user-1", "graph-msg-1", "documents", docs);
     expect(inserted).toHaveLength(1);
     const rows = inserted[0];
-    expect(rows.map((r) => r.seq)).toEqual([0, 1, 2]);
-    expect(rows.map((r) => r.table_name)).toEqual(["deal_documents", "assistant_flags", "work_contacts"]);
+    expect(rows.map((r) => r.seq)).toEqual([0, 1]);
+    expect(rows.map((r) => r.table_name)).toEqual(["deal_documents", "deal_files"]);
     for (const r of rows) {
       expect(r).toMatchObject({
         user_id: "user-1",
@@ -48,18 +50,20 @@ describe("recordAssistantWrites", () => {
         ai_run_id: "run-9",
       });
     }
-    expect(rows[2]).toMatchObject({ row_id: "wc-1", action: "update", before_image: { id: "wc-1", name: "Pat" } });
     expect(rows[0].before_image).toBeNull();
     expect(rows[0].after_image).toEqual({ id: "doc-1", file_name: "offer.pdf" });
   });
 
-  it("marks documents and flags irreversible with the undo text, others not", async () => {
+  it("marks documents irreversible with the undo text", async () => {
     const { admin, inserted } = fakeAdmin();
-    await recordAssistantWrites(admin, "user-1", "m", "documents", writes);
-    const rows = inserted[0];
-    expect(rows[0].irreversible_reason).toBe(UNDO_EXCLUDED.deal_documents);
-    expect(rows[1].irreversible_reason).toBe(UNDO_EXCLUDED.assistant_flags);
-    expect(rows[2].irreversible_reason).toBeNull();
+    await recordAssistantWrites(admin, "user-1", "m", "documents", docs);
+    expect(inserted[0][0].irreversible_reason).toBe(UNDO_EXCLUDED.deal_documents);
+  });
+
+  it("records an update with its before image", async () => {
+    const { admin, inserted } = fakeAdmin();
+    await recordAssistantWrites(admin, "user-1", "m", "people", [writes[3]]);
+    expect(inserted[0][0]).toMatchObject({ row_id: "wc-1", action: "update", before_image: { id: "wc-1", name: "Pat" } });
   });
 
   it("leaves ai_run_id null when no recent mail-understanding run exists", async () => {
@@ -84,8 +88,8 @@ describe("recordAssistantWrites", () => {
 
   it("gives each part its own tool_call_id; people rows have no irreversible text", async () => {
     const { admin, inserted } = fakeAdmin();
-    await recordAssistantWrites(admin, "u", "m1", "people", [writes[2]]);
-    await recordAssistantWrites(admin, "u", "m1", "flags", [writes[1]]);
+    await recordAssistantWrites(admin, "u", "m1", "people", [writes[3]]);
+    await recordAssistantWrites(admin, "u", "m1", "flags", [writes[2]]);
     expect(inserted[0][0]).toMatchObject({ tool_call_id: "m1:people", irreversible_reason: null });
     expect(inserted[1][0]).toMatchObject({ tool_call_id: "m1:flags", irreversible_reason: UNDO_EXCLUDED.assistant_flags });
   });
@@ -96,9 +100,24 @@ describe("recordAssistantWrites", () => {
     expect(inserted[0][0].irreversible_reason).toBe(UNDO_EXCLUDED.deal_files);
   });
 
-  it("truncates a long id to 120 characters keeping the suffix", () => {
-    const id = assistantToolCallId("x".repeat(150), "people");
-    expect(id).toHaveLength(120);
+  it("hashes a long id: 120 chars or fewer, distinct per message, stable, short ids unchanged", () => {
+    const a = "x".repeat(140) + "a".repeat(10);
+    const b = "x".repeat(140) + "b".repeat(10);
+    const id = assistantToolCallId(a, "people");
+    expect(id.length).toBeLessThanOrEqual(120);
     expect(id.endsWith(":people")).toBe(true);
+    expect(id).not.toBe(assistantToolCallId(b, "people"));
+    expect(id).toBe(assistantToolCallId(a, "people"));
+    expect(assistantToolCallId("short", "flags")).toBe("short:flags");
+  });
+
+  it("skips and logs a write whose table does not match the part", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { admin, inserted } = fakeAdmin();
+    await recordAssistantWrites(admin, "u", "m", "people", [writes[0], writes[3]]);
+    expect(inserted[0].map((r) => r.table_name)).toEqual(["work_contacts"]);
+    expect(inserted[0][0].seq).toBe(0);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 });

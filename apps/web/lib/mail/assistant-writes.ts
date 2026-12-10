@@ -2,9 +2,11 @@
  * The email assistant's writes in the AI activity ledger (ai_run_writes), so
  * Andrew can see what it filed, flagged and linked. Same row shape as
  * lib/ai/write-ledger.ts: source "other", tool_name "emailAssistant",
- * tool_call_id = the Graph message id. Filed documents and flags are not
+ * tool_call_id = assistantToolCallId (the Graph message id plus the part, so
+ * documents, people and flags undo separately). Filed documents and flags are not
  * undoable (UNDO_EXCLUDED), so those rows carry the reason. Never throws.
  */
+import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { UNDO_EXCLUDED, redactRow } from "@agent-runway/core/lib/ai-activity";
 import type { AiRunWrite } from "@agent-runway/core/types/database";
@@ -22,10 +24,21 @@ const TOOL_CALL_ID_MAX = 120;
 
 export type AssistantWritePart = "documents" | "people" | "flags";
 
-/** Undo works per tool_call_id, so each kind of write gets its own: `<id>:<part>`, at most 120 characters. */
+const PART_TABLES: Record<AssistantWritePart, readonly AssistantWrite["table"][]> = {
+  documents: ["deal_documents", "deal_files"],
+  people: ["work_contacts", "deal_parties"],
+  flags: ["assistant_flags"],
+};
+
+/**
+ * Undo works per tool_call_id, so each kind of write gets its own. `<id>:<part>`
+ * when it fits in 120 characters, else `m:<sha256 of the id, 40 hex>:<part>`
+ * (truncating would merge messages whose long ids share a prefix).
+ */
 export function assistantToolCallId(messageGraphId: string, part: AssistantWritePart): string {
-  const suffix = `:${part}`;
-  return messageGraphId.slice(0, TOOL_CALL_ID_MAX - suffix.length) + suffix;
+  const plain = `${messageGraphId}:${part}`;
+  if (plain.length <= TOOL_CALL_ID_MAX) return plain;
+  return `m:${createHash("sha256").update(messageGraphId).digest("hex").slice(0, 40)}:${part}`;
 }
 
 /** The user's latest mail-understanding run in the last 10 minutes, or null. */
@@ -54,8 +67,14 @@ export async function recordAssistantWrites(
   part: AssistantWritePart,
   writes: AssistantWrite[],
 ): Promise<void> {
-  if (writes.length === 0) return;
   try {
+    const allowed = PART_TABLES[part] ?? [];
+    writes = writes.filter((w) => {
+      if (allowed.includes(w.table)) return true;
+      console.warn(`[assistant-writes] skipped a ${w.table} write recorded under part "${part}"`);
+      return false;
+    });
+    if (writes.length === 0) return;
     const aiRunId = await latestUnderstandingRun(admin, userId);
     const rows: Array<Omit<AiRunWrite, "id" | "created_at" | "undone_at">> = writes.map((w, seq) => ({
       user_id: userId,
