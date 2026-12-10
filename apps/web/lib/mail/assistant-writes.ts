@@ -43,15 +43,26 @@ export function assistantToolCallId(messageGraphId: string, part: AssistantWrite
   return `m:${createHash("sha256").update(messageGraphId).digest("hex").slice(0, 40)}:${part}`;
 }
 
-/** The user's latest mail-understanding run in the last 10 minutes, or null. */
-async function latestUnderstandingRun(admin: SupabaseClient, userId: string): Promise<string | null> {
+/**
+ * The ai_runs feature each part's writes belong to: the document reader's
+ * own run for "reading", the mail-understanding run for the rest.
+ */
+const PART_FEATURE: Record<AssistantWritePart, string> = {
+  documents: "mail-understanding",
+  people: "mail-understanding",
+  flags: "mail-understanding",
+  reading: "deal-document-reading",
+};
+
+/** The user's latest run of `feature` in the last 10 minutes, or null. */
+async function latestRun(admin: SupabaseClient, userId: string, feature: string): Promise<string | null> {
   try {
     const since = new Date(Date.now() - RUN_WINDOW_MS).toISOString();
     const { data } = await admin
       .from("ai_runs")
       .select("id")
       .eq("user_id", userId)
-      .eq("feature", "mail-understanding")
+      .eq("feature", feature)
       .gte("created_at", since)
       .order("created_at", { ascending: false })
       .limit(1);
@@ -77,7 +88,7 @@ export async function recordAssistantWrites(
       return false;
     });
     if (writes.length === 0) return;
-    const aiRunId = await latestUnderstandingRun(admin, userId);
+    const aiRunId = await latestRun(admin, userId, PART_FEATURE[part] ?? "mail-understanding");
     const rows: Array<Omit<AiRunWrite, "id" | "created_at" | "undone_at">> = writes.map((w, seq) => ({
       user_id: userId,
       ai_run_id: aiRunId,

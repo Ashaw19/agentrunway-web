@@ -73,6 +73,16 @@ describe("recordAssistantWrites", () => {
     expect(runQuery.eq).toHaveBeenCalledWith("feature", "mail-understanding");
   });
 
+  it("links the document reader's writes to its own deal-document-reading run", async () => {
+    const { admin, inserted, runQuery } = fakeAdmin({ runId: "run-doc" });
+    await recordAssistantWrites(admin, "user-1", "doc:d1", "reading", [
+      { table: "deal_conditions", rowId: "c1", action: "insert", before: null, after: { id: "c1" } },
+    ]);
+    expect(runQuery.eq).toHaveBeenCalledWith("feature", "deal-document-reading");
+    expect(runQuery.eq).not.toHaveBeenCalledWith("feature", "mail-understanding");
+    expect(inserted[0][0].ai_run_id).toBe("run-doc");
+  });
+
   it("does nothing for no writes", async () => {
     const { admin, inserted } = fakeAdmin();
     await recordAssistantWrites(admin, "user-1", "m", "documents", []);

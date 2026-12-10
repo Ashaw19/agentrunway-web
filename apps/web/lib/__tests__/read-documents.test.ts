@@ -18,7 +18,7 @@ import {
 const NOW = new Date("2026-03-05T15:00:00Z"); // 11:00 Atlantic, 5 Mar 2026
 const USER = "00000000-0000-4000-8000-000000000001";
 const FILE = "00000000-0000-4000-8000-0000000000f1";
-const DEADLINE = NOW.getTime() + 60_000;
+const DEADLINE = NOW.getTime() + 240_000;
 
 type Doc = PendingDocument & { reading: Record<string, unknown> | null };
 
@@ -83,11 +83,11 @@ class FakeDb implements ReadDocumentsDb {
     Object.assign(c, patch);
     return { ...c };
   }
-  async readWaivers(userId: string, dealFileId: string, exceptId: string) {
+  async readDocumentsOnFile(userId: string, dealFileId: string, exceptId: string) {
     return this.docs
       .filter((d) => d.user_id === userId && d.deal_file_id === dealFileId && d.id !== exceptId && d.read_status === "read")
       .sort((a, b) => a.received_at.localeCompare(b.received_at))
-      .map((d) => ({ id: d.id, doc_date: d.doc_date, reading: d.reading }));
+      .map((d) => ({ id: d.id, doc_date: d.doc_date, received_at: d.received_at, reading: d.reading }));
   }
   async insertFlag(row: Omit<AssistantFlag, "id" | "status" | "created_at" | "updated_at">) {
     if (this.flags.some((f) => f.user_id === row.user_id && f.kind === row.kind && f.title === row.title)) return null;
@@ -521,6 +521,133 @@ describe("runDocumentReading", () => {
     const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
 
     expect(res).toMatchObject({ read: 0, failed: 1 });
+    expect(db.docs[0]).toMatchObject({ read_status: "pending", read_attempts: 1 });
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  // ── Amendments read before the APS ──
+
+  const amendment = (to: string, docDate: string | null, label: string | null = "Home inspection") =>
+    reading({
+      docType: "amendment",
+      docDate,
+      changes: [{ kind: "inspection", label, field: "deadline", from: "2026-03-10", to, quote: `Extended to ${to}.` }],
+    });
+
+  it("an amendment read before the APS still moves the APS's deadline, with no flag", async () => {
+    db.docs.push(doc("amend-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T11:00:00Z" }));
+    readings.set("amend-1.pdf", amendment("2026-03-14", "2026-03-04"));
+    readings.set("aps-1.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.find((c) => c.kind === "inspection")).toMatchObject({ deadline: "2026-03-14", alert_sent_at: null });
+    expect(db.conds.find((c) => c.kind === "financing")!.deadline).toBe("2026-03-12");
+    expect(db.flags).toHaveLength(0);
+  });
+
+  it("amendments re-apply oldest document date first, so the latest wins", async () => {
+    // Received newest first: the later amendment (6 Mar) arrived before the earlier one (4 Mar).
+    db.docs.push(doc("amend-late", { received_at: "2026-03-01T09:00:00Z" }));
+    db.docs.push(doc("amend-early", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T11:00:00Z" }));
+    readings.set("amend-late.pdf", amendment("2026-03-20", "2026-03-06"));
+    readings.set("amend-early.pdf", amendment("2026-03-14", "2026-03-04"));
+    readings.set("aps-1.pdf", APS);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.find((c) => c.kind === "inspection")!.deadline).toBe("2026-03-20");
+    expect(db.flags).toHaveLength(0);
+  });
+
+  it("an APS read again after an amendment keeps the amended deadline and its sent alert", async () => {
+    db.docs.push(doc("aps-1", { received_at: "2026-03-01T10:00:00Z" }));
+    db.docs.push(doc("amend-1", { received_at: "2026-03-02T10:00:00Z" }));
+    readings.set("aps-1.pdf", APS);
+    readings.set("amend-1.pdf", amendment("2026-03-14", "2026-03-04"));
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    expect(db.flags).toHaveLength(1);
+    const insp = db.conds.find((c) => c.kind === "inspection")!;
+    insp.alert_sent_at = "2026-03-13T12:00:00Z";
+    Object.assign(db.docs[0]!, { read_status: "pending", read_attempts: 0 });
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.find((c) => c.kind === "inspection")).toMatchObject({
+      deadline: "2026-03-14",
+      alert_sent_at: "2026-03-13T12:00:00Z",
+    });
+    expect(db.flags).toHaveLength(1);
+  });
+
+  // ── Matching by kind alone ──
+
+  it("an APS re-read with a different label for the only condition of its kind updates that row", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    Object.assign(db.docs[0]!, { read_status: "pending" });
+    const relabelled = structuredClone(APS);
+    relabelled.conditions[0]!.label = "Inspection";
+    relabelled.conditions[0]!.deadline = "2026-03-11";
+    readings.set("aps-1.pdf", relabelled);
+
+    const res = await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(res.conditions).toBe(0);
+    expect(db.conds).toHaveLength(2);
+    expect(db.conds[0]).toMatchObject({ kind: "inspection", label: "Home inspection", deadline: "2026-03-11" });
+  });
+
+  it("two conditions of the same kind are never matched by kind alone", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+    Object.assign(db.docs[0]!, { read_status: "pending" });
+    const two = structuredClone(APS);
+    two.conditions[0]!.label = "Inspection";
+    two.conditions.push({ ...two.conditions[0]!, label: "Pest inspection" });
+    readings.set("aps-1.pdf", two);
+
+    await runDocumentReading(deps(), { deadlineMs: DEADLINE });
+
+    expect(db.conds.filter((c) => c.kind === "inspection").map((c) => c.label)).toEqual([
+      "Home inspection",
+      "Inspection",
+      "Pest inspection",
+    ]);
+  });
+
+  // ── Time left in the run ──
+
+  it("does not start a read with less than 90 seconds left", async () => {
+    db.docs.push(doc("aps-1"));
+    readings.set("aps-1.pdf", APS);
+
+    const res = await runDocumentReading(deps(), { deadlineMs: NOW.getTime() + 89_000 });
+
+    expect(res).toEqual({ read: 0, failed: 0, skipped: 0, conditions: 0, capped: 0 });
+    expect(read).not.toHaveBeenCalled();
+    expect(db.docs[0]).toMatchObject({ read_status: "pending", read_attempts: 0 });
+  });
+
+  it("a read cut off by the deadline counts as an attempt when it started with a minute or more left", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    db.docs.push(doc("slow-1"));
+    let clock = NOW.getTime();
+    read.mockImplementationOnce(async () => {
+      clock = NOW.getTime() + 120_000;
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    });
+
+    const res = await runDocumentReading(
+      { ...deps(), now: () => new Date(clock) },
+      { deadlineMs: NOW.getTime() + 100_000 },
+    );
+
+    expect(res.failed).toBe(1);
     expect(db.docs[0]).toMatchObject({ read_status: "pending", read_attempts: 1 });
     vi.mocked(console.warn).mockRestore();
   });

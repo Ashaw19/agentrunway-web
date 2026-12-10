@@ -248,6 +248,24 @@ describe("validateReading", () => {
     const r = validateReading(raw({ conditions: [condition(), condition({ label: "home inspection" })] }));
     expect(new Set(r.conditions.map((c) => c.label.toLowerCase())).size).toBe(2);
   });
+
+  it("drops a condition deadline more than 548 days after the document's date", () => {
+    // docDate 2026-02-20 + 548 days = 2027-08-22.
+    const at = (deadline: string, over: Record<string, unknown> = {}) =>
+      validateReading(raw({ ...over, conditions: [condition({ deadline, deadlineText: null })] })).conditions[0]!;
+    expect(at("2027-08-22").deadline).toBe("2027-08-22");
+    expect(at("2027-08-23").deadline).toBeNull();
+    expect(at("2027-08-23").clauseQuote).toContain("home inspection");
+  });
+
+  it("uses the acceptance date when the document has no date, and keeps the deadline when neither is known", () => {
+    const at = (deadline: string, over: Record<string, unknown>) =>
+      validateReading(raw({ ...over, conditions: [condition({ deadline, deadlineText: null })] })).conditions[0]!.deadline;
+    // acceptance 2026-03-02 + 548 days = 2027-09-01.
+    expect(at("2027-09-01", { docDate: null, acceptanceDate: "2026-03-02" })).toBe("2027-09-01");
+    expect(at("2027-09-02", { docDate: null, acceptanceDate: "2026-03-02" })).toBeNull();
+    expect(at("2030-01-01", { docDate: null, acceptanceDate: null })).toBe("2030-01-01");
+  });
 });
 
 describe("readDealDocument", () => {

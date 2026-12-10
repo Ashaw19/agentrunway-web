@@ -13,7 +13,8 @@
  *
  * Always writes heartbeat cron:mail-sync (routine-heartbeats, 00191): "error"
  * when a token failed or the run had errors and stored and understood nothing
- * (mailSyncOutcome), else "ok", with the counts as the note.
+ * (mailSyncOutcome), or when documents failed to read and none was read;
+ * else "ok", with the counts as the note.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -75,7 +76,8 @@ export async function POST(req: NextRequest) {
     );
 
     // After the mail run, with what is left of the budget. A failure in either
-    // step goes in the note and never changes the mail outcome.
+    // step goes in the note; the outcome turns "error" only when documents
+    // failed to read and none was read.
     const tokenForUser = async (userId: string): Promise<string | null> => {
       const { data, error } = await db
         .from("email_connections")
@@ -89,12 +91,14 @@ export async function POST(req: NextRequest) {
     };
 
     let docsNote = "";
+    let docsAllFailed = false;
     try {
       const docs = await runDocumentReading(
         { admin: db, read: readDealDocument, download: supabaseDownload(db), now: () => new Date() },
         { deadlineMs },
       );
       docsNote = `, ${docs.read} docs read${docs.failed ? `, ${docs.failed} docs failed` : ""}`;
+      docsAllFailed = docs.failed > 0 && docs.read === 0;
     } catch (err) {
       console.error("[mail-sync] document reading failed:", err instanceof Error ? err.message : "unknown");
       docsNote = ", document reading failed";
@@ -119,7 +123,8 @@ export async function POST(req: NextRequest) {
       `${result.capped ? `, ${result.capped} at daily cap` : ""}` +
       docsNote +
       alertsNote;
-    await writeHeartbeat(ROUTINE_ID, mailSyncOutcome(result), note, db);
+    const outcome = docsAllFailed ? "error" : mailSyncOutcome(result);
+    await writeHeartbeat(ROUTINE_ID, outcome, note, db);
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

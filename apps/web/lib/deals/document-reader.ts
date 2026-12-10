@@ -143,6 +143,8 @@ const MAX_SUMMARY = 200;
 const MAX_LABEL = 80;
 const MAX_TEXT = 300;
 const MAX_QUOTE = 2000;
+/** About 18 months: a condition deadline later than this after the document's date is a misread. */
+const MAX_DEADLINE_DAYS = 548;
 
 /** A real YYYY-MM-DD between 2000-01-01 and 2100-12-31, else null. */
 function dateOrNull(s: string | null | undefined): string | null {
@@ -261,6 +263,15 @@ function conditionDeadline(
 }
 
 /**
+ * Null when the deadline is more than 548 days after the document's date (or
+ * the acceptance date when the document shows none). Kept when neither is known.
+ */
+function plausibleDeadline(deadline: string | null, from: string | null): string | null {
+  if (!deadline || !from) return deadline;
+  return deadline > addDaysISO(from, MAX_DEADLINE_DAYS) ? null : deadline;
+}
+
+/**
  * Two conditions with the same kind and label would collide on the table's
  * unique key, so a repeat gets " 2", " 3".
  */
@@ -275,7 +286,8 @@ function distinctLabel(kind: string, label: string, seen: Set<string>): string {
  * Shape-check the model's object, then keep only what the rules allow:
  * a known docType (else "other"), a one-line summary without em dashes,
  * real dates in 2000..2100, deadlines counted from acceptance recomputed,
- * conditions with clause wording (at most 20, each
+ * no condition deadline over 548 days after the document's (or acceptance)
+ * date, conditions with clause wording (at most 20, each
  * kind and label distinct), and the lists that belong to the docType.
  */
 export function validateReading(raw: unknown): DocumentReading {
@@ -283,6 +295,7 @@ export function validateReading(raw: unknown): DocumentReading {
   const docType = DOC_TYPE_IDS.has(r.docType) ? r.docType : OTHER_DOC_TYPE;
   const takesConditions = docType === "aps" || docType === "amendment";
   const acceptanceDate = dateOrNull(r.acceptanceDate);
+  const docDate = dateOrNull(r.docDate);
 
   const seen = new Set<string>();
   const conditions = takesConditions
@@ -295,7 +308,10 @@ export function validateReading(raw: unknown): DocumentReading {
             kind: c.kind,
             label: distinctLabel(c.kind, oneLine(c.label, MAX_LABEL) || CONDITION_KIND_LABELS[c.kind], seen),
             benefits: c.benefits,
-            deadline: conditionDeadline(c.deadline, deadlineText ? c.deadlineText! : c.clauseQuote, acceptanceDate),
+            deadline: plausibleDeadline(
+              conditionDeadline(c.deadline, deadlineText ? c.deadlineText! : c.clauseQuote, acceptanceDate),
+              docDate ?? acceptanceDate,
+            ),
             deadlineText,
             clauseQuote: c.clauseQuote.trim().slice(0, MAX_QUOTE),
           };
@@ -329,7 +345,7 @@ export function validateReading(raw: unknown): DocumentReading {
   return {
     docType,
     summary: oneLine(r.summary, MAX_SUMMARY),
-    docDate: dateOrNull(r.docDate),
+    docDate,
     acceptanceDate,
     conditions,
     satisfies,

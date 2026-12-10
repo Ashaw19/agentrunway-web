@@ -6,15 +6,20 @@
  *
  * An Agreement of Purchase and Sale (or an amendment) writes its conditions,
  * one row per (deal file, kind, label); a row already there keeps its status.
- * An amendment that moves a condition's deadline updates it and raises a
- * document_change flag. A Fulfillment and/or Waiver closes the open
- * conditions it names, and because mail can arrive in any order, writing an
- * APS's conditions re-applies every waiver already read on the file.
+ * A condition matches by kind and label in any case, or, when the APS has the
+ * only condition of its kind and so does the file, by kind alone (the row
+ * keeps its label). An amendment that moves a condition's deadline updates it
+ * and raises a document_change flag. A Fulfillment and/or Waiver closes the
+ * open conditions it names. Because mail can arrive in any order, writing an
+ * APS's conditions re-applies the deadline changes of every amendment already
+ * read on the file (oldest first, no flags), then every waiver.
  *
  * Skipped without a model call: a file type the reader doesn't take, an
  * image over 5 MB or a PDF over 20 MB (the model's own limits). A user at
- * the daily cap waits for tomorrow. A read that throws is tried three times,
- * then marked failed. One document's failure never stops the run.
+ * the daily cap waits for tomorrow. No read starts with under 90 seconds left
+ * in the run. A read that throws, or is cut off by the run's deadline after
+ * starting with a minute or more left, is tried three times, then marked
+ * failed. One document's failure never stops the run.
  *
  * Every write goes to the AI activity ledger under "doc:<document id>",
  * part "reading".
@@ -38,6 +43,10 @@ const MAX_ATTEMPTS = 3;
 const MB = 1024 * 1024;
 const MAX_IMAGE_BYTES = 5 * MB;
 const MAX_PDF_BYTES = 20 * MB;
+/** No read starts with less than this left before the run's deadline. */
+const MIN_READ_MS = 90_000;
+/** A read cut off by the deadline counts as an attempt when it started with this much left. */
+const CUTOFF_COUNTS_MS = 60_000;
 /** Pending rows looked at per run: enough to get past users at their cap. */
 const PENDING_WINDOW = 50;
 
@@ -59,6 +68,14 @@ export type NewCondition = Pick<
 
 export type NewFlag = Omit<AssistantFlag, "id" | "status" | "created_at" | "updated_at">;
 
+/** A read document on the file and the reading stored with it. */
+export type StoredReading = {
+  id: string;
+  doc_date: string | null;
+  received_at: string;
+  reading: Record<string, unknown> | null;
+};
+
 /** The queue's reads and writes, so tests can run it in memory. */
 export interface ReadDocumentsDb {
   /** Pending documents with attempts left, oldest received first. */
@@ -75,12 +92,8 @@ export interface ReadDocumentsDb {
   /** Null when the (deal file, kind, label) row already exists. */
   insertCondition(row: NewCondition): Promise<DealCondition | null>;
   updateCondition(userId: string, id: string, patch: Partial<DealCondition>): Promise<DealCondition>;
-  /** The file's other read documents, oldest first, with their stored readings. */
-  readWaivers(
-    userId: string,
-    dealFileId: string,
-    exceptId: string,
-  ): Promise<Array<{ id: string; doc_date: string | null; reading: Record<string, unknown> | null }>>;
+  /** The file's other read documents, oldest received first, with their stored readings. */
+  readDocumentsOnFile(userId: string, dealFileId: string, exceptId: string): Promise<StoredReading[]>;
   /** Null when the same flag is already there. */
   insertFlag(row: NewFlag): Promise<AssistantFlag | null>;
 }
@@ -206,7 +219,7 @@ export function supabaseReadDocumentsDb(admin: SupabaseClient): ReadDocumentsDb 
       fail("deal_conditions update", error);
       return data as DealCondition;
     },
-    async readWaivers(userId, dealFileId, exceptId) {
+    async readDocumentsOnFile(userId, dealFileId, exceptId) {
       const { data, error } = await admin
         .from("deal_documents")
         .select("id, doc_date, reading, received_at")
@@ -215,8 +228,8 @@ export function supabaseReadDocumentsDb(admin: SupabaseClient): ReadDocumentsDb 
         .eq("read_status", "read")
         .neq("id", exceptId)
         .order("received_at", { ascending: true });
-      fail("deal_documents waivers", error);
-      return (data ?? []) as Array<{ id: string; doc_date: string | null; reading: Record<string, unknown> | null }>;
+      fail("deal_documents read on file", error);
+      return (data ?? []) as StoredReading[];
     },
     async insertFlag(row) {
       // The unique index is (user_id, kind, mail_message_id, title) NULLS NOT DISTINCT.
@@ -244,6 +257,7 @@ const sameLabel = (a: string, b: string) => a.trim().toLowerCase() === b.trim().
 const KINDS = new Set<string>(DEAL_CONDITION_KINDS);
 
 type Satisfy = DocumentReading["satisfies"][number];
+type Change = DocumentReading["changes"][number];
 
 /** The satisfies list of a stored reading that is a Fulfillment and/or Waiver, else []. */
 function storedSatisfies(reading: Record<string, unknown> | null): Satisfy[] {
@@ -254,6 +268,46 @@ function storedSatisfies(reading: Record<string, unknown> | null): Satisfy[] {
     if (x.outcome !== "fulfilled" && x.outcome !== "waived") return [];
     return [{ kind: x.kind as DealConditionKind, label: typeof x.label === "string" ? x.label : null, outcome: x.outcome }];
   });
+}
+
+/** The changes list of a stored reading that is an amendment, else []. */
+function storedChanges(reading: Record<string, unknown> | null): Change[] {
+  if (!reading || reading.docType !== "amendment" || !Array.isArray(reading.changes)) return [];
+  return (reading.changes as unknown[]).flatMap((c) => {
+    const x = c as { kind?: unknown; label?: unknown; from?: unknown; to?: unknown; quote?: unknown } | null;
+    if (!x || typeof x.kind !== "string" || !KINDS.has(x.kind)) return [];
+    if (typeof x.to !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(x.to)) return [];
+    return [{
+      kind: x.kind as DealConditionKind,
+      label: typeof x.label === "string" ? x.label : null,
+      field: "deadline" as const,
+      from: typeof x.from === "string" ? x.from : null,
+      to: x.to,
+      quote: typeof x.quote === "string" ? x.quote : "",
+    }];
+  });
+}
+
+/** Amendments oldest first: by their own date (undated last), then by when they arrived. */
+function amendmentOrder(a: StoredReading, b: StoredReading): number {
+  const da = a.doc_date ?? "9999-12-31";
+  const db = b.doc_date ?? "9999-12-31";
+  if (da !== db) return da < db ? -1 : 1;
+  return a.received_at < b.received_at ? -1 : a.received_at > b.received_at ? 1 : 0;
+}
+
+/**
+ * The APS's conditions with the stored amendments' deadline changes already
+ * applied, so a re-read APS doesn't put an amended deadline back (and send
+ * its alert again) before the change is re-applied to the rows.
+ */
+function withAmendedDeadlines(conditions: DocumentReading["conditions"], changes: Change[]): DocumentReading["conditions"] {
+  const out = conditions.map((c) => ({ ...c }));
+  for (const ch of changes) {
+    const hits = out.filter((c) => c.kind === ch.kind && (ch.label == null || sameLabel(c.label, ch.label)));
+    if (hits.length === 1) hits[0]!.deadline = ch.to;
+  }
+  return out;
 }
 
 // ── Runner ──────────────────────────────────────────────────────────────────
@@ -351,10 +405,12 @@ async function processDocument(
   }
   if (today >= ctx.dailyCap) return { kind: "capped" };
 
-  // 3. Download and read.
+  // 3. Download and read, only with time left to finish.
+  const leftMs = ctx.deadlineMs - deps.now().getTime();
+  if (leftMs < MIN_READ_MS) return { kind: "none" };
   ctx.beforeRead();
   const attempts = doc.read_attempts + 1;
-  const signal = AbortSignal.timeout(Math.max(1_000, ctx.deadlineMs - now.getTime()));
+  const signal = AbortSignal.timeout(Math.max(1_000, leftMs));
   let reading: DocumentReading;
   try {
     const bytes = await deps.download(doc.storage_path);
@@ -374,9 +430,12 @@ async function processDocument(
       abortSignal: signal,
     }));
   } catch (err) {
-    // Cut off by the run's own deadline: not the document's fault, try next run.
-    if (signal.aborted) return { kind: "none" };
-    console.warn("[read-documents] read failed:", err instanceof Error ? err.message : "unknown");
+    // Cut off by the run's own deadline. With a minute or more to read it,
+    // it counts, so a document too slow to ever finish ends failed; with less,
+    // it is not the document's fault and waits for the next run.
+    const cutOff = signal.aborted || deps.now().getTime() >= ctx.deadlineMs;
+    if (cutOff && leftMs < CUTOFF_COUNTS_MS) return { kind: "none" };
+    console.warn("[read-documents] read failed:", cutOff ? "cut off by the run's deadline" : err instanceof Error ? err.message : "unknown");
     const w = await updateDoc({ read_attempts: attempts, read_status: attempts >= MAX_ATTEMPTS ? "failed" : "pending" }, true);
     if (w) await record([w]);
     return { kind: "failed" };
@@ -415,11 +474,22 @@ async function processDocument(
     const satisfiedOn = (d: string | null) => d ?? atlanticISODate(readAt);
     if (reading.docType === "aps" || reading.docType === "amendment") {
       const conds = await db.conditions(userId, doc.deal_file_id);
-      // Changes first, so a moved deadline raises its flag even when the
-      // amendment also lists the condition with its new date.
-      if (reading.docType === "amendment") await applyChanges(db, doc, reading, conds, writes);
-      added = await upsertConditions(db, doc, reading, conds, writes);
-      for (const w of await db.readWaivers(userId, doc.deal_file_id, doc.id)) {
+      const others = await db.readDocumentsOnFile(userId, doc.deal_file_id, doc.id);
+      if (reading.docType === "amendment") {
+        // Changes first, so a moved deadline raises its flag even when the
+        // amendment also lists the condition with its new date.
+        await applyChanges(db, doc, reading.changes, conds, writes, true);
+        added = await upsertConditions(db, doc, reading.conditions, conds, writes, false);
+      } else {
+        // The amendments already read win over the APS, oldest first.
+        const amended = others
+          .filter((o) => storedChanges(o.reading).length > 0)
+          .sort(amendmentOrder)
+          .flatMap((o) => storedChanges(o.reading));
+        added = await upsertConditions(db, doc, withAmendedDeadlines(reading.conditions, amended), conds, writes, true);
+        await applyChanges(db, doc, amended, conds, writes, false);
+      }
+      for (const w of others) {
         await applySatisfies(db, userId, conds, storedSatisfies(w.reading), w.id, satisfiedOn(w.doc_date), writes);
       }
     } else if (reading.docType === "fulfillment_waiver" && reading.satisfies.length > 0) {
@@ -441,22 +511,35 @@ async function processDocument(
 }
 
 /**
- * Adds the reading's conditions. A row already there for (kind, label) keeps
- * its status; its deadline, wording and benefit follow the document, and a
- * new deadline clears alert_sent_at so the alert is sent for the new date.
+ * Adds the conditions. A row already there for (kind, label) keeps its
+ * status; its deadline, wording and benefit follow the document, and a new
+ * deadline clears alert_sent_at so the alert is sent for the new date. With
+ * `byKindAlone` (an APS), a condition whose label matches nothing is the same
+ * as the file's only condition of its kind when it is also the only one of
+ * its kind in the document; that row keeps its label. An amendment lists only
+ * conditions it adds, so its conditions match by label only.
  * Returns how many rows were added. `conds` is kept up to date.
  */
 async function upsertConditions(
   db: ReadDocumentsDb,
   doc: PendingDocument,
-  reading: DocumentReading,
+  conditions: DocumentReading["conditions"],
   conds: DealCondition[],
   writes: AssistantWrite[],
+  byKindAlone: boolean,
 ): Promise<number> {
   let added = 0;
-  for (const c of reading.conditions) {
+  for (const c of conditions) {
     // Same kind and label in any case is the same condition (the unique key is exact).
-    const i = conds.findIndex((x) => x.kind === c.kind && sameLabel(x.label, c.label));
+    let i = conds.findIndex((x) => x.kind === c.kind && sameLabel(x.label, c.label));
+    if (
+      i < 0 &&
+      byKindAlone &&
+      conditions.filter((x) => x.kind === c.kind).length === 1 &&
+      conds.filter((x) => x.kind === c.kind).length === 1
+    ) {
+      i = conds.findIndex((x) => x.kind === c.kind);
+    }
     if (i < 0) {
       const row = await db.insertCondition({
         user_id: doc.user_id,
@@ -496,15 +579,19 @@ function matching(conds: DealCondition[], kind: string, label: string | null): D
   return conds.filter((c) => c.kind === kind && (label == null || sameLabel(c.label, label)));
 }
 
-/** An amendment's moved deadlines: update the condition and raise a flag. */
+/**
+ * An amendment's moved deadlines: update the condition and, with
+ * `raiseFlags` (the amendment's own read), raise a flag.
+ */
 async function applyChanges(
   db: ReadDocumentsDb,
   doc: PendingDocument,
-  reading: DocumentReading,
+  changes: Change[],
   conds: DealCondition[],
   writes: AssistantWrite[],
+  raiseFlags: boolean,
 ): Promise<void> {
-  for (const ch of reading.changes) {
+  for (const ch of changes) {
     const hits = matching(conds, ch.kind, ch.label);
     // Without a label, a kind with more than one condition is ambiguous.
     if (hits.length !== 1) continue;
@@ -513,6 +600,7 @@ async function applyChanges(
     const updated = await db.updateCondition(doc.user_id, existing.id, { deadline: ch.to, alert_sent_at: null });
     conds[conds.indexOf(existing)] = updated;
     writes.push({ table: "deal_conditions", rowId: existing.id, action: "update", before: { ...existing }, after: { ...updated } });
+    if (!raiseFlags) continue;
 
     const old = existing.deadline ?? ch.from;
     // The amendment's file name makes the title this deal's own: the flag's
