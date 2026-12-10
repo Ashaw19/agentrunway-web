@@ -2,7 +2,7 @@
  * GET /api/auth/microsoft/connect
  *
  * Initiates the Microsoft OAuth consent flow for Outlook email sending.
- * Redirects to Microsoft's authorization screen requesting Mail.Send scope.
+ * Redirects to Microsoft's authorization screen requesting mail read/draft and calendar scopes (no send).
  */
 
 import { NextResponse } from "next/server";

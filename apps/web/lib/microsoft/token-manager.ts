@@ -7,6 +7,7 @@
  */
 
 import { encrypt, decrypt } from "@/lib/google/token-manager";
+import { MS_SCOPES } from "@/lib/microsoft/oauth-config";
 
 // ── Environment ──────────────────────────────────────────────────────────────
 
@@ -38,7 +39,7 @@ export async function refreshMicrosoftToken(
       client_secret: MS_CLIENT_SECRET,
       refresh_token: refreshToken,
       grant_type:    "refresh_token",
-      scope:         "openid email Mail.Send Calendars.ReadWrite offline_access",
+      scope:         MS_SCOPES,
     }),
   });
 
