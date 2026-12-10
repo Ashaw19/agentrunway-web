@@ -172,16 +172,22 @@ const ONES_ALT = [...ONES].sort((a, b) => b.length - a.length).join("|");
 /** one..nineteen, or twenty..ninety with an optional "-N" or " N" (twenty-one..ninety-nine). */
 const WORD_NUMBER = `(?:(?:${TENS.join("|")})(?:[-\\s]+(?:${ONES.slice(0, 9).join("|")}))?|${ONES_ALT})`;
 
-/** A whole number: digits or words, never part of a longer word or a range. */
-const WHOLE_NUMBER = String.raw`(?<![\w-])(?:\d+|${WORD_NUMBER})(?![\w-])`;
+/**
+ * A whole number: digits or words, never part of a longer word, a decimal
+ * ("1.5", "1,5") or a range ("3-5", "3 - 5", "three - five").
+ */
+const WHOLE_NUMBER =
+  String.raw`(?<![\w-])(?<!\d[.,])(?<!(?:\d|\b(?:${WORD_NUMBER}))\s*-\s*)` +
+  String.raw`(?:\d+|${WORD_NUMBER})(?![\w-])(?![.,]\d)`;
 
 /** "forty-five" -> 45, "twenty one" -> 21, "seven" -> 7; null if not a number word. */
 function wordNumber(s: string): number | null {
   const parts = s.toLowerCase().split(/[-\s]+/);
   const tens = TENS.indexOf(parts[0]!);
   if (tens >= 0) {
-    const ones = parts[1] ? ONES.indexOf(parts[1]) + 1 : 0;
-    return parts.length > 2 || ones < 0 || ones > 9 ? null : (tens + 2) * 10 + ones;
+    const ones = parts[1] === undefined ? 0 : ONES.indexOf(parts[1]) + 1;
+    if (parts.length > 2 || (parts[1] !== undefined && (ones < 1 || ones > 9))) return null;
+    return (tens + 2) * 10 + ones;
   }
   const one = ONES.indexOf(parts[0]!);
   return parts.length === 1 && one >= 0 ? one + 1 : null;
@@ -194,40 +200,58 @@ const UNIT = "(?<UNIT>calendar|banking|business|working)";
  * "acceptance" right after the days: "within 7 days after acceptance",
  * "seven (7) calendar days of acceptance", "30 (thirty) days after
  * acceptance", "ten (10) days following the date of acceptance", "5 days
- * (banking days) after acceptance". These don't match: "acceptable to the
- * Buyer", "after the report is accepted", "3-5 days after acceptance" (a
- * range), "the Buyer's acceptance of the inspection report" (acceptance of
- * something else).
+ * (banking days) after acceptance", "7 days of acceptance of this
+ * Agreement" (acceptance of the APS itself: this/the Agreement, Offer,
+ * Contract or APS). These don't match: "acceptable to the Buyer", "after the
+ * report is accepted", "3-5 days after acceptance" (a range), "1.5 days after
+ * acceptance" (a decimal), "the Buyer's acceptance of the inspection report"
+ * (acceptance of something else).
  */
 const RELATIVE_TO_ACCEPTANCE = new RegExp(
   String.raw`(?<num>${WHOLE_NUMBER})\s*(?:\(\s*(?<paren>${WHOLE_NUMBER})\s*\)\s*)?` +
     String.raw`(?:${UNIT.replace("UNIT", "unit1")}\s+)?days?\b\s*` +
     String.raw`(?:\(\s*(?:${UNIT.replace("UNIT", "unit2")}\s+)?days?\s*\)\s*)?` +
     String.raw`(?:after|of|from|following)\s+(?:the\s+)?(?:date\s+of\s+)?` +
-    String.raw`(?:(?:buyer|seller|vendor|purchaser)['\u2019]?s?['\u2019]?\s+)?acceptance\b(?!\s+of\b)`,
+    String.raw`(?:(?:buyer|seller|vendor|purchaser)['\u2019]?s?['\u2019]?\s+)?acceptance\b` +
+    String.raw`(?!\s+of\b(?!\s+(?:this|the)\s+(?:agreement|offer|contract|aps)\b))`,
   "i",
 );
 
-/** Digits win over words: "forty-five (45)" and "30 (thirty)" both use the digits. */
+function numberValue(s: string): number | null {
+  return /^\d+$/.test(s) ? Number(s) : wordNumber(s);
+}
+
+/**
+ * "forty-five (45)" and "30 (thirty)" give 45 and 30. When the two disagree
+ * ("seven (10)") the wording is unclear, so null.
+ */
 function daysFrom(num: string, paren: string | undefined): number | null {
-  if (/^\d+$/.test(num)) return Number(num);
-  if (paren && /^\d+$/.test(paren)) return Number(paren);
-  return wordNumber(num);
+  const days = numberValue(num);
+  if (paren === undefined) return days;
+  return days === numberValue(paren) ? days : null;
+}
+
+/** Every Unicode hyphen and dash (U+2010..U+2015) and the minus sign become "-". */
+function asciiDashes(s: string): string {
+  return s.replace(/[\u2010-\u2015\u2212]/g, "-");
 }
 
 /**
  * A deadline counted from acceptance is recomputed here rather than trusted:
  * acceptance date plus N calendar days when the acceptance date is real, else
  * null. Banking, business or working days aren't counted here, so they give
- * null. The wording checked is deadlineText, or the clause when there is
- * none. Any other deadline is kept when it is a real date.
+ * null. The wording checked is the model's raw deadlineText (or the clause
+ * when there is none), before stripDashes can turn "3–5" (en dash) into
+ * "3, 5"; its dashes become "-" so "3–5" stays a range and "forty‑five"
+ * (non-breaking hyphen) is 45.
+ * Any other deadline is kept when it is a real date.
  */
 function conditionDeadline(
   deadline: string | null,
   text: string,
   acceptanceDate: string | null,
 ): string | null {
-  const g = RELATIVE_TO_ACCEPTANCE.exec(text)?.groups;
+  const g = RELATIVE_TO_ACCEPTANCE.exec(asciiDashes(text))?.groups;
   if (!g) return dateOrNull(deadline);
   const units = [g.unit1, g.unit2].filter(Boolean).map((u) => u!.toLowerCase());
   if (!acceptanceDate || units.some((u) => u !== "calendar")) return null;
@@ -271,7 +295,7 @@ export function validateReading(raw: unknown): DocumentReading {
             kind: c.kind,
             label: distinctLabel(c.kind, oneLine(c.label, MAX_LABEL) || CONDITION_KIND_LABELS[c.kind], seen),
             benefits: c.benefits,
-            deadline: conditionDeadline(c.deadline, deadlineText ?? c.clauseQuote, acceptanceDate),
+            deadline: conditionDeadline(c.deadline, deadlineText ? c.deadlineText! : c.clauseQuote, acceptanceDate),
             deadlineText,
             clauseQuote: c.clauseQuote.trim().slice(0, MAX_QUOTE),
           };

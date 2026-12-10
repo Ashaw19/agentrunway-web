@@ -175,6 +175,61 @@ describe("validateReading", () => {
     expect(at("someone day after acceptance")).toBe("2026-03-20");
   });
 
+  it("ignores decimals and ranges, whatever the dash", () => {
+    const at = (deadlineText: string) =>
+      validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [condition({ deadline: "2026-03-20", deadlineText })] }))
+        .conditions[0]!.deadline;
+    expect(at("1.5 days after acceptance")).toBe("2026-03-20");
+    expect(at("1,5 days after acceptance")).toBe("2026-03-20");
+    expect(at("3\u20135 days after acceptance")).toBe("2026-03-20");
+    expect(at("3\u20115 days after acceptance")).toBe("2026-03-20");
+    expect(at("3 \u2014 5 days after acceptance")).toBe("2026-03-20");
+    expect(at("3 - 5 days after acceptance")).toBe("2026-03-20");
+    expect(at("three \u2013 five days after acceptance")).toBe("2026-03-20");
+    expect(at("Deadline - 7 days after acceptance")).toBe("2026-03-09");
+    expect(at("forty\u2011five (45) days after acceptance")).toBe("2026-04-16");
+    expect(at("forty\u2010five days after acceptance")).toBe("2026-04-16");
+  });
+
+  it("reads the clause raw when the dash is only in the clause", () => {
+    const rel = condition({ deadline: "2026-03-20", deadlineText: null, clauseQuote: "Within 3\u20135 days after acceptance." });
+    expect(validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [rel] })).conditions[0]!.deadline).toBe("2026-03-20");
+  });
+
+  it("counts acceptance of this Agreement, not acceptance of anything else", () => {
+    const at = (deadlineText: string) =>
+      validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [condition({ deadline: "2026-03-20", deadlineText })] }))
+        .conditions[0]!.deadline;
+    expect(at("within 7 days of acceptance of this Agreement")).toBe("2026-03-09");
+    expect(at("within 7 days after acceptance of the Agreement")).toBe("2026-03-09");
+    expect(at("within 7 days after acceptance of this Offer")).toBe("2026-03-09");
+    expect(at("within 7 days after acceptance of the offer")).toBe("2026-03-09");
+    expect(at("within 7 days after Acceptance Of This Agreement of Purchase and Sale")).toBe("2026-03-09");
+    expect(at("within 7 days after acceptance of the APS")).toBe("2026-03-09");
+    expect(at("within 7 days after acceptance of this Contract")).toBe("2026-03-09");
+    expect(at("within 7 days after acceptance of the inspection report")).toBe("2026-03-20");
+    expect(at("within 7 days after acceptance of the Agreements schedule")).toBe("2026-03-20");
+  });
+
+  it("gives null when the digits and the words disagree", () => {
+    const at = (deadlineText: string) =>
+      validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [condition({ deadline: "2026-03-20", deadlineText })] }))
+        .conditions[0]!.deadline;
+    expect(at("seven (10) days after acceptance")).toBeNull();
+    expect(at("10 (seven) days after acceptance")).toBeNull();
+    expect(at("seven (7) days after acceptance")).toBe("2026-03-09");
+  });
+
+  it("reads two-word and teen numbers, and nulls business days with words", () => {
+    const at = (deadlineText: string) =>
+      validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [condition({ deadline: "2026-03-20", deadlineText })] }))
+        .conditions[0]!.deadline;
+    expect(at("twenty one days after acceptance")).toBe("2026-03-23");
+    expect(at("ninety nine days after acceptance")).toBe("2026-06-09");
+    expect(at("seventeen days after acceptance")).toBe("2026-03-19");
+    expect(at("5 (five) Business Days after acceptance")).toBeNull();
+  });
+
   it("reads the clause when there is no deadlineText", () => {
     const rel = condition({
       deadline: "2026-03-20",
