@@ -127,9 +127,47 @@ describe("validateReading", () => {
     expect(validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [words] })).conditions[0]!.deadline).toBe("2026-03-09");
   });
 
-  it("gives null for banking days after acceptance", () => {
-    const rel = condition({ deadline: "2026-03-09", deadlineText: "within 5 banking days after acceptance" });
-    expect(validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [rel] })).conditions[0]!.deadline).toBeNull();
+  it("gives null for banking, business or working days after acceptance", () => {
+    for (const deadlineText of [
+      "within 5 banking days after acceptance",
+      "within 5 business days after acceptance",
+      "within 5 working days after acceptance",
+      "within 5 days (banking days) after acceptance",
+      "within five business days of acceptance",
+    ]) {
+      const rel = condition({ deadline: "2026-03-09", deadlineText });
+      expect(validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [rel] })).conditions[0]!.deadline, deadlineText).toBeNull();
+    }
+  });
+
+  it("recomputes spelled-out days and keeps the parenthesised digits working", () => {
+    const at = (deadlineText: string, acceptanceDate: string | null) =>
+      validateReading(raw({ acceptanceDate, conditions: [condition({ deadline: "2026-04-01", deadlineText })] }))
+        .conditions[0]!.deadline;
+    expect(at("within seven days of acceptance", "2026-03-02")).toBe("2026-03-09");
+    expect(at("within seven days of acceptance", null)).toBeNull();
+    expect(at("ten (10) days after acceptance", "2026-03-02")).toBe("2026-03-12");
+    expect(at("within seventeen days following the date of acceptance", "2026-03-02")).toBe("2026-03-19");
+    expect(at("within twenty-one days after the Seller's acceptance", "2026-03-02")).toBe("2026-03-23");
+    expect(at("within twenty one days of acceptance", "2026-03-02")).toBe("2026-03-23");
+  });
+
+  it("keeps the model's date when the clause isn't counted from acceptance", () => {
+    const at = (deadlineText: string) =>
+      validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [condition({ deadline: "2026-03-20", deadlineText })] }))
+        .conditions[0]!.deadline;
+    expect(at("within 10 days after receipt of a commitment acceptable to the Buyer")).toBe("2026-03-20");
+    expect(at("7 days after the report is accepted")).toBe("2026-03-20");
+    expect(at("by 6:00 p.m. on 9 March 2026")).toBe("2026-03-20");
+  });
+
+  it("reads the clause when there is no deadlineText", () => {
+    const rel = condition({
+      deadline: "2026-03-20",
+      deadlineText: null,
+      clauseQuote: "Conditional on financing satisfactory to the Buyer within 7 days after acceptance.",
+    });
+    expect(validateReading(raw({ acceptanceDate: "2026-03-02", conditions: [rel] })).conditions[0]!.deadline).toBe("2026-03-09");
   });
 
   it("caps conditions at 20", () => {

@@ -159,25 +159,64 @@ function textOrNull(s: string | null | undefined, max: number): string | null {
   return t || null;
 }
 
-/** "within 7 days after acceptance", "seven (7) calendar days of acceptance". */
-const RELATIVE_TO_ACCEPTANCE = /\b(\d+)\)?\s*(?:(calendar|banking|business|working)\s+)?days?\b[^.]*accept/i;
+const NUMBER_WORDS: Record<string, number> = Object.fromEntries(
+  [
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+    "eighteen", "nineteen", "twenty", "twenty-one", "twenty-two", "twenty-three",
+    "twenty-four", "twenty-five", "twenty-six", "twenty-seven", "twenty-eight",
+    "twenty-nine", "thirty",
+  ].map((w, i) => [w, i + 1]),
+);
+
+/**
+ * Longest first, so "seventeen" wins over "seven" and "twenty-one" over
+ * "twenty". "twenty one" with a space matches too (never as "one").
+ */
+const NUMBER_WORD_ALT = Object.keys(NUMBER_WORDS)
+  .sort((a, b) => b.length - a.length)
+  .map((w) => w.replace("-", "[-\\s]+"))
+  .join("|");
+
+const UNIT = "(calendar|banking|business|working)";
+
+/**
+ * A number of days counted from acceptance, with the connector and the word
+ * "acceptance" right after the days: "within 7 days after acceptance",
+ * "seven (7) calendar days of acceptance", "ten (10) days following the date
+ * of acceptance", "5 days (banking days) after acceptance". "acceptable to
+ * the Buyer" and "after the report is accepted" don't match.
+ * Groups: 1 the number (digits or one..thirty), 2 and 3 a unit word.
+ */
+const RELATIVE_TO_ACCEPTANCE = new RegExp(
+  String.raw`\b(\d+|${NUMBER_WORD_ALT})\b\s*(?:\(\s*\d+\s*\)\s*)?` +
+    String.raw`(?:${UNIT}\s+)?days?\b\s*` +
+    String.raw`(?:\(\s*(?:${UNIT}\s+)?days?\s*\)\s*)?` +
+    String.raw`(?:after|of|from|following)\s+(?:the\s+)?(?:date\s+of\s+)?` +
+    String.raw`(?:(?:buyer|seller|vendor|purchaser)['\u2019]?s?['\u2019]?\s+)?acceptance\b`,
+  "i",
+);
 
 /**
  * A deadline counted from acceptance is recomputed here rather than trusted:
  * acceptance date plus N calendar days when the acceptance date is real, else
- * null. Banking or business days aren't counted here, so they give null.
- * Any other deadline is kept when it is a real date.
+ * null. Banking, business or working days aren't counted here, so they give
+ * null. The wording checked is deadlineText, or the clause when there is
+ * none. Any other deadline is kept when it is a real date.
  */
 function conditionDeadline(
   deadline: string | null,
-  deadlineText: string | null,
+  text: string,
   acceptanceDate: string | null,
 ): string | null {
-  const m = deadlineText ? RELATIVE_TO_ACCEPTANCE.exec(deadlineText) : null;
+  const m = RELATIVE_TO_ACCEPTANCE.exec(text);
   if (!m) return dateOrNull(deadline);
-  const unit = m[2]?.toLowerCase();
-  if (!acceptanceDate || (unit && unit !== "calendar")) return null;
-  return dateOrNull(addDaysISO(acceptanceDate, Number(m[1])));
+  const units = [m[2], m[3]].filter(Boolean).map((u) => u!.toLowerCase());
+  if (!acceptanceDate || units.some((u) => u !== "calendar")) return null;
+  const raw = m[1]!.toLowerCase().replace(/[-\s]+/g, "-");
+  const days = /^\d+$/.test(raw) ? Number(raw) : NUMBER_WORDS[raw];
+  if (!days) return null;
+  return dateOrNull(addDaysISO(acceptanceDate, days));
 }
 
 /**
@@ -215,7 +254,7 @@ export function validateReading(raw: unknown): DocumentReading {
             kind: c.kind,
             label: distinctLabel(c.kind, oneLine(c.label, MAX_LABEL) || CONDITION_KIND_LABELS[c.kind], seen),
             benefits: c.benefits,
-            deadline: conditionDeadline(c.deadline, deadlineText, acceptanceDate),
+            deadline: conditionDeadline(c.deadline, deadlineText ?? c.clauseQuote, acceptanceDate),
             deadlineText,
             clauseQuote: c.clauseQuote.trim().slice(0, MAX_QUOTE),
           };
