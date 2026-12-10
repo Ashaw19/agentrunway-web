@@ -2461,5 +2461,83 @@ export interface AiRunWrite {
   created_at:    string;
 }
 
+// ── Deal files — migration 00195 ────────────────────────────────────────────
+// One deal file per deal: it owns the deal's documents and the people on it,
+// and follows a pipeline deal into its closed transaction
+// (fn_link_deal_file_to_transaction). Documents are never deleted: no DELETE
+// policy or grant on deal_files, deal_documents or the deal-documents bucket.
+
+export type WorkContactRole =
+  | "inspector"
+  | "lender"
+  | "mortgage_broker"
+  | "lawyer"
+  | "co_op_agent"
+  | "brokerage_admin"
+  | "appraiser"
+  | "contractor"
+  | "other";
+
+export interface DealFile {
+  id:                string;
+  user_id:           string;
+  /** At least one of pipeline_deal_id / transaction_id is set. */
+  pipeline_deal_id:  string | null;
+  transaction_id:    string | null;
+  rural:             boolean;
+  condo:             boolean;
+  new_construction:  boolean;
+  /** Document types the agent marked as not needed on this deal. */
+  not_needed:        string[];
+  created_at:        string;
+  updated_at:        string;
+}
+
+export type DealDocumentSource = "manual" | "email";
+
+export interface DealDocument {
+  id:                 string;
+  user_id:            string;
+  deal_file_id:       string;
+  /** Checked in code, not SQL, so a new type needs no migration. */
+  doc_type:           string;
+  file_name:          string;
+  /** Path in the private deal-documents bucket: {user_id}/... */
+  storage_path:       string;
+  mime_type:          string | null;
+  size_bytes:         number | null;
+  /** Unique per deal file: the same file is stored once. */
+  content_sha256:     string;
+  source:             DealDocumentSource;
+  source_message_id:  string | null;
+  received_at:        string;
+  created_at:         string;
+  updated_at:         string;
+}
+
+export interface WorkContact {
+  id:          string;
+  user_id:     string;
+  name:        string;
+  role:        WorkContactRole;
+  company:     string | null;
+  /** Unique per account, case-insensitive, when set. */
+  email:       string | null;
+  phone:       string | null;
+  notes:       string | null;
+  created_at:  string;
+  updated_at:  string;
+}
+
+export interface DealParty {
+  id:               string;
+  user_id:          string;
+  deal_file_id:     string;
+  work_contact_id:  string;
+  role:             WorkContactRole;
+  created_at:       string;
+  updated_at:       string;
+}
+
 // ── Organization types (re-export from dedicated module) ────────────────────
 export * from "./organizations";
