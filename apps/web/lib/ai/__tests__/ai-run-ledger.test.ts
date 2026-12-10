@@ -186,7 +186,7 @@ describe("ledger metadata and cost", () => {
   });
 
   it("every pinned model has a price", () => {
-    for (const m of [models.fast, models.default, models.complex, models.fallback]) {
+    for (const m of [models.fast, models.default, models.complex, models.fallback, models.mailUnderstand]) {
       const id = (m as { modelId: string }).modelId;
       expect(MODEL_PRICES[id], id).toBeDefined();
     }
@@ -234,7 +234,7 @@ describe("provider without Helicone", () => {
   it("every model in the provider is wrapped in the ledger", () => {
     // wrapLanguageModel keeps provider and modelId; the wrapper is a plain
     // object, not the provider's class instance.
-    for (const m of [models.fast, models.default, models.complex, models.fallback]) {
+    for (const m of [models.fast, models.default, models.complex, models.fallback, models.mailUnderstand]) {
       expect(Object.getPrototypeOf(m)).toBe(Object.prototype);
     }
   });

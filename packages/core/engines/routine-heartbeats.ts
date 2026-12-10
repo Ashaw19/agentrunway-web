@@ -75,6 +75,8 @@ export const ROUTINE_REGISTRY: readonly RoutineSpec[] = [
   { id: "cron:db-health",            name: "Database health check (daily)",             expectedEveryHours: 30,     watchFrom: "2026-11-02" },
   { id: "cron:ai-knowledge-audit",   name: "AI knowledge audit log (daily)",            expectedEveryHours: 30,     watchFrom: "2026-11-02" },
   { id: "cron:weekly-digest",        name: "Weekly digest email (Mondays)",             expectedEveryHours: 8 * 24, watchFrom: "2026-11-02" },
+  // Supabase pg_cron job mail-sync-every-5-min (00198) calls this route.
+  { id: "cron:mail-sync",            name: "Mail intake (every 5 minutes)",             expectedEveryHours: 1,      watchFrom: "2026-12-10" },
   // Claude Code routines (~/.claude/scheduled-tasks). Each writes a heartbeat
   // through the Supabase MCP at the end of its prompt.
   { id: "routine:finn",   name: "Finn, field intelligence (Mon/Thu)",   expectedEveryHours: 5 * 24,  watchFrom: "2026-11-02" },

@@ -238,6 +238,8 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   "claude-haiku-4-5-20251001": { input: 1, output: 5 },
   "claude-sonnet-4-6": { input: 3, output: 15 },
   "claude-opus-4-8": { input: 5, output: 25 },
+  "claude-haiku-5-5": { input: 0.1, output: 0.5 },
+  "claude-sonnet-5-5": { input: 2, output: 10 },
   "llama-3.3-70b-versatile": { input: 0.59, output: 0.79 },
 };
 
@@ -269,6 +271,12 @@ export const models = {
    * `maxOutputTokens` ceiling as the hard cap.
    */
   complex: logged(anthropicOpus("claude-opus-4-8")),
+
+  /**
+   * Sonnet 5.5 — $2/$10 per MTok. Mail understanding (lib/mail/understanding.ts):
+   * reads one email and returns a Zod-validated object; no tools.
+   */
+  mailUnderstand: logged(anthropic("claude-sonnet-5-5")),
 
   /** Groq Llama 3.3 70B — $0.59/$0.79 per MTok. Speed fallback. */
   fallback: logged(groq("llama-3.3-70b-versatile")),

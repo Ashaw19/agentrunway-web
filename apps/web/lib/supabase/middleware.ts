@@ -21,6 +21,7 @@ const PROTECTED_PREFIXES = [
   "/clients",
   "/crm",
   "/people",
+  "/assistant",
   "/checklist",
   "/ai-activity",
   "/forecast",
@@ -46,6 +47,24 @@ const PROTECTED_PREFIXES = [
   "/oauth",
   "/inbox",
 ];
+
+/**
+ * True when a request should go to the /quebec page. Cron routes never are:
+ * they answer machines, not visitors (the pg_cron mail-sync call can come
+ * from a Montreal data centre), and a redirect would turn their POST into a
+ * GET on a page. Other API routes stay blocked, so the phone app keeps the
+ * Quebec restriction.
+ */
+export function quebecRedirectApplies(
+  pathname: string,
+  country: string | null,
+  region: string | null,
+  hasBypass: boolean,
+): boolean {
+  if (pathname === "/quebec" || pathname.startsWith("/quebec/")) return false;
+  if (pathname.startsWith("/api/cron/")) return false;
+  return country === "CA" && region === "QC" && !hasBypass;
+}
 
 export async function updateSession(request: NextRequest) {
   // ── Step 0: Request ID ───────────────────────────────────────────────────
@@ -108,20 +127,20 @@ export async function updateSession(request: NextRequest) {
   // Quebec has strict language (Bill 96) and privacy (Law 25) requirements.
   // Until French translation and full compliance are built, redirect Quebec
   // visitors to an informational landing page. Bypass cookie allows override.
-  if (pathname !== "/quebec" && !pathname.startsWith("/quebec/")) {
-    // Next.js 15 removed request.geo — Vercel now exposes geo via headers.
-    // x-vercel-ip-country: ISO 3166-1 alpha-2 (e.g. "CA")
-    // x-vercel-ip-country-region: ISO 3166-2 subdivision (e.g. "QC")
-    const country = request.headers.get("x-vercel-ip-country");
-    const region = request.headers.get("x-vercel-ip-country-region");
-    const isQuebec = country === "CA" && region === "QC";
-    const hasBypass = request.cookies.get("qc-bypass")?.value === "1";
-
-    if (isQuebec && !hasBypass) {
-      const url = request.nextUrl.clone();
-      url.pathname = "/quebec";
-      return NextResponse.redirect(url);
-    }
+  // Next.js 15 removed request.geo — Vercel now exposes geo via headers.
+  // x-vercel-ip-country: ISO 3166-1 alpha-2 (e.g. "CA")
+  // x-vercel-ip-country-region: ISO 3166-2 subdivision (e.g. "QC")
+  if (
+    quebecRedirectApplies(
+      pathname,
+      request.headers.get("x-vercel-ip-country"),
+      request.headers.get("x-vercel-ip-country-region"),
+      request.cookies.get("qc-bypass")?.value === "1",
+    )
+  ) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/quebec";
+    return NextResponse.redirect(url);
   }
 
   // ── Step 3: Auth guard ──────────────────────────────────────────────────

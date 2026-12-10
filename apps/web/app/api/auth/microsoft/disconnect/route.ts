@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { decrypt } from "@/lib/microsoft/token-manager";
 
 export async function POST() {
@@ -49,6 +50,21 @@ export async function POST() {
 
   if (error) {
     console.error("[microsoft/disconnect] Error:", error.message);
+    return NextResponse.json({ error: "Failed to disconnect Microsoft account." }, { status: 500 });
+  }
+
+  // Clear the mail sync state (delta links and intake start), so a later
+  // reconnect starts intake fresh from that moment. Signed-in users may only
+  // read mail_sync_state (00198), so this delete runs on the service role,
+  // filtered to the user verified above.
+  try {
+    const { error: syncError } = await createAdminClient()
+      .from("mail_sync_state")
+      .delete()
+      .eq("user_id", user.id);
+    if (syncError) throw new Error(syncError.message);
+  } catch (err) {
+    console.error("[microsoft/disconnect] Clearing mail sync state failed:", err instanceof Error ? err.message : err);
     return NextResponse.json({ error: "Failed to disconnect Microsoft account." }, { status: 500 });
   }
 
