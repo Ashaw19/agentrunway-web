@@ -87,9 +87,8 @@ describe("migration 00195 deal files", () => {
     expect(p.some((s) => / on public\.deal_parties /.test(s) && /for delete/.test(s))).toBe(true);
   });
 
-  it("keeps a deal file tied to at least one deal and one file per deal", () => {
+  it("keeps one file per deal and one copy of each document", () => {
     const c = code();
-    expect(c).toMatch(/check \(pipeline_deal_id is not null or transaction_id is not null\)/);
     expect(c).toMatch(/on public\.deal_files \(user_id, pipeline_deal_id\) where pipeline_deal_id is not null/);
     expect(c).toMatch(/on public\.deal_files \(user_id, transaction_id\) where transaction_id is not null/);
     expect(c).toMatch(/unique \(deal_file_id, content_sha256\)/);
@@ -153,5 +152,21 @@ describe("migration 00196 deal file grants", () => {
     for (const t of ["work_contacts", "deal_parties"]) {
       expect(c).toMatch(new RegExp(`revoke truncate[^;]* on public\\.${t} from authenticated`));
     }
+  });
+});
+
+describe("migration 00197 deal files outlive their deals", () => {
+  it("drops the at-least-one-deal check so deleting a deal never fails", () => {
+    const c = readFileSync(
+      path.resolve(HERE, "../../supabase/migrations/00197_deal_files_allow_orphan.sql"),
+      "utf8",
+    ).toLowerCase().replace(/\s+/g, " ");
+    expect(c).toContain("alter table public.deal_files drop constraint if exists deal_files_has_deal");
+  });
+
+  it("keeps on delete set null on both deal references (00195)", () => {
+    const c = code();
+    expect(c).toMatch(/pipeline_deal_id uuid null references public\.pipeline_deals\(id\) on delete set null/);
+    expect(c).toMatch(/transaction_id uuid null references public\.transactions\(id\) on delete set null/);
   });
 });

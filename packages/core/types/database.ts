@@ -2481,7 +2481,7 @@ export type WorkContactRole =
 export interface DealFile {
   id:                string;
   user_id:           string;
-  /** At least one of pipeline_deal_id / transaction_id is set. */
+  /** Both null once its deals are deleted (00197): the file and its documents stay. */
   pipeline_deal_id:  string | null;
   transaction_id:    string | null;
   rural:             boolean;
