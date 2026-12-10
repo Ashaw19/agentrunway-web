@@ -217,6 +217,17 @@ describe("words", () => {
   it("labels known tools and falls back to the tool name in words", () => {
     expect(toolLabel("logExpense")).toBe("Logged an expense");
     expect(toolLabel("somethingNewHere")).toBe("Something new here");
+    expect(toolLabel("emailAssistant")).toBe("Email assistant");
+  });
+
+  it("names a document the email assistant filed by its file name", () => {
+    const [a] = groupWritesIntoActions([
+      write({
+        tool_name: "emailAssistant", source: "other", tool_call_id: "graph-1:documents", table_name: "deal_documents", row_id: "d1",
+        after_image: { id: "d1", deal_file_id: "f1", doc_type: "survey", file_name: "Survey.pdf" },
+      }),
+    ]);
+    expect(describeAction(a)).toBe("Email assistant: Survey.pdf");
   });
 
   it("names the record from its image", () => {

@@ -634,6 +634,7 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
   skipSuggestedClient: "Skipped a suggested client",
   snoozeSuggestedClient: "Put a suggested client on Later",
   stopSuggestingClient: "Stopped suggesting a client",
+  emailAssistant: "Email assistant",
 };
 
 /** "Logged an expense": the tool's plain-words label. */
@@ -644,7 +645,8 @@ export function toolLabel(toolName: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-const NAME_FIELDS = ["name", "client_name", "address", "title", "vendor", "merchant", "description"];
+// file_name last: a filed deal document (deal_documents) has no other name.
+const NAME_FIELDS = ["name", "client_name", "address", "title", "vendor", "merchant", "description", "file_name"];
 
 /** A short name for a record from its image ("Pat Example", "12 Elm St"). */
 export function recordName(image: Record<string, unknown> | null): string | null {
