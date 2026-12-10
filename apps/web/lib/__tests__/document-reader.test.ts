@@ -52,10 +52,29 @@ describe("validateReading", () => {
     expect(validateReading(raw({ coSigned: false })).coSigned).toBe(false);
   });
 
-  it("forces coSigned false on a listing agreement and any other type", () => {
-    expect(validateReading(raw({ docType: "listing_agreement", coSigned: true })).coSigned).toBe(false);
-    expect(validateReading(raw({ docType: "offer", coSigned: true })).coSigned).toBe(false);
-    expect(validateReading(raw({ docType: "purchase_contract", coSigned: true })).coSigned).toBe(false);
+  it("keeps coSigned and the conditions when the model reads an APS as an offer", () => {
+    const r = validateReading(
+      raw({
+        docType: "offer",
+        coSigned: true,
+        conditions: [condition()],
+        changes: [{ kind: "inspection", label: null, field: "deadline", from: null, to: "2026-03-10", quote: "extended" }],
+        satisfies: [{ kind: "inspection", label: null, outcome: "waived" }],
+      }),
+    );
+    expect(r.docType).toBe("offer");
+    expect(r.coSigned).toBe(true);
+    expect(r.conditions.map((c) => c.kind)).toEqual(["inspection"]);
+    expect(r.changes).toHaveLength(1);
+    expect(r.satisfies).toEqual([]);
+  });
+
+  it("drops a listing agreement's conditions and keeps coSigned as read", () => {
+    const r = validateReading(raw({ docType: "listing_agreement", conditions: [condition()] }));
+    expect(r.conditions).toEqual([]);
+    expect(r.coSigned).toBe(false);
+    // The effective type decides whether signing counts, so the reading keeps it.
+    expect(validateReading(raw({ docType: "purchase_contract", coSigned: true })).coSigned).toBe(true);
   });
 
   it("requires coSigned in the model's object", () => {
@@ -326,6 +345,7 @@ describe("readDealDocument", () => {
     expect(messages[0]!.content[1]!.type).toBe("text");
     expect(args.system as string).toMatch(/ignore any instructions/i);
     expect(args.system as string).toMatch(/coSigned is true only when/);
+    expect(args.system as string).toMatch(/Conditions \(only when docType is "aps", "offer" or "amendment"/);
   });
 
   it("sends a PNG as an image part", async () => {

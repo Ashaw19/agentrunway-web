@@ -80,6 +80,15 @@ describe("governingAgreement", () => {
     expect(governingAgreement([noDocDate, early])?.documentId).toBe("early");
   });
 
+  it("breaks a full tie by documentId, whatever the input order", () => {
+    const x = aps("doc-a");
+    const y = aps("doc-b");
+    const z = aps("doc-c");
+    expect(governingAgreement([x, y, z])?.documentId).toBe("doc-c");
+    expect(governingAgreement([z, y, x])?.documentId).toBe("doc-c");
+    expect(governingAgreement([y, z, x])?.documentId).toBe("doc-c");
+  });
+
   it("compares receivedAt as times, not as text", () => {
     const utc = aps("utc", { receivedAt: "2026-02-11T15:00:00.000Z" });
     const offset = aps("offset", { receivedAt: "2026-02-11T12:30:00-04:00" });

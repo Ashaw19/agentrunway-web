@@ -37,19 +37,24 @@ function compareTimes(a: string, b: string): number {
   return ta === tb ? 0 : ta < tb ? -1 : 1;
 }
 
-/** Acceptance date, then docDate, then receivedAt; a missing date ranks lowest. */
+/**
+ * Acceptance date, then docDate, then receivedAt; a missing date ranks
+ * lowest. A full tie goes by documentId, so the input order never decides.
+ */
 function compareAgreements(a: AgreementCandidate, b: AgreementCandidate): number {
   return (
     compareDates(a.acceptanceDate, b.acceptanceDate) ||
     compareDates(a.docDate, b.docDate) ||
-    compareTimes(a.receivedAt, b.receivedAt)
+    compareTimes(a.receivedAt, b.receivedAt) ||
+    (a.documentId === b.documentId ? 0 : a.documentId < b.documentId ? -1 : 1)
   );
 }
 
 /**
  * The co-signed APS with the latest acceptance date (an undated one ranks
  * below any dated one); ties go to the later docDate, then the later
- * receivedAt. Null when no APS on the file is co-signed.
+ * receivedAt, then the greater documentId. Null when no APS on the file is
+ * co-signed.
  */
 export function governingAgreement(c: AgreementCandidate[]): AgreementCandidate | null {
   let best: AgreementCandidate | null = null;
