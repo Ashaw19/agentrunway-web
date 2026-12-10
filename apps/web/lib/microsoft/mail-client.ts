@@ -86,6 +86,16 @@ export async function listAttachments(
   return json.value ?? [];
 }
 
+/**
+ * Postgres text can't hold NUL, and other C0 controls are noise. Keep tab,
+ * newline and carriage return.
+ */
+const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
+
+export function stripControlChars<T extends string | null | undefined>(s: T): T {
+  return (s == null ? s : s.replace(CONTROL_CHARS, "")) as T;
+}
+
 function addresses(list?: GraphRecipient[]): string[] {
   return (list ?? [])
     .map((r) => r.emailAddress?.address?.trim().toLowerCase())
@@ -105,12 +115,12 @@ export function toStoredMessage(
     conversation_id: m.conversationId ?? null,
     folder,
     from_address: m.from?.emailAddress?.address?.trim().toLowerCase() || null,
-    from_name: m.from?.emailAddress?.name ?? null,
+    from_name: stripControlChars(m.from?.emailAddress?.name ?? null),
     to_addresses: addresses(m.toRecipients),
     cc_addresses: addresses(m.ccRecipients),
-    subject: m.subject ?? null,
+    subject: stripControlChars(m.subject ?? null),
     received_at: m.receivedDateTime,
-    body_text: m.body?.content != null ? m.body.content.slice(0, MAX_BODY_CHARS) : null,
+    body_text: m.body?.content != null ? stripControlChars(m.body.content).slice(0, MAX_BODY_CHARS) : null,
     has_attachments: m.hasAttachments ?? false,
   };
 }

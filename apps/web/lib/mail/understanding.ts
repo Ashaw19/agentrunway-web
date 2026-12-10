@@ -420,6 +420,7 @@ export async function understandMessage(
   candidates: UnderstandingCandidates,
   directoryNames: DirectoryNames,
   userId?: string,
+  opts: { abortSignal?: AbortSignal } = {},
 ): Promise<{ understanding: MailUnderstanding; model: string }> {
   const { system, prompt } = buildPrompt(msg, candidates, directoryNames);
   const model = models.mailUnderstand;
@@ -429,6 +430,7 @@ export async function understandMessage(
     system,
     prompt,
     headers: aiCallHeaders({ userId, feature: "mail_understanding" }),
+    abortSignal: opts.abortSignal,
   });
   // Quotes may come from the subject line as well as the body.
   const text = `${msg.subject ?? ""}\n${msg.body_text ?? ""}`;

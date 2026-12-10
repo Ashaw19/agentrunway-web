@@ -310,4 +310,111 @@ describe("runMailSync", () => {
     expect(db.states.get(`${USER}:inbox`)!.delta_link).toBe("fresh-inbox");
     expect(res).toMatchObject({ stored: 1, errors: 0 });
   });
+
+  it("stops starting delta pages after the deadline, keeps the next link and returns partial", async () => {
+    const db = new FakeDb();
+    let t = NOW.getTime();
+    const graph = {
+      deltaPage: vi.fn(async (_tok: string, opts: { folder: MailFolder; deltaLink?: string | null }) => {
+        t += 5 * 60_000; // each page takes five minutes
+        if (opts.folder === "inbox" && !opts.deltaLink) return { messages: [gm("a")], nextLink: "page-2" };
+        return { messages: [gm("z")], deltaLink: "never" };
+      }),
+      listAttachments: vi.fn(async () => []),
+    };
+    const understand = vi.fn(async () => ({ understanding: {} as never, model: "m" }));
+    const res = await runMailSync(
+      { ...deps(db, graph, understand as never), now: () => new Date(t) },
+      { deadlineMs: NOW.getTime() + 4 * 60_000 },
+    );
+    expect(graph.deltaPage).toHaveBeenCalledTimes(1);
+    expect(db.states.get(`${USER}:inbox`)!.delta_link).toBe("page-2");
+    expect(db.states.has(`${USER}:sent`)).toBe(false);
+    expect(understand).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ stored: 1, understood: 0, partial: true });
+    expect(db.messages[0].status).toBe("pending");
+  });
+
+  it("stops starting understand calls after the deadline", async () => {
+    const db = new FakeDb();
+    let t = NOW.getTime();
+    const msgs = ["a", "b", "c", "d"].map((id, i) => gm(id, { receivedDateTime: `2026-12-11T1${i}:00:00Z` }));
+    const { graph } = fakeGraph({ inbox: [{ messages: msgs, deltaLink: "d" }], sent: [] });
+    const understand = vi.fn(async (_m: unknown, _c: unknown, _d: unknown, _u: unknown, o: { abortSignal?: AbortSignal }) => {
+      expect(o.abortSignal).toBeInstanceOf(AbortSignal);
+      t += 60_000;
+      return { understanding: {} as never, model: "m" };
+    });
+    const res = await runMailSync(
+      { ...deps(db, graph, understand as never), now: () => new Date(t) },
+      { deadlineMs: NOW.getTime() + 2 * 60_000 },
+    );
+    expect(understand).toHaveBeenCalledTimes(2);
+    expect(res).toMatchObject({ stored: 4, understood: 2, partial: true });
+    expect(db.messages.filter((m) => m.status === "pending").map((m) => m.graph_id)).toEqual(["c", "d"]);
+  });
+
+  it("a run inside its deadline is not partial", async () => {
+    const db = new FakeDb();
+    const { graph } = fakeGraph({ inbox: [{ messages: [gm("a")], deltaLink: "d" }], sent: [] });
+    const res = await runMailSync(deps(db, graph), { deadlineMs: NOW.getTime() + 60_000 });
+    expect(res.partial).toBe(false);
+  });
+
+  it("a NUL in a body is stored stripped", async () => {
+    const db = new FakeDb();
+    const m = gm("a", { subject: "Off\u0000er", body: { contentType: "text", content: "Hel\u0000lo\nthere" } });
+    const { graph } = fakeGraph({ inbox: [{ messages: [m], deltaLink: "d" }], sent: [] });
+    await runMailSync(deps(db, graph));
+    expect(db.messages[0].body_text).toBe("Hello\nthere");
+    expect(db.messages[0].subject).toBe("Offer");
+  });
+
+  it("a listAttachments throw still stores the message and advances", async () => {
+    const db = new FakeDb();
+    const { graph } = fakeGraph({ inbox: [{ messages: [gm("a", { hasAttachments: true })], deltaLink: "d-ok" }], sent: [] });
+    graph.listAttachments.mockRejectedValueOnce(Object.assign(new Error("boom"), { status: 500 }));
+    const res = await runMailSync(deps(db, graph));
+    expect(db.messages[0]).toMatchObject({ graph_id: "a", attachments: [] });
+    expect(db.states.get(`${USER}:inbox`)!.delta_link).toBe("d-ok");
+    expect(res.errors).toBe(0);
+  });
+
+  it("a failing row doesn't block the next page's delta link save", async () => {
+    const db = new FakeDb();
+    const realInsert = db.insertMessages.bind(db);
+    db.insertMessages = async (rows: NewMailRow[]) => {
+      if (rows.some((r) => r.graph_id === "bad" && r.status !== "error")) throw new Error("invalid byte sequence");
+      return realInsert(rows);
+    };
+    const { graph } = fakeGraph({
+      inbox: [
+        { messages: [gm("ok1"), gm("bad")], nextLink: "page-2" },
+        { messages: [gm("ok2")], deltaLink: "d-final" },
+      ],
+      sent: [],
+    });
+    const res = await runMailSync(deps(db, graph));
+    expect(db.states.get(`${USER}:inbox`)!.delta_link).toBe("d-final");
+    const bad = db.messages.find((m) => m.graph_id === "bad")!;
+    expect(bad.status).toBe("error");
+    expect(bad.error).toContain("invalid byte sequence");
+    expect(bad.body_text).toBeNull();
+    expect(db.messages.filter((m) => m.status === "understood").map((m) => m.graph_id).sort()).toEqual(["ok1", "ok2"]);
+    expect(res).toMatchObject({ stored: 2, errors: 1 });
+  });
+
+  it("sent mail to a client quoting an unsubscribe footer stays pending for understanding", async () => {
+    const db = new FakeDb();
+    db.directory = { clients: [{ id: "c1", name: "Pat Buyer", email: "buyer@example.test" }], workContacts: [], deals: [] };
+    const sent = gm("s", {
+      from: { emailAddress: { address: "agent@example.test" } },
+      toRecipients: [{ emailAddress: { address: "buyer@example.test" } }],
+      body: { contentType: "text", content: "Sounds good.\n> To unsubscribe click here" },
+    });
+    const { graph } = fakeGraph({ inbox: [], sent: [{ messages: [sent], deltaLink: "d" }] });
+    const understand = vi.fn(async () => ({ understanding: {} as never, model: "m" }));
+    await runMailSync(deps(db, graph, understand as never), { maxUnderstand: 0 });
+    expect(db.messages[0]).toMatchObject({ folder: "sent", status: "pending", skip_reason: null });
+  });
 });

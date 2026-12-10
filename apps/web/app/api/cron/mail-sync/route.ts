@@ -17,10 +17,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { writeHeartbeat } from "@/lib/cron/heartbeat";
-import {
-  getValidMicrosoftToken,
-  type MicrosoftConnection,
-} from "@/lib/microsoft/token-manager";
+import { getValidMicrosoftToken } from "@/lib/microsoft/token-manager";
 import { deltaPage, listAttachments } from "@/lib/microsoft/mail-client";
 import { understandMessage } from "@/lib/mail/understanding";
 import { runMailSync, supabaseMailSyncDb, type MailSyncConnection } from "@/lib/mail/sync";
@@ -29,18 +26,24 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 const ROUTINE_ID = "cron:mail-sync";
+/** Stop starting new work after this, leaving time to save and beat. */
+const RUN_BUDGET_MS = 240_000;
 
 export async function POST(req: NextRequest) {
   const token = req.headers.get("x-mail-sync-token");
   if (!token) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const admin = createAdminClient();
-  const { data: valid, error: tokenError } = await admin.rpc("fn_check_mail_sync_token", { p_token: token });
-  if (tokenError || valid !== true) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
+  const deadlineMs = Date.now() + RUN_BUDGET_MS;
+  let admin: ReturnType<typeof createAdminClient> | undefined;
   try {
+    admin = createAdminClient();
+    const db = admin;
+    const { data: valid, error: tokenError } = await db.rpc("fn_check_mail_sync_token", { p_token: token });
+    if (tokenError) throw new Error(`token check failed: ${tokenError.message}`);
+    if (valid !== true) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
     const tokenFor = async (conn: MailSyncConnection): Promise<string> => {
-      const result = await getValidMicrosoftToken(conn as unknown as MicrosoftConnection);
+      const result = await getValidMicrosoftToken(conn);
       if (result.refreshed) {
         const update: Record<string, string> = {
           access_token_enc: result.newAccessTokenEnc!,
@@ -48,21 +51,27 @@ export async function POST(req: NextRequest) {
           updated_at: new Date().toISOString(),
         };
         if (result.newRefreshTokenEnc) update.refresh_token_enc = result.newRefreshTokenEnc;
-        await admin.from("email_connections").update(update).eq("id", conn.id);
+        const { error } = await db.from("email_connections").update(update).eq("id", conn.id);
+        if (error) console.error(`[mail-sync] saving refreshed token for ${conn.id} failed:`, error.code ?? "", error.message);
       }
       return result.accessToken;
     };
 
-    const result = await runMailSync({
-      db: supabaseMailSyncDb(admin),
-      now: () => new Date(),
-      graph: { deltaPage, listAttachments },
-      understand: understandMessage,
-      tokenFor,
-    });
+    const result = await runMailSync(
+      {
+        db: supabaseMailSyncDb(db),
+        now: () => new Date(),
+        graph: { deltaPage, listAttachments },
+        understand: understandMessage,
+        tokenFor,
+      },
+      { deadlineMs },
+    );
 
-    const note = `${result.users} accounts, ${result.stored} stored, ${result.skipped} skipped, ${result.understood} understood, ${result.errors} errors`;
-    await writeHeartbeat(ROUTINE_ID, "ok", note, admin);
+    const note =
+      `${result.partial ? "partial: " : ""}${result.users} accounts, ${result.stored} stored, ` +
+      `${result.skipped} skipped, ${result.understood} understood, ${result.errors} errors`;
+    await writeHeartbeat(ROUTINE_ID, "ok", note, db);
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

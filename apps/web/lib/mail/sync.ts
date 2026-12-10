@@ -29,6 +29,12 @@ const FOLDERS: MailFolder[] = ["inbox", "sent"];
 /** Pages per folder per run (50 messages a page). The next run resumes. */
 const MAX_PAGES = 20;
 const DIRECTORY_MONTHS = 18;
+/** One model call may take at most this long. */
+const UNDERSTAND_TIMEOUT_MS = 60_000;
+/** Graph ids per `.in()` lookup, to keep the request URL short. */
+const LOOKUP_CHUNK = 20;
+/** Directory rows read per table. */
+const DIRECTORY_LIMIT = 5000;
 
 export interface MailSyncConnection {
   id: string;
@@ -42,7 +48,7 @@ export interface MailSyncConnection {
 export type NewMailRow = Omit<
   MailMessage,
   "id" | "understanding" | "model" | "error" | "understood_at" | "created_at"
->;
+> & { error?: string | null };
 
 export interface MailSyncDb {
   listConnections(): Promise<MailSyncConnection[]>;
@@ -81,6 +87,8 @@ export interface MailSyncResult {
   skipped: number;
   understood: number;
   errors: number;
+  /** True when the deadline cut the run short; the next run carries on. */
+  partial: boolean;
 }
 
 function messageOf(err: unknown): string {
@@ -93,15 +101,21 @@ function statusOf(err: unknown): number | undefined {
 
 export async function runMailSync(
   deps: MailSyncDeps,
-  opts: { maxUnderstand?: number } = {},
+  opts: { maxUnderstand?: number; deadlineMs?: number } = {},
 ): Promise<MailSyncResult> {
   const { db } = deps;
-  const result: MailSyncResult = { users: 0, stored: 0, skipped: 0, understood: 0, errors: 0 };
+  const result: MailSyncResult = { users: 0, stored: 0, skipped: 0, understood: 0, errors: 0, partial: false };
   let budget = opts.maxUnderstand ?? 25;
+  const pastDeadline = (): boolean => {
+    if (opts.deadlineMs == null || deps.now().getTime() < opts.deadlineMs) return false;
+    result.partial = true;
+    return true;
+  };
 
   const connections = await db.listConnections();
   for (const conn of connections) {
     result.users++;
+    if (pastDeadline()) continue;
     let token: string;
     try {
       token = await deps.tokenFor(conn);
@@ -119,19 +133,22 @@ export async function runMailSync(
       const directory = await db.loadDirectory(conn.user_id, deps.now());
 
       for (const folder of FOLDERS) {
+        if (pastDeadline()) break;
         try {
-          const counts = await syncFolder(deps, conn.user_id, folder, token, ownAddresses, directory);
+          const counts = await syncFolder(deps, conn.user_id, folder, token, ownAddresses, directory, pastDeadline);
           result.stored += counts.stored;
           result.skipped += counts.skipped;
+          result.errors += counts.errors;
         } catch (err) {
           console.error(`[mail-sync] ${folder} for connection ${conn.id} failed:`, statusOf(err) ?? "", messageOf(err));
           result.errors++;
         }
       }
 
-      if (budget > 0) {
+      if (budget > 0 && !pastDeadline()) {
         const pending = await db.pendingMessages(conn.user_id, budget);
         for (const row of pending) {
+          if (pastDeadline()) break;
           budget--;
           try {
             const candidates = matchCandidates(row, directory);
@@ -150,6 +167,7 @@ export async function runMailSync(
               candidates,
               directory,
               conn.user_id,
+              { abortSignal: AbortSignal.timeout(UNDERSTAND_TIMEOUT_MS) },
             );
             await db.markUnderstood(row.id, {
               understanding,
@@ -172,6 +190,68 @@ export async function runMailSync(
   return result;
 }
 
+/** Sent mail is "known" when it goes to a client or work contact. */
+function knownCounterparty(row: Parameters<typeof matchCandidates>[0], folder: MailFolder, directory: MailDirectory): boolean {
+  if (folder === "inbox") return isKnownSender(row.from_address, directory);
+  const c = matchCandidates(row, directory);
+  return c.clients.length > 0 || c.workContacts.length > 0;
+}
+
+async function attachmentsFor(deps: MailSyncDeps, token: string, graphId: string): Promise<MailAttachmentMeta[]> {
+  try {
+    return (await deps.graph.listAttachments(token, graphId)).map((a) => ({
+      id: a.id,
+      name: a.name,
+      contentType: a.contentType,
+      size: a.size,
+      isInline: a.isInline,
+    }));
+  } catch (err) {
+    console.error(`[mail-sync] attachments for a message failed:`, statusOf(err) ?? "", messageOf(err));
+    return [];
+  }
+}
+
+/**
+ * Insert a page's rows. If the batch fails, insert one by one; a row that
+ * still fails is stored without its text as status 'error', or logged and
+ * dropped, so one bad message never holds up the page.
+ */
+async function insertRows(db: MailSyncDb, rows: NewMailRow[]): Promise<{ inserted: Set<string>; errors: number }> {
+  try {
+    return { inserted: new Set(await db.insertMessages(rows)), errors: 0 };
+  } catch (err) {
+    console.error(`[mail-sync] batch insert of ${rows.length} failed, retrying one by one:`, messageOf(err));
+  }
+  const inserted = new Set<string>();
+  let errors = 0;
+  for (const row of rows) {
+    try {
+      for (const id of await db.insertMessages([row])) inserted.add(id);
+    } catch (err) {
+      errors++;
+      const message = messageOf(err);
+      try {
+        await db.insertMessages([
+          {
+            ...row,
+            subject: null,
+            from_name: null,
+            body_text: null,
+            attachments: [],
+            status: "error",
+            skip_reason: null,
+            error: `store failed: ${message}`,
+          },
+        ]);
+      } catch (err2) {
+        console.error(`[mail-sync] a message could not be stored:`, message, messageOf(err2));
+      }
+    }
+  }
+  return { inserted, errors };
+}
+
 async function syncFolder(
   deps: MailSyncDeps,
   userId: string,
@@ -179,7 +259,8 @@ async function syncFolder(
   token: string,
   ownAddresses: string[],
   directory: MailDirectory,
-): Promise<{ stored: number; skipped: number }> {
+  pastDeadline: () => boolean,
+): Promise<{ stored: number; skipped: number; errors: number }> {
   const { db, graph } = deps;
   let state = await db.getSyncState(userId, folder);
   if (!state) state = await db.createSyncState(userId, folder, deps.now().toISOString());
@@ -189,9 +270,11 @@ async function syncFolder(
   let resetDone = false;
   let stored = 0;
   let skipped = 0;
+  let errors = 0;
   const seen = new Set<string>();
 
   for (let pageNo = 0; pageNo < MAX_PAGES; pageNo++) {
+    if (pastDeadline()) break;
     let page: Awaited<ReturnType<typeof DeltaPage>>;
     try {
       page = link
@@ -219,16 +302,8 @@ async function syncFolder(
     for (const m of fresh) {
       if (existing.has(m.id)) continue;
       const base = toStoredMessage(m, folder);
-      const attachments: MailAttachmentMeta[] = base.has_attachments
-        ? (await graph.listAttachments(token, m.id)).map((a) => ({
-            id: a.id,
-            name: a.name,
-            contentType: a.contentType,
-            size: a.size,
-            isInline: a.isInline,
-          }))
-        : [];
-      const reason = skipReason(base, ownAddresses, isKnownSender(base.from_address, directory));
+      const attachments = base.has_attachments ? await attachmentsFor(deps, token, m.id) : [];
+      const reason = skipReason(base, ownAddresses, knownCounterparty(base, folder, directory));
       rows.push({
         ...base,
         user_id: userId,
@@ -238,9 +313,10 @@ async function syncFolder(
       });
     }
     if (rows.length) {
-      const inserted = new Set(await db.insertMessages(rows));
+      const { inserted, errors: rowErrors } = await insertRows(db, rows);
       stored += inserted.size;
       skipped += rows.filter((r) => r.status === "skipped" && inserted.has(r.graph_id)).length;
+      errors += rowErrors;
     }
 
     if (page.deltaLink) {
@@ -248,18 +324,18 @@ async function syncFolder(
         delta_link: page.deltaLink,
         last_run_at: deps.now().toISOString(),
       });
-      return { stored, skipped };
+      return { stored, skipped, errors };
     }
     if (!page.nextLink) break;
     link = page.nextLink;
   }
 
-  // Ran out of pages (or Graph returned neither link): keep the place so the
-  // next run resumes from here.
+  // Out of pages or time (or Graph returned neither link): keep the place so
+  // the next run resumes from here.
   if (link && link !== state.delta_link) {
     await db.saveSyncState(userId, folder, { delta_link: link });
   }
-  return { stored, skipped };
+  return { stored, skipped, errors };
 }
 
 // ── Supabase-backed db ──────────────────────────────────────────────────────
@@ -324,13 +400,17 @@ export function supabaseMailSyncDb(admin: SupabaseClient): MailSyncDb {
       fail("mail_sync_state update", error);
     },
     async existingGraphIds(userId, graphIds) {
-      const { data, error } = await admin
-        .from("mail_messages")
-        .select("graph_id")
-        .eq("user_id", userId)
-        .in("graph_id", graphIds);
-      fail("mail_messages lookup", error);
-      return new Set(((data ?? []) as { graph_id: string }[]).map((r) => r.graph_id));
+      const found = new Set<string>();
+      for (let i = 0; i < graphIds.length; i += LOOKUP_CHUNK) {
+        const { data, error } = await admin
+          .from("mail_messages")
+          .select("graph_id")
+          .eq("user_id", userId)
+          .in("graph_id", graphIds.slice(i, i + LOOKUP_CHUNK));
+        fail("mail_messages lookup", error);
+        for (const r of (data ?? []) as { graph_id: string }[]) found.add(r.graph_id);
+      }
+      return found;
     },
     async insertMessages(rows) {
       const { data, error } = await admin
@@ -374,19 +454,26 @@ export function supabaseMailSyncDb(admin: SupabaseClient): MailSyncDb {
           .select("id, name, email")
           .eq("user_id", userId)
           .not("email", "is", null)
-          .is("merged_into_client_id", null),
-        admin.from("work_contacts").select("id, name, email, role").eq("user_id", userId),
+          .is("merged_into_client_id", null)
+          .range(0, DIRECTORY_LIMIT - 1),
+        admin
+          .from("work_contacts")
+          .select("id, name, email, role")
+          .eq("user_id", userId)
+          .range(0, DIRECTORY_LIMIT - 1),
         admin
           .from("pipeline_deals")
           .select("id, address, client_name")
           .eq("user_id", userId)
-          .not("stage", "in", "(closed,lost)"),
+          .not("stage", "in", "(closed,lost)")
+          .range(0, DIRECTORY_LIMIT - 1),
         admin
           .from("transactions")
           .select("id, address, client_name")
           .eq("user_id", userId)
           .neq("status", "fallen")
-          .gte("date", since),
+          .gte("date", since)
+          .range(0, DIRECTORY_LIMIT - 1),
       ]);
       fail("clients", clients.error);
       fail("work_contacts", contacts.error);

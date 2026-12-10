@@ -91,6 +91,15 @@ describe("toStoredMessage", () => {
     expect(s.received_at).toBe("2026-12-10T10:00:00Z");
     expect(s.has_attachments).toBe(true);
   });
+  it("strips NUL and other control characters but keeps tab and newlines", () => {
+    const s = toStoredMessage(
+      { ...base, subject: "Off\u0000er", from: { emailAddress: { address: "a@example.test", name: "P\u0007at" } }, body: { contentType: "text", content: "a\u0000b\tc\r\nd\u001Fe" } },
+      "inbox",
+    );
+    expect(s.subject).toBe("Offer");
+    expect(s.from_name).toBe("Pat");
+    expect(s.body_text).toBe("ab\tc\r\nde");
+  });
   it("handles missing fields", () => {
     const s = toStoredMessage({ id: "g2", receivedDateTime: "2026-12-10T10:00:00Z" }, "sent");
     expect(s).toMatchObject({ from_address: null, from_name: null, to_addresses: [], cc_addresses: [], subject: null, body_text: null, has_attachments: false, folder: "sent" });

@@ -39,6 +39,10 @@ describe("skipReason", () => {
     expect(skipReason(m, own, false)).toBe("newsletter");
     expect(skipReason(m, own, true)).toBeNull();
   });
+  it("never skips sent mail as a newsletter, even quoting an unsubscribe footer", () => {
+    const m = { ...base, folder: "sent" as const, from_address: "andrew@example.test", body_text: "Thanks!\n> Unsubscribe" };
+    expect(skipReason(m, own)).toBeNull();
+  });
   it("never treats e-signature senders as newsletters", () => {
     const m = { ...base, from_address: "secure@authentisign.com", body_text: "Signed. Unsubscribe here" };
     expect(skipReason(m, own)).toBeNull();
