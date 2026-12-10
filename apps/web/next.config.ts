@@ -118,6 +118,10 @@ export default withSentryConfig(withNextIntl(nextConfig), {
   // This works because the tunnelRoute is on the same origin ('self' in CSP)
   tunnelRoute: "/monitoring",
 
+  // Next 16 builds with Turbopack, and these two options only apply to
+  // webpack builds, so they have no effect now. Kept so a `next build
+  // --webpack` run behaves as before. (automaticVercelMonitors only ever
+  // wrapped Pages Router routes; the cron routes here are App Router.)
   webpack: {
     // Suppress Sentry's own logger in production bundles (tree-shaking)
     treeshake: { removeDebugLogging: true },

@@ -13,7 +13,7 @@ import { MetadataRoute } from "next";
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Paths behind authentication or that should never appear in search results.
-// Keep in sync with middleware.ts PROTECTED_PREFIXES.
+// Keep in sync with PROTECTED_PREFIXES in lib/supabase/middleware.ts.
 const DISALLOWED_PATHS = [
   "/api/",
   "/auth/",
