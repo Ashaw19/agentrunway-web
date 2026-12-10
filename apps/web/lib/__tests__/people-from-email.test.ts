@@ -177,4 +177,48 @@ describe("linkPeopleFromEmail", () => {
     expect(r).toEqual({ created: 0, linked: 1 });
     expect(state.parties[0].work_contact_id).toBe("wc-race");
   });
+
+  it("does not link a same-named person with a different email", async () => {
+    const { admin, state } = fakeAdmin([
+      { id: "p1", name: "Pat Lee", email: "pat1@a.example", role: "lawyer", company: null, phone: null },
+      { id: "p2", name: "Pat Lee", email: "pat2@b.example", role: "lawyer", company: null, phone: null },
+    ]);
+    const r = await linkPeopleFromEmail({ admin }, { ...base, message: { ...base.message, from_address: "pat3@c.example", from_name: "Pat Lee" }, understanding: und({ newPerson: { name: "Pat Lee", email: null, phone: "9", company: "Z" } }) });
+    expect(r).toEqual({ created: 1, linked: 1 });
+    expect(state.updates).toHaveLength(0);
+    const r2 = await linkPeopleFromEmail({ admin }, { ...base, message: { ...base.message, from_address: "pat2@b.example", from_name: "Pat Lee" }, understanding: und({ newPerson: null }) });
+    expect(r2).toEqual({ created: 0, linked: 1 });
+    expect(state.parties[1].work_contact_id).toBe("p2");
+    expect(state.contacts.find((c) => c.id === "p1")!.company).toBeNull();
+  });
+
+  it("creates nobody when newPerson.email is an own address", async () => {
+    const { admin, state } = fakeAdmin();
+    const r = await linkPeopleFromEmail({ admin }, { ...base, understanding: und({ newPerson: { name: "Andrew", email: "Me@agent.example", phone: null, company: null } }) });
+    expect(r).toEqual({ created: 0, linked: 0 });
+    expect(state.contacts).toHaveLength(0);
+  });
+
+  it("fills blanks on a matched work contact from newPerson", async () => {
+    const { admin, state } = fakeAdmin([{ id: "wc-3", name: "Lee", email: "lee@x.example", role: "lawyer", company: null, phone: null }]);
+    await linkPeopleFromEmail({ admin }, { ...base, understanding: und({ matchedWorkContactId: "wc-3", newPerson: { name: "Lee", email: null, phone: "5", company: "LeeCo" } }) });
+    expect(state.contacts[0]).toMatchObject({ company: "LeeCo", phone: "5" });
+  });
+
+  it("creates nothing when loading contacts fails", async () => {
+    const admin = { from: () => ({ select: () => ({ eq: async () => ({ data: null, error: { code: "XX" } }) }) }) } as never;
+    expect(await linkPeopleFromEmail({ admin }, { ...base, understanding: und() })).toEqual({ created: 0, linked: 0 });
+  });
+
+  it("returns counts and records earlier writes when a later step throws", async () => {
+    const { admin, state } = fakeAdmin();
+    const real = (admin as { from: (t: string) => Row }).from;
+    (admin as { from: unknown }).from = (t: string) => {
+      if (t === "deal_parties") throw new Error("boom");
+      return real(t);
+    };
+    const r = await linkPeopleFromEmail({ admin }, { ...base, understanding: und() });
+    expect(r).toEqual({ created: 1, linked: 0 });
+    expect(state.ledger.map((l) => l.table_name)).toEqual(["work_contacts"]);
+  });
 });
