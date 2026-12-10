@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   confidenceLabel,
+  flagKindLabel,
+  flagView,
   dealLabel,
   factKindLabel,
   normaliseUnderstanding,
@@ -105,5 +107,32 @@ describe("truncateError", () => {
     expect(truncateError("a".repeat(200)).length).toBe(143);
     expect(truncateError("short")).toBe("short");
     expect(truncateError(null)).toBe("");
+  });
+});
+
+describe("flagKindLabel", () => {
+  it("uses plain words", () => {
+    expect(flagKindLabel("discrepancy")).toBe("Dates or prices don't match");
+    expect(flagKindLabel("signing_link")).toBe("Signed copy only by link");
+    expect(flagKindLabel("unsure_match")).toBe("Not sure which deal");
+    expect(flagKindLabel("nope")).toBe("Needs a look");
+  });
+});
+
+describe("flagView", () => {
+  it("reads a discrepancy", () => {
+    const v = flagView("discrepancy", { field: "closing_date", inAgentRunway: "2026-01-05", inEmail: "2026-01-12", quote: "closing moved to Jan 12" });
+    expect(v.quote).toBe("closing moved to Jan 12");
+    expect(v.lines).toEqual(["Closing date: Agent Runway has 2026-01-05, the email says 2026-01-12."]);
+  });
+  it("reads a signing link", () => {
+    const v = flagView("signing_link", { documentName: "Form 200", signedBy: ["Pat Buyer", "Sam Seller"] });
+    expect(v.quote).toBeNull();
+    expect(v.lines).toEqual(["Form 200", "Signed by Pat Buyer, Sam Seller"]);
+  });
+  it("survives missing or wrong-shaped details", () => {
+    expect(flagView("discrepancy", null)).toEqual({ lines: [], quote: null });
+    expect(flagView("signing_link", { documentName: 5, signedBy: "x" })).toEqual({ lines: [], quote: null });
+    expect(flagView("discrepancy", { quote: "  " }).quote).toBeNull();
   });
 });

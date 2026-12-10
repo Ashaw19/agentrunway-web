@@ -3,13 +3,18 @@
 /**
  * Mail review: a read-only list of what Agent Runway made of recent mail.
  * Runs on the signed-in user's own client, so RLS limits every read to their
- * rows. Nothing here writes. Ids inside each understanding (client, work
+ * rows. The only write is dismissing a flag (status only, which RLS allows). Ids inside each understanding (client, work
  * contact, deal) are turned into names with one batched read per table.
  */
 
 import { createClient } from "@/lib/supabase/server";
 import type { ActionResult } from "@/lib/actions/deal-file-actions";
-import { normaliseUnderstanding, type MailReviewFilter, type MailReviewItem } from "@/lib/mail/review-display";
+import {
+  normaliseUnderstanding,
+  type AssistantFlagItem,
+  type MailReviewFilter,
+  type MailReviewItem,
+} from "@/lib/mail/review-display";
 
 const MAX_LIMIT = 200;
 
@@ -109,5 +114,87 @@ export async function listMailReview(
     return { ok: true, items };
   } catch {
     return { ok: false, error: "Could not load your mail. Try again." };
+  }
+}
+
+const MAX_FLAGS = 100;
+
+/** Open "needs your eye" flags, newest first, each with its deal's address. */
+export async function listOpenFlags(): Promise<ActionResult<{ flags: AssistantFlagItem[] }>> {
+  try {
+    const supabase = await createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return { ok: false, error: "Sign in to continue." };
+
+    const { data, error } = await supabase
+      .from("assistant_flags")
+      .select("id, kind, title, details, deal_file_id, created_at")
+      .eq("status", "open")
+      .order("created_at", { ascending: false })
+      .limit(MAX_FLAGS);
+    if (error) return { ok: false, error: "Could not load your flags. Try again." };
+    const rows = (data ?? []) as {
+      id: string;
+      kind: string;
+      title: string;
+      details: unknown;
+      deal_file_id: string | null;
+      created_at: string;
+    }[];
+
+    const fileIds = [...new Set(rows.map((r) => r.deal_file_id).filter((x): x is string => !!x))];
+    const addrByFile = new Map<string, string | null>();
+    if (fileIds.length > 0) {
+      const { data: files } = await supabase
+        .from("deal_files")
+        .select("id, pipeline_deal_id, transaction_id")
+        .in("id", fileIds);
+      const fileRows = (files ?? []) as { id: string; pipeline_deal_id: string | null; transaction_id: string | null }[];
+      const pIds = [...new Set(fileRows.map((f) => f.pipeline_deal_id).filter((x): x is string => !!x))];
+      const tIds = [...new Set(fileRows.map((f) => f.transaction_id).filter((x): x is string => !!x))];
+      const [deals, txs] = await Promise.all([
+        pIds.length
+          ? supabase.from("pipeline_deals").select("id, address").in("id", pIds)
+          : Promise.resolve({ data: [] as { id: string; address: string | null }[] }),
+        tIds.length
+          ? supabase.from("transactions").select("id, address").in("id", tIds)
+          : Promise.resolve({ data: [] as { id: string; address: string | null }[] }),
+      ]);
+      const pAddr = new Map((deals.data ?? []).map((d) => [d.id, d.address]));
+      const tAddr = new Map((txs.data ?? []).map((t) => [t.id, t.address]));
+      for (const f of fileRows) {
+        const a = (f.pipeline_deal_id && pAddr.get(f.pipeline_deal_id)) || (f.transaction_id && tAddr.get(f.transaction_id)) || null;
+        addrByFile.set(f.id, a || null);
+      }
+    }
+
+    return {
+      ok: true,
+      flags: rows.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        title: r.title,
+        details: r.details && typeof r.details === "object" && !Array.isArray(r.details) ? (r.details as Record<string, unknown>) : {},
+        dealAddress: r.deal_file_id ? (addrByFile.get(r.deal_file_id) ?? null) : null,
+        createdAt: r.created_at,
+      })),
+    };
+  } catch {
+    return { ok: false, error: "Could not load your flags. Try again." };
+  }
+}
+
+/** Mark one flag done. Changes only its status, on the user's own client. */
+export async function dismissFlag(id: string): Promise<ActionResult> {
+  try {
+    if (typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, error: "Could not mark that done. Try again." };
+    const supabase = await createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return { ok: false, error: "Sign in to continue." };
+    const { error } = await supabase.from("assistant_flags").update({ status: "dismissed" }).eq("id", id);
+    if (error) return { ok: false, error: "Could not mark that done. Try again." };
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Could not mark that done. Try again." };
   }
 }

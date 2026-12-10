@@ -179,3 +179,52 @@ export function truncateError(e: string | null | undefined, max = 140): string {
   const t = (e ?? "").trim();
   return t.length > max ? `${t.slice(0, max)}...` : t;
 }
+
+// ── "Needs your eye" flags ──────────────────────────────────────────────────
+
+export interface AssistantFlagItem {
+  id: string;
+  kind: string;
+  title: string;
+  details: Record<string, unknown>;
+  dealAddress: string | null;
+  createdAt: string;
+}
+
+const FLAG_KIND_LABELS: Record<string, string> = {
+  discrepancy: "Dates or prices don't match",
+  signing_link: "Signed copy only by link",
+  unsure_match: "Not sure which deal",
+};
+
+export function flagKindLabel(kind: string): string {
+  return FLAG_KIND_LABELS[kind] ?? "Needs a look";
+}
+
+function text(v: unknown): string | null {
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+/** Display lines and quote from a flag's details. Tolerates any shape. */
+export function flagView(kind: string, details: unknown): { lines: string[]; quote: string | null } {
+  const d = details && typeof details === "object" && !Array.isArray(details) ? (details as Record<string, unknown>) : {};
+  if (kind === "discrepancy") {
+    const field = text(d.field);
+    const mine = text(d.inAgentRunway);
+    const theirs = text(d.inEmail);
+    const lines: string[] = [];
+    if (field && mine && theirs) {
+      lines.push(`${factKindLabel(field)}: Agent Runway has ${mine}, the email says ${theirs}.`);
+    }
+    return { lines, quote: text(d.quote) };
+  }
+  if (kind === "signing_link") {
+    const lines: string[] = [];
+    const name = text(d.documentName);
+    if (name) lines.push(name);
+    const by = Array.isArray(d.signedBy) ? d.signedBy.map(text).filter((s): s is string => !!s) : [];
+    if (by.length > 0) lines.push(`Signed by ${by.join(", ")}`);
+    return { lines, quote: null };
+  }
+  return { lines: [], quote: null };
+}
