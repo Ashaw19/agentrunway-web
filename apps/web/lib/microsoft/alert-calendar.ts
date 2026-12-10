@@ -14,6 +14,14 @@ export const ALERT_CATEGORY = "Agent Runway";
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const GRAPH_TIME_ZONE = "Atlantic Standard Time";
 const ALERT_LENGTH_MS = 15 * 60 * 1000;
+/**
+ * The phone's Outlook did not alert for reminders set at the start time on
+ * "free" events (laptop did, 2026-12-10). Alerts copy a normal meeting
+ * instead: the event starts this many minutes after the alert time, marked
+ * busy, with the reminder this many minutes before start, so it fires at
+ * the alert time.
+ */
+const REMINDER_LEAD_MIN = 15;
 
 export interface AlertInput {
   at: Date;
@@ -65,7 +73,8 @@ function atlanticWallTime(d: Date): string {
 }
 
 export function buildAlertEvent(input: AlertInput): OutlookEventInput {
-  const end = new Date(input.at.getTime() + ALERT_LENGTH_MS);
+  const start = new Date(input.at.getTime() + REMINDER_LEAD_MIN * 60 * 1000);
+  const end = new Date(start.getTime() + ALERT_LENGTH_MS);
 
   const html: string[] = [`<p>${escapeHtml(input.what)}</p>`];
   if (input.draftText) {
@@ -87,11 +96,11 @@ export function buildAlertEvent(input: AlertInput): OutlookEventInput {
   return {
     subject: input.title,
     body: { contentType: "html", content: html.join("") },
-    start: { dateTime: atlanticWallTime(input.at), timeZone: GRAPH_TIME_ZONE },
+    start: { dateTime: atlanticWallTime(start), timeZone: GRAPH_TIME_ZONE },
     end: { dateTime: atlanticWallTime(end), timeZone: GRAPH_TIME_ZONE },
     isReminderOn: true,
-    reminderMinutesBeforeStart: 0,
-    showAs: "free",
+    reminderMinutesBeforeStart: REMINDER_LEAD_MIN,
+    showAs: "busy",
     categories: [ALERT_CATEGORY],
   };
 }
