@@ -63,6 +63,9 @@ describe("one agreement-candidate rule", () => {
       readDocumentsOnFile: async () =>
         FILE_DOCS.filter((d) => d.read_status !== "pending").map((d) => d as unknown as StoredReading),
       insertFlag: async () => null as AssistantFlag | null,
+      findFlag: async () => null,
+      updateFlag: async () => ({}) as AssistantFlag,
+      dealAddress: async () => null,
     } satisfies ReadDocumentsDb;
     const read = vi.fn(async () => ({
       reading: { docType: "amendment", summary: "Amendment.", docDate: "2026-12-06", acceptanceDate: "2026-12-06", coSigned: true, conditions: [], satisfies: [], changes: [] },

@@ -178,14 +178,14 @@ async function ownDocument(
   supabase: Awaited<ReturnType<typeof createClient>>,
   userId: string,
   documentId: string,
-): Promise<{ doc_type: string; deal_file_id: string } | null> {
+): Promise<{ doc_type: string; deal_file_id: string; read_status: string } | null> {
   const { data } = await supabase
     .from("deal_documents")
-    .select("doc_type, deal_file_id")
+    .select("doc_type, deal_file_id, read_status")
     .eq("id", documentId)
     .eq("user_id", userId)
     .maybeSingle();
-  return (data as { doc_type: string; deal_file_id: string } | null) ?? null;
+  return (data as { doc_type: string; deal_file_id: string; read_status: string } | null) ?? null;
 }
 
 /**
@@ -268,7 +268,10 @@ export async function setDealDocType(documentId: string, docType: string): Promi
       .eq("user_id", me.userId)
       .select("id");
     if (error || !data?.length) return FAILED("change the document type");
-    if (before.doc_type !== docType && (CONDITION_DOC_TYPES.has(before.doc_type) || CONDITION_DOC_TYPES.has(docType))) {
+    const changed = before.doc_type !== docType && (CONDITION_DOC_TYPES.has(before.doc_type) || CONDITION_DOC_TYPES.has(docType));
+    // A document whose reading failed is read again whenever its type is set,
+    // the same type included: the frozen-file flag says to do this.
+    if (changed || before.read_status === "failed") {
       // The type changed what the document means for its conditions: read it again.
       try {
         const admin = createAdminClient();

@@ -150,6 +150,11 @@ export interface ReadDocumentsDb {
   readDocumentsOnFile(userId: string, dealFileId: string, exceptId: string | null): Promise<StoredReading[]>;
   /** Null when the same flag is already there. */
   insertFlag(row: NewFlag): Promise<AssistantFlag | null>;
+  /** The user's flag of this kind and title with no mail message (the dedupe key), or null. */
+  findFlag(userId: string, kind: AssistantFlag["kind"], title: string): Promise<AssistantFlag | null>;
+  updateFlag(userId: string, id: string, patch: Partial<Pick<AssistantFlag, "status" | "details" | "deal_file_id">>): Promise<AssistantFlag>;
+  /** The deal file's transaction or pipeline deal address, or null. */
+  dealAddress(userId: string, dealFileId: string): Promise<string | null>;
 }
 
 export interface ReadDocumentsDeps {
@@ -295,6 +300,46 @@ export function supabaseReadDocumentsDb(admin: SupabaseClient): ReadDocumentsDb 
       return ((data ?? []) as StoredReading[]).filter(
         (d) => d.id !== exceptId && (d.read_status === "read" || (d.reading !== null && d.reading !== undefined)),
       );
+    },
+    async findFlag(userId, kind, title) {
+      const { data, error } = await admin
+        .from("assistant_flags")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("kind", kind)
+        .is("mail_message_id", null)
+        .eq("title", title)
+        .maybeSingle();
+      fail("assistant_flags", error);
+      return (data as AssistantFlag | null) ?? null;
+    },
+    async updateFlag(userId, id, patch) {
+      const { data, error } = await admin
+        .from("assistant_flags")
+        .update(patch)
+        .eq("id", id)
+        .eq("user_id", userId)
+        .select()
+        .single();
+      fail("assistant_flags update", error);
+      return data as AssistantFlag;
+    },
+    async dealAddress(userId, dealFileId) {
+      const { data: file, error } = await admin
+        .from("deal_files")
+        .select("transaction_id, pipeline_deal_id")
+        .eq("id", dealFileId)
+        .eq("user_id", userId)
+        .maybeSingle();
+      fail("deal_files", error);
+      const f = file as { transaction_id: string | null; pipeline_deal_id: string | null } | null;
+      const row = f?.transaction_id
+        ? await admin.from("transactions").select("address").eq("id", f.transaction_id).eq("user_id", userId).maybeSingle()
+        : f?.pipeline_deal_id
+          ? await admin.from("pipeline_deals").select("address").eq("id", f.pipeline_deal_id).eq("user_id", userId).maybeSingle()
+          : { data: null };
+      const address = (row.data as { address: string | null } | null)?.address?.replace(/\s+/g, " ").trim();
+      return address ? address.slice(0, 80) : null;
     },
     async insertFlag(row) {
       // The unique index is (user_id, kind, mail_message_id, title) NULLS NOT DISTINCT.
@@ -556,14 +601,20 @@ async function processDocument(
   let added = 0;
   try {
     const current = await db.document(userId, doc.id);
-    const now: PendingDocument = current ? { ...doc, ...current } : doc;
-    added = await applyReading(db, doc, now, reading, writes, atlanticISODate(readAt));
+    // Deleted while it was being read: nothing to apply.
+    if (current) added = await applyReading(db, doc, { ...doc, ...current }, reading, writes, atlanticISODate(readAt));
   } catch (err) {
     // Put the document back in the queue so the next run writes its conditions.
     console.warn("[read-documents] conditions failed:", err instanceof Error ? err.message : "unknown");
     ctx.readsToday.set(userId, Math.max(0, (ctx.readsToday.get(userId) ?? 0) - 1));
     const back = await updateDoc({ read_status: attempts >= MAX_ATTEMPTS ? "failed" : "pending", read_at: null }, false).catch(() => null);
     if (back) writes.push({ ...back, before: { ...docWrite.after } });
+    if (back && attempts >= MAX_ATTEMPTS) {
+      // It ends failed with its new reading, but its conditions weren't worked out.
+      await raiseDocFlag(db, doc, `Couldn't finish reading ${titleName(doc.file_name)}. Its conditions may be out of date.`, {}, writes).catch(
+        () => undefined,
+      );
+    }
     await record(writes);
     return { kind: "failed" };
   }
@@ -652,7 +703,8 @@ async function applyReading(
     justRead: doc,
     previous: governingDocuments(before),
   });
-  await flagMisread(db, doc, docType, reading, settled.governing, writes);
+  // One flag per event: a dropped-condition flag already says what to check.
+  if (!settled.flagged) await flagMisread(db, doc, docType, reading, settled.governing, writes);
   return settled.added;
 }
 
@@ -673,7 +725,8 @@ async function afterFailedReRead(
       await raiseDocFlag(
         db,
         doc,
-        `Couldn't re-read ${titleName(doc.file_name)}. Its conditions are frozen until it's read again.`,
+        `Couldn't re-read ${titleName(doc.file_name)}. Its conditions are frozen until it's read again. ` +
+          "Open the document and change its type to read it again.",
         {},
         writes,
       );
@@ -747,8 +800,8 @@ export async function recomputeFromStored(
 /**
  * The recompute itself: the governing conditions, every other row replaced
  * (with flags for a condition the document just read dropped), then the
- * waivers of the governing agreement. Returns how many rows were added and
- * the governing agreement.
+ * waivers of the governing agreement. Returns how many rows were added, the
+ * governing agreement, and whether a flag was raised for what was dropped.
  */
 async function settleConditions(
   db: ReadDocumentsDb,
@@ -757,7 +810,7 @@ async function settleConditions(
   others: StoredReading[],
   writes: AssistantWrite[],
   opts: { today: string; justRead: PendingDocument | null; previous: Governing | null },
-): Promise<{ added: number; governing: Governing | null }> {
+): Promise<{ added: number; governing: Governing | null; flagged: boolean }> {
   const governing = governingDocuments(onFile);
   const conds = await db.conditions(file.user_id, file.deal_file_id);
   const waivers: StoredWaiver[] = others
@@ -768,9 +821,9 @@ async function settleConditions(
     ? await writeGoverningConditions(db, file, governing, conds, waivers, writes, opts.justRead)
     : { added: 0, rowIds: new Set<string>() };
   const replaced = await replaceUnclaimed(db, file.user_id, conds, written.rowIds, writes);
-  if (opts.justRead) await flagDropped(db, opts.justRead, opts.previous, governing, replaced, writes);
+  const flagged = opts.justRead ? await flagDropped(db, opts.justRead, opts.previous, governing, replaced, writes) : false;
   for (const w of waivers) await applySatisfies(db, file.user_id, conds, w.satisfies, w.id, w.on, writes);
-  return { added: written.added, governing };
+  return { added: written.added, governing, flagged };
 }
 
 /**
@@ -803,31 +856,57 @@ function waiverApplies(governing: Governing | null, docDate: string | null, rece
 /** A file name for a flag title: one line, at most 120 characters. */
 const titleName = (fileName: string) => fileName.replace(/\s+/g, " ").trim().slice(0, 120);
 
-/** A document_change flag on the document's deal file (deduplicated by title). */
+/**
+ * A document_change flag on the document's deal file. Flags are unique per
+ * user, kind and title, so when this one is already there: on this deal, a
+ * dismissed one opens again with the new details (an open one stays as it
+ * is); on another deal, this deal gets its own, its title ending in the
+ * deal's address (else a short deal file id).
+ */
 async function raiseDocFlag(
   db: ReadDocumentsDb,
   doc: PendingDocument,
   title: string,
   details: Record<string, unknown>,
   writes: AssistantWrite[],
+  suffixed = false,
 ): Promise<void> {
+  const full = { documentId: doc.id, fileName: doc.file_name, ...details };
   const flag = await db.insertFlag({
     user_id: doc.user_id,
     kind: "document_change",
     deal_file_id: doc.deal_file_id,
     mail_message_id: null,
     title,
-    details: { documentId: doc.id, fileName: doc.file_name, ...details },
+    details: full,
   });
-  if (flag) writes.push({ table: "assistant_flags", rowId: flag.id, action: "insert", before: null, after: { ...flag } });
+  if (flag) {
+    writes.push({ table: "assistant_flags", rowId: flag.id, action: "insert", before: null, after: { ...flag } });
+    return;
+  }
+  const existing = await db.findFlag(doc.user_id, "document_change", title);
+  if (!existing) return;
+  if (existing.deal_file_id === doc.deal_file_id || existing.deal_file_id === null || suffixed) {
+    if (existing.status === "open" && existing.deal_file_id === doc.deal_file_id) return;
+    const reopened = await db.updateFlag(doc.user_id, existing.id, {
+      status: "open",
+      details: full,
+      deal_file_id: doc.deal_file_id,
+    });
+    writes.push({ table: "assistant_flags", rowId: existing.id, action: "update", before: { ...existing }, after: { ...reopened } });
+    return;
+  }
+  const where = (await db.dealAddress(doc.user_id, doc.deal_file_id)) ?? `deal ${doc.deal_file_id.slice(0, 8)}`;
+  await raiseDocFlag(db, doc, `${title} (${where})`, details, writes, true);
 }
 
 /**
- * Flags what a read took away when no newer agreement took over: governance
- * fell back to an older agreement (one flag); or an open condition from what
- * governed before the read was replaced, by the same governing agreement
- * re-read without it ("<Label> dropped ...") or with no signed agreement left
- * on the file (one flag).
+ * Flags what a read took away when no newer agreement took over. With no
+ * governing agreement left, any open condition replaced (its source is the
+ * record of what governed) gives one flag. Else, against what governed
+ * before the read: governance fell back to an older agreement (one flag), or
+ * the same agreement was re-read without an open condition of its own or of
+ * its amendments ("<Label> dropped ..."). Returns whether it flagged.
  */
 async function flagDropped(
   db: ReadDocumentsDb,
@@ -836,28 +915,27 @@ async function flagDropped(
   governing: Governing | null,
   replaced: DealCondition[],
   writes: AssistantWrite[],
-): Promise<void> {
-  if (!previous) return;
+): Promise<boolean> {
   const name = titleName(doc.file_name);
-  if (governing && governing.aps.id !== previous.aps.id) {
+  const open = replaced.filter((r) => r.status === "open" && r.source_document_id !== null);
+  if (!governing) {
+    if (open.length === 0) return false;
+    await raiseDocFlag(db, doc, `No signed agreement found after re-reading ${name}. Check that it is signed.`, {}, writes);
+    return true;
+  }
+  if (!previous) return false;
+  if (governing.aps.id !== previous.aps.id) {
     // A newer agreement took over: its conditions replace these, no flag.
-    if (compareAgreements(governing.aps.candidate, previous.aps.candidate) < 0) {
-      await raiseDocFlag(db, doc, `Conditions now follow an older agreement after re-reading ${name}. Check it.`, {}, writes);
-    }
-    return;
+    if (compareAgreements(governing.aps.candidate, previous.aps.candidate) >= 0) return false;
+    await raiseDocFlag(db, doc, `Conditions now follow an older agreement after re-reading ${name}. Check it.`, {}, writes);
+    return true;
   }
   const before = new Set([previous.aps.id, ...previous.amendments.map((a) => a.id)]);
-  const dropped = replaced.filter(
-    (r) => r.status === "open" && r.source_document_id !== null && before.has(r.source_document_id),
-  );
-  if (dropped.length === 0) return;
-  if (!governing) {
-    await raiseDocFlag(db, doc, `No signed agreement found after re-reading ${name}. Check that it is signed.`, {}, writes);
-    return;
-  }
+  const dropped = open.filter((r) => before.has(r.source_document_id!));
   for (const r of dropped) {
     await raiseDocFlag(db, doc, `${r.label} dropped after re-reading ${name}. Check the agreement.`, { conditionId: r.id }, writes);
   }
+  return dropped.length > 0;
 }
 
 /** The governing APS on the file and its eligible amendments, oldest first; null when no APS is co-signed. */
@@ -1061,15 +1139,7 @@ async function raiseMovedFlag(
   const title = old
     ? `${label} deadline moved from ${dayLabel(old)} to ${dayLabel(ch.to)}${on}`
     : `${label} deadline moved to ${dayLabel(ch.to)}${on}`;
-  const flag = await db.insertFlag({
-    user_id: doc.user_id,
-    kind: "document_change",
-    deal_file_id: doc.deal_file_id,
-    mail_message_id: null,
-    title,
-    details: { documentId: doc.id, fileName: doc.file_name, quote: ch.quote },
-  });
-  if (flag) writes.push({ table: "assistant_flags", rowId: flag.id, action: "insert", before: null, after: { ...flag } });
+  await raiseDocFlag(db, doc, title, { quote: ch.quote }, writes);
 }
 
 /**

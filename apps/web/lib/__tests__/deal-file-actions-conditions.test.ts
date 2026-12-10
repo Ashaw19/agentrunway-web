@@ -167,6 +167,12 @@ describe("setDealDocType", () => {
     expect(byId("deal_conditions", "c-insp").status).toBe("open");
   });
 
+  it("setting the type of a document whose reading failed reads it again, the same type included", async () => {
+    tables.deal_documents!.push(docRow("frozen-1", { read_status: "failed", read_attempts: 3, reading: { acceptanceDate: "2026-12-01" } }));
+    expect(await setDealDocType("frozen-1", "aps")).toEqual({ ok: true });
+    expect(byId("deal_documents", "frozen-1")).toMatchObject({ doc_type: "aps", doc_type_source: "user", read_status: "pending", read_attempts: 0 });
+  });
+
   it("retyping a document into an APS reads it again", async () => {
     tables.deal_documents!.push(docRow("doc-3", { doc_type: "offer" }));
     await setDealDocType("doc-3", "aps");
