@@ -30,13 +30,17 @@ import { knownCounterparty, supabaseMailSyncDb } from "./sync";
 import { fileEmailAttachments } from "./file-attachments";
 import { linkPeopleFromEmail } from "./people-from-email";
 import { dealDiscrepancies, raiseFlags, signingFlag, type RaisableFlag } from "./deal-flags";
-import { recordAssistantWrites } from "./assistant-writes";
+import { assistantToolCallId, recordAssistantWrites } from "./assistant-writes";
 import type { DealBackfillSummary } from "./deal-backfill-summary";
 
 /** Model calls per backfill run. */
 export const MAX_UNDERSTAND = 60;
 /** One model call may take at most this long. */
 const UNDERSTAND_TIMEOUT_MS = 60_000;
+/** A model call is not started with less than this left before the deadline. */
+const MIN_CALL_WINDOW_MS = 15_000;
+/** The model call's timeout leaves this much before the deadline. */
+const DEADLINE_MARGIN_MS = 10_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A transaction's window: from 150 days before its date to 60 days after. */
 const TX_DAYS_BEFORE = 150;
@@ -129,6 +133,12 @@ export interface DealBackfillDb {
   markUnderstood(id: string, patch: { understanding: unknown; model: string; understood_at: string }): Promise<void>;
   markError(id: string, error: string): Promise<void>;
   dealFileExists(userId: string, ref: DealRef): Promise<boolean>;
+  /**
+   * True when an earlier run already wrote for this message on this deal: the
+   * ledger has rows under its tool_call_ids, or the deal's file holds a
+   * document from it.
+   */
+  alreadyApplied(userId: string, ref: DealRef, graphId: string): Promise<boolean>;
 }
 
 const refCol = (ref: DealRef) =>
@@ -224,6 +234,36 @@ export function supabaseDealBackfillDb(admin: SupabaseClient): DealBackfillDb {
       fail("deal_files", error);
       return !!data;
     },
+    async alreadyApplied(userId, ref, graphId) {
+      const ids = (["documents", "people", "flags"] as const).map((part) => assistantToolCallId(graphId, part));
+      const { data: writes, error: writesError } = await admin
+        .from("ai_run_writes")
+        .select("id")
+        .eq("user_id", userId)
+        .eq("tool_name", "emailAssistant")
+        .in("tool_call_id", ids)
+        .limit(1);
+      fail("ai_run_writes", writesError);
+      if ((writes ?? []).length > 0) return true;
+      const { col, id } = refCol(ref);
+      const { data: file, error: fileError } = await admin
+        .from("deal_files")
+        .select("id")
+        .eq("user_id", userId)
+        .eq(col, id)
+        .maybeSingle();
+      fail("deal_files", fileError);
+      if (!file) return false;
+      const { data: docs, error: docsError } = await admin
+        .from("deal_documents")
+        .select("id")
+        .eq("user_id", userId)
+        .eq("deal_file_id", (file as { id: string }).id)
+        .eq("source_message_id", graphId)
+        .limit(1);
+      fail("deal_documents", docsError);
+      return (docs ?? []).length > 0;
+    },
   };
 }
 
@@ -316,7 +356,7 @@ export async function runDealBackfill(
   const deal = await db.loadDeal(userId, dealRef);
   if (!deal) throw new Error("Deal not found");
   const query = dealSearchQuery(deal.address);
-  if (!query) return result;
+  if (!query) return { ...result, noStreetNumber: true };
 
   // 1. Search, then keep mail that names this address inside the window.
   const window = windowFor(deal, deps.now());
@@ -348,6 +388,10 @@ export async function runDealBackfill(
   const stored = new Map(
     (await db.storedMessages(userId, matches.map((m) => m.id))).map((r) => [r.graph_id, r]),
   );
+  // Mail that still needs the model goes first, so a re-run reaches new mail
+  // before it walks back over mail an earlier run finished. Each part oldest first.
+  const done = (m: GraphMessage) => stored.get(m.id)?.status === "understood";
+  const ordered = [...matches.filter((m) => !done(m)), ...matches.filter(done)];
 
   let calls = 0;
   let dealFileId: string | null = null;
@@ -370,16 +414,17 @@ export async function runDealBackfill(
       ? { kind: "transaction" as const, date: deal.closeDate, salePrice: deal.price }
       : { kind: "pipeline" as const, expectedCloseDate: deal.closeDate, estimatedPrice: deal.price };
 
-  for (const m of matches) {
+  for (const m of ordered) {
     if (pastDeadline()) break;
     let row = stored.get(m.id) ?? null;
     let claimed = false;
+    let reused = false;
 
     // 2. Store a new message, claimed so the cron leaves it to us.
     if (!row) {
       if (calls >= MAX_UNDERSTAND) {
         result.partial = true;
-        break;
+        continue;
       }
       const from = m.from?.emailAddress?.address?.trim().toLowerCase() ?? "";
       const folder: MailFolder = from && own.has(from) ? "sent" : "inbox";
@@ -404,7 +449,8 @@ export async function runDealBackfill(
         continue;
       }
       if (!row) continue;
-      claimed = row.status === "processing" && row.claimed_at === claimedAt;
+      claimed =
+        row.status === "processing" && row.claimed_at != null && Date.parse(row.claimed_at) === Date.parse(claimedAt);
     }
 
     if (row.status === "skipped") {
@@ -416,8 +462,14 @@ export async function runDealBackfill(
     let understanding: MailUnderstanding;
     if (row.status === "understood" && row.understanding) {
       understanding = row.understanding as MailUnderstanding;
+      reused = true;
     } else {
       if (calls >= MAX_UNDERSTAND) {
+        result.partial = true;
+        continue;
+      }
+      const remaining = deadlineMs - deps.now().getTime();
+      if (remaining < MIN_CALL_WINDOW_MS) {
         result.partial = true;
         break;
       }
@@ -444,7 +496,7 @@ export async function runDealBackfill(
           { clients: candidates.clients, workContacts: candidates.workContacts, deals: [dealRef] },
           names,
           userId,
-          { abortSignal: AbortSignal.timeout(UNDERSTAND_TIMEOUT_MS) },
+          { abortSignal: AbortSignal.timeout(Math.min(UNDERSTAND_TIMEOUT_MS, remaining - DEADLINE_MARGIN_MS)) },
         );
         understanding = out.understanding;
         await db.markUnderstood(row.id, {
@@ -474,6 +526,10 @@ export async function runDealBackfill(
     }
 
     try {
+      // An earlier run already wrote for this message: nothing to do again.
+      if (reused && (await db.alreadyApplied(userId, dealRef, row.graph_id))) continue;
+      // The understanding is saved; a re-run files it without a model call.
+      if (pastDeadline()) break;
       const docs = await fileEmailAttachments(
         { admin: deps.admin, graph: { getAttachmentBytes: deps.graph.getAttachmentBytes }, accessToken },
         {

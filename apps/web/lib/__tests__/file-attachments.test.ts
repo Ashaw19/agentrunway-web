@@ -18,11 +18,24 @@ let existingFile: unknown;
 let uploadError: { message: string; statusCode?: string } | null;
 const uploads: Array<{ path: string; opts: unknown }> = [];
 
+let filedNames: string[];
+
 function makeAdmin() {
   return {
-    from: () => ({
-      select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: existingFile }) }) }) }),
-    }),
+    from: (table: string) =>
+      table === "deal_documents"
+        ? {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  eq: async () => ({ data: filedNames.map((file_name) => ({ file_name })), error: null }),
+                }),
+              }),
+            }),
+          }
+        : {
+            select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: existingFile }) }) }) }),
+          },
     storage: {
       from: () => ({
         upload: async (path: string, _b: Uint8Array, opts: unknown) => {
@@ -55,6 +68,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   uploads.length = 0;
   existingFile = { id: "f1" };
+  filedNames = [];
   uploadError = null;
   getOrCreate.mockResolvedValue({ id: "f1" });
   addDoc.mockImplementation(async (_d: unknown, _u: string, a: Record<string, unknown>) => ({
@@ -63,6 +77,15 @@ beforeEach(() => {
 });
 
 describe("fileEmailAttachments", () => {
+  it("counts an attachment already filed from this message as a duplicate without downloading it", async () => {
+    filedNames = ["PA.pdf"];
+    const getBytes = vi.fn(async () => ({ bytes: pdf(), contentType: "application/pdf" }));
+    const r = await run([att("PA.pdf"), att("Other.pdf")], ["PA.pdf", "Other.pdf"], getBytes);
+    expect(r).toEqual({ filed: 1, duplicates: 1, skipped: [] });
+    expect(getBytes).toHaveBeenCalledTimes(1);
+    expect(getBytes.mock.calls[0]).toEqual(["tok", "m1", "id-Other.pdf"]);
+  });
+
   it("files an attachment and records the write", async () => {
     const r = await run([att("PA.pdf")], ["PA.pdf"]);
     expect(r).toEqual({ filed: 1, duplicates: 0, skipped: [] });

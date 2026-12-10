@@ -75,11 +75,32 @@ function isAlreadyStored(err: { message?: string; statusCode?: string | number; 
   );
 }
 
-async function dealFileExists(admin: SupabaseClient, userId: string, ref: DealRef): Promise<boolean> {
+async function existingDealFileId(admin: SupabaseClient, userId: string, ref: DealRef): Promise<string | null> {
   const col = "pipelineDealId" in ref ? "pipeline_deal_id" : "transaction_id";
   const id = "pipelineDealId" in ref ? ref.pipelineDealId : ref.transactionId;
   const { data } = await admin.from("deal_files").select("*").eq("user_id", userId).eq(col, id).maybeSingle();
-  return !!data;
+  return (data as { id?: string } | null)?.id ?? null;
+}
+
+/** Names of documents already filed on this deal file from this message. */
+async function namesFiledFrom(
+  admin: SupabaseClient,
+  userId: string,
+  dealFileId: string,
+  graphId: string,
+): Promise<Set<string>> {
+  try {
+    const { data, error } = await admin
+      .from("deal_documents")
+      .select("file_name")
+      .eq("user_id", userId)
+      .eq("deal_file_id", dealFileId)
+      .eq("source_message_id", graphId);
+    if (error) return new Set();
+    return new Set(((data ?? []) as { file_name: string }[]).map((d) => d.file_name));
+  } catch {
+    return new Set();
+  }
 }
 
 export async function fileEmailAttachments(
@@ -95,14 +116,20 @@ export async function fileEmailAttachments(
   let dealFileId: string | null = null;
   const ensureFile = async (): Promise<string> => {
     if (dealFileId) return dealFileId;
-    const existed = await dealFileExists(admin, userId, dealRef);
+    const existed = !!(await existingDealFileId(admin, userId, dealRef));
     const file = await getOrCreateDealFile(admin as never, userId, dealRef);
     dealFileId = file.id;
-    if (!existed && (await dealFileExists(admin, userId, dealRef))) {
+    if (!existed && (await existingDealFileId(admin, userId, dealRef))) {
       writes.push({ table: "deal_files", rowId: file.id, action: "insert", before: null, after: file as unknown as Record<string, unknown> });
     }
     return dealFileId;
   };
+
+  // Filed from this message on an earlier run: count it, skip the download.
+  const fileIdBefore = await existingDealFileId(admin, userId, dealRef);
+  const alreadyFiled = fileIdBefore
+    ? await namesFiledFrom(admin, userId, fileIdBefore, message.graph_id)
+    : new Set<string>();
 
   const seen = new Set<string>();
   for (const doc of documents) {
@@ -122,6 +149,7 @@ export async function fileEmailAttachments(
     if (!mime || !ALLOWED_DEAL_DOC_MIME.has(mime)) { skip(name, "type"); continue; }
     if (mime.startsWith("image/") && att.size < SMALL_IMAGE_BYTES) { skip(name, "inline"); continue; }
     if (att.size > MAX_DEAL_DOC_BYTES) { skip(name, "size"); continue; }
+    if (alreadyFiled.has(att.name)) { result.duplicates++; continue; }
 
     let bytes: Uint8Array;
     try {

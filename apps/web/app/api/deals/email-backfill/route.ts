@@ -25,7 +25,7 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 /** Stop starting new work after this, leaving time to answer. */
-const RUN_BUDGET_MS = 240_000;
+const RUN_BUDGET_MS = 180_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function parseRef(body: unknown): DealRef | null {

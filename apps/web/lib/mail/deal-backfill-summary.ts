@@ -14,11 +14,14 @@ export interface DealBackfillSummary {
   otherDeal: number;
   skipped: number;
   partial: boolean;
+  /** The deal's address has no leading street number, so nothing was searched. */
+  noStreetNumber?: boolean;
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export function dealBackfillLine(s: DealBackfillSummary): string {
+  if (s.noStreetNumber) return "This deal's address needs a street number to search your email.";
   if (s.found === 0) return "No emails about this address turned up.";
   const parts = [`Found ${plural(s.found, "email", "emails")}.`];
   if (s.filed > 0) {

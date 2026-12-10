@@ -28,6 +28,7 @@ vi.mock("../mail/assistant-writes", () => ({ recordAssistantWrites: (...a: unkno
 
 import {
   dealSearchQuery,
+  mentionsDeal,
   runDealBackfill,
   type BackfillDeal,
   type BackfillRow,
@@ -99,6 +100,11 @@ class FakeDb implements DealBackfillDb {
   async dealFileExists() {
     return this.fileExists;
   }
+  alreadyAppliedCalls: string[] = [];
+  async alreadyApplied(_userId: string, _ref: DealRef, graphId: string) {
+    this.alreadyAppliedCalls.push(graphId);
+    return appliedIds.has(graphId);
+  }
 }
 
 function gm(id: string, over: Partial<GraphMessage> = {}): GraphMessage {
@@ -158,10 +164,13 @@ function setup(messages: GraphMessage[], opts: { u?: (id: string) => MailUnderst
 
 /** Files by attachment name, once per message: a repeat is a duplicate. */
 const filedKeys = new Set<string>();
+/** Messages an earlier run wrote for (what the ledger would show). */
+const appliedIds = new Set<string>();
 
 beforeEach(() => {
   vi.clearAllMocks();
   filedKeys.clear();
+  appliedIds.clear();
   getOrCreate.mockResolvedValue({ id: "file-1" });
   fileDocs.mockImplementation(async (_deps: unknown, input: { message: { graph_id: string }; documents: { attachmentName: string }[] }) => {
     let filed = 0;
@@ -171,6 +180,7 @@ beforeEach(() => {
       if (filedKeys.has(key)) duplicates++;
       else {
         filedKeys.add(key);
+        appliedIds.add(input.message.graph_id);
         filed++;
       }
     }
@@ -282,9 +292,11 @@ describe("runDealBackfill", () => {
     const first = await run();
     expect(first.filed).toBe(2);
     expect(understand).toHaveBeenCalledTimes(2);
+    fileDocs.mockClear();
     const second = await run();
     expect(understand).toHaveBeenCalledTimes(2);
-    expect(second).toMatchObject({ found: 2, processed: 2, filed: 0, duplicates: 2, partial: false });
+    expect(second).toMatchObject({ found: 2, processed: 2, filed: 0, duplicates: 0, partial: false });
+    expect(fileDocs).not.toHaveBeenCalled();
     expect(db.messages).toHaveLength(2);
   });
 
@@ -394,7 +406,59 @@ describe("runDealBackfill", () => {
     db.deal = { ...PIPE_DEAL, address: "Example Court" };
     const r = await run();
     expect(r.found).toBe(0);
+    expect(r.noStreetNumber).toBe(true);
     expect(graph.searchMessages).not.toHaveBeenCalled();
+  });
+
+  it("a re-run reaches new mail first and does not redo finished mail", async () => {
+    const old = Array.from({ length: 5 }, (_, i) =>
+      gm(`old${i}`, { receivedDateTime: new Date(Date.UTC(2026, 9, 1 + i)).toISOString() }),
+    );
+    const first = setup(old);
+    await first.run();
+    expect(first.understand).toHaveBeenCalledTimes(5);
+    fileDocs.mockClear();
+    // The new email sorts last by date, but it still comes first.
+    const fresh = gm("new", { receivedDateTime: "2026-11-20T00:00:00Z" });
+    const deps2 = setup([...old, fresh]);
+    deps2.db.messages = first.db.messages;
+    const r = await deps2.run();
+    expect(deps2.understand).toHaveBeenCalledTimes(1);
+    expect(fileDocs).toHaveBeenCalledTimes(1);
+    expect(fileDocs.mock.calls[0][1]).toMatchObject({ message: { graph_id: "new" } });
+    expect(deps2.db.alreadyAppliedCalls.sort()).toEqual(["old0", "old1", "old2", "old3", "old4"]);
+    expect(r).toMatchObject({ found: 6, processed: 6, filed: 1, partial: false });
+  });
+
+  it("does not start the model call with under 15 s left", async () => {
+    const { run, understand, db } = setup([gm("m1")]);
+    const r = await run({ deadlineMs: NOW.getTime() + 12_000 });
+    expect(understand).not.toHaveBeenCalled();
+    expect(fileDocs).not.toHaveBeenCalled();
+    expect(r.partial).toBe(true);
+    expect(db.messages[0]!.status).toBe("processing");
+  });
+
+  it("gives the model a timeout inside the time left", async () => {
+    const spy = vi.spyOn(AbortSignal, "timeout");
+    const { run } = setup([gm("m1")]);
+    await run({ deadlineMs: NOW.getTime() + 40_000 });
+    expect(spy).toHaveBeenCalledWith(30_000);
+    spy.mockRestore();
+  });
+
+  it("does not file when the deadline passed during the model call", async () => {
+    let t = NOW.getTime();
+    const { db, run, understand } = setup([gm("m1")], { now: () => new Date(t) });
+    understand.mockImplementation(async () => {
+      t += 50_000;
+      return { understanding: understanding(), model: "claude-sonnet-5-5" };
+    });
+    const r = await run({ deadlineMs: NOW.getTime() + 40_000 });
+    expect(understand).toHaveBeenCalledTimes(1);
+    expect(fileDocs).not.toHaveBeenCalled();
+    expect(r.partial).toBe(true);
+    expect(db.messages[0]!.status).toBe("understood");
   });
 
   it("throws when the deal is not found", async () => {
@@ -422,5 +486,32 @@ describe("dealBackfillLine", () => {
       "Found 28 emails. No new documents (4 already on file). There is more to read. Run it again to carry on.",
     );
     expect(dealBackfillLine({ ...base, found: 0 })).toBe("No emails about this address turned up.");
+  });
+});
+
+describe("mentionsDeal", () => {
+  it("treats a short form of the same street type as the same street", () => {
+    expect(mentionsDeal("Offer on 10 Example Ct today", "10 Example Court")).toBe(true);
+    expect(mentionsDeal("Offer on 10 Example Ct. today", "10 Example Court")).toBe(true);
+    expect(mentionsDeal("Offer on 10 Example Rd today", "10 Example Court")).toBe(false);
+  });
+  it("counts a bare number and street name", () => {
+    expect(mentionsDeal("About 10 Example, the offer is in", "10 Example Court")).toBe(true);
+    expect(mentionsDeal("About 10 Example", "10 Example Court")).toBe(true);
+    expect(mentionsDeal("About 110 Example", "10 Example Court")).toBe(false);
+  });
+  it("counts any mention when the deal's street type is not in the table", () => {
+    expect(mentionsDeal("See 10 Example Road", "10 Example Mews")).toBe(true);
+  });
+});
+
+describe("dealBackfillLine without a street number", () => {
+  it("asks for one", () => {
+    expect(
+      dealBackfillLine({
+        found: 0, processed: 0, filed: 0, duplicates: 0, peopleCreated: 0, peopleLinked: 0,
+        flags: 0, otherDeal: 0, skipped: 0, partial: false, noStreetNumber: true,
+      }),
+    ).toBe("This deal's address needs a street number to search your email.");
   });
 });
