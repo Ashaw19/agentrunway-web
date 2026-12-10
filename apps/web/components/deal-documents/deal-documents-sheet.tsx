@@ -1,0 +1,470 @@
+"use client";
+
+/**
+ * The documents panel for one deal (a pipeline deal or a transaction): the New
+ * Brunswick checklist by folder, what is on file, upload, retype, move.
+ *
+ * Nothing here deletes a document. Uploads go from the browser straight to
+ * storage (the server only hands out the path and records the row), so a
+ * scanned offer larger than a request body limit still works.
+ *
+ * `api` is a seam for local previews with made-up data. Production callers
+ * leave it out and get the real server actions.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FileText, Loader2, UploadCloud } from "lucide-react";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { cn } from "@/lib/utils";
+import { createClient } from "@/lib/supabase/client";
+import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
+import type { DealRef } from "@agent-runway/core/lib/deal-documents/deal-files";
+import {
+  DEAL_FOLDERS,
+  DOC_TYPES,
+  OTHER_DOC_TYPE,
+  docTypeLabel,
+} from "@agent-runway/core/lib/deal-documents/checklist";
+import type { DealDocument } from "@agent-runway/core/types/database";
+import {
+  getDealFile,
+  getDocumentUrl,
+  moveDealDocument,
+  prepareDealUpload,
+  registerDealDocument,
+  setDealDocType,
+  setNotNeeded,
+  setPropertyFlags,
+  type ActionResult,
+  type DealFileView,
+} from "@/lib/actions/deal-file-actions";
+import { ALLOWED_DEAL_DOC_MIME, MAX_DEAL_DOC_BYTES } from "@/lib/deal-upload";
+
+export interface DealDocumentsApi {
+  getDealFile: (ref: DealRef) => Promise<ActionResult<DealFileView>>;
+  setDealDocType: (documentId: string, docType: string) => Promise<ActionResult>;
+  moveDealDocument: (documentId: string, toRef: DealRef) => Promise<ActionResult>;
+  setNotNeeded: (dealFileId: string, docType: string, notNeeded: boolean) => Promise<ActionResult>;
+  setPropertyFlags: (
+    dealFileId: string,
+    flags: { rural?: boolean; condo?: boolean; newConstruction?: boolean },
+  ) => Promise<ActionResult>;
+  getDocumentUrl: (documentId: string) => Promise<ActionResult<{ url: string }>>;
+  /** Puts the file in storage and records it. Resolves to "added" or "duplicate". */
+  uploadDocument: (
+    ref: DealRef,
+    file: File,
+    docType: string,
+  ) => Promise<{ ok: true; result: "added" | "duplicate" } | { ok: false; error: string }>;
+}
+
+async function sha256Hex(file: File): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Browser to storage upload, then the server records it. */
+async function uploadFromBrowser(
+  ref: DealRef,
+  file: File,
+  docType: string,
+): Promise<{ ok: true; result: "added" | "duplicate" } | { ok: false; error: string }> {
+  if (!ALLOWED_DEAL_DOC_MIME.has(file.type)) {
+    return { ok: false, error: "That file type is not supported. Use PDF, Word, a photo or plain text." };
+  }
+  if (file.size === 0) return { ok: false, error: "That file is empty." };
+  if (file.size > MAX_DEAL_DOC_BYTES) return { ok: false, error: "That file is over 50 MB." };
+
+  const sha256 = await sha256Hex(file);
+  const meta = { fileName: file.name || "document", sha256, sizeBytes: file.size, mimeType: file.type };
+  const prep = await prepareDealUpload({ ref, ...meta });
+  if (!prep.ok) return prep;
+  if (prep.alreadyOnFile) return { ok: true, result: "duplicate" };
+
+  const { error } = await createClient()
+    .storage.from("deal-documents")
+    .upload(prep.path, file, { upsert: false, contentType: file.type });
+  // An object already at this path is the same bytes: count it as stored.
+  if (error && !/already exists|duplicate/i.test(error.message)) {
+    return { ok: false, error: "Could not store the document. Try again." };
+  }
+  const reg = await registerDealDocument({ dealFileId: prep.dealFileId, path: prep.path, docType, ...meta });
+  if (!reg.ok) return reg;
+  return { ok: true, result: reg.duplicate ? "duplicate" : "added" };
+}
+
+const realApi: DealDocumentsApi = {
+  getDealFile,
+  setDealDocType,
+  moveDealDocument,
+  setNotNeeded,
+  setPropertyFlags,
+  getDocumentUrl,
+  uploadDocument: uploadFromBrowser,
+};
+
+export interface MoveTarget {
+  label: string;
+  ref: DealRef;
+}
+
+function receivedLabel(iso: string): string {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("en-CA", { timeZone: APP_TIME_ZONE, month: "short", day: "numeric", year: "numeric" });
+}
+
+function refKey(r: DealRef): string {
+  return "pipelineDealId" in r ? `p:${r.pipelineDealId}` : `t:${r.transactionId}`;
+}
+
+const SELECT_CLASS =
+  "h-9 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground";
+
+export function DealDocumentsSheet({
+  dealRef,
+  title,
+  open,
+  onOpenChange,
+  moveTargets,
+  api = realApi,
+}: {
+  dealRef: DealRef;
+  title: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Other deals a document can be moved to. Without it, Move is not offered. */
+  moveTargets?: MoveTarget[];
+  api?: DealDocumentsApi;
+}) {
+  const [view, setView] = useState<DealFileView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [uploadType, setUploadType] = useState<string>(OTHER_DOC_TYPE);
+  const [dragging, setDragging] = useState(false);
+  const [editingDocId, setEditingDocId] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const key = refKey(dealRef);
+
+  const load = useCallback(async () => {
+    const res = await api.getDealFile(dealRef);
+    if (res.ok) {
+      setView(res);
+      setError(null);
+    } else {
+      setError(res.error);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, key]);
+
+  useEffect(() => {
+    if (!open) return;
+    // Fetch on open. The callers mount the sheet only while open, so state starts fresh.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [open, load]);
+
+  async function run(action: () => Promise<ActionResult>) {
+    setBusy(true);
+    setNotice(null);
+    const res = await action();
+    if (!res.ok) setError(res.error);
+    else setError(null);
+    await load();
+    setBusy(false);
+    return res.ok;
+  }
+
+  async function uploadFiles(files: FileList | File[]) {
+    const list = Array.from(files);
+    if (!list.length) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    const messages: string[] = [];
+    let failure: string | null = null;
+    for (const file of list) {
+      const r = await api.uploadDocument(dealRef, file, uploadType);
+      if (!r.ok) failure = r.error;
+      else messages.push(r.result === "duplicate" ? `Already on file: ${file.name}` : `Added ${file.name}`);
+    }
+    setError(failure);
+    setNotice(messages.length ? messages.join(". ") : null);
+    await load();
+    setBusy(false);
+  }
+
+  function chooseFor(docType: string) {
+    setUploadType(docType);
+    fileInput.current?.click();
+  }
+
+  async function openDocument(documentId: string) {
+    const res = await api.getDocumentUrl(documentId);
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+    window.open(res.url, "_blank", "noopener,noreferrer");
+  }
+
+  const docs = view?.documents ?? [];
+  const checklist = view?.checklist ?? [];
+  const required = checklist.filter((c) => c.item.required && c.status !== "not_needed");
+  const presentCount = required.filter((c) => c.status === "present").length;
+  const checklistIds = new Set(checklist.map((c) => c.item.id));
+  const strays = docs.filter((d) => !checklistIds.has(d.doc_type));
+  const targets = (moveTargets ?? []).filter((t) => refKey(t.ref) !== key);
+
+  function docRow(d: DealDocument) {
+    const editing = editingDocId === d.id;
+    return (
+      <li key={d.id} className="rounded-md border border-border bg-background px-3 py-2">
+        <div className="flex items-start gap-2">
+          <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="break-words text-sm font-medium text-foreground">{d.file_name}</p>
+            <p className="text-xs text-muted-foreground">
+              Received {receivedLabel(d.received_at)} · {d.source === "email" ? "Email" : "Uploaded"}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button size="sm" variant="outline" className="h-8" onClick={() => openDocument(d.id)}>
+              Open
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8"
+              aria-expanded={editing}
+              onClick={() => setEditingDocId(editing ? null : d.id)}
+            >
+              Change
+            </Button>
+          </div>
+        </div>
+        {editing && (
+          <div className="mt-2 grid gap-2 border-t border-border pt-2 sm:grid-cols-2">
+            <label className="text-xs text-muted-foreground">
+              Document type
+              <select
+                className={cn(SELECT_CLASS, "mt-1")}
+                value={d.doc_type}
+                disabled={busy}
+                onChange={(e) => run(() => api.setDealDocType(d.id, e.target.value))}
+              >
+                {DOC_TYPES.map((t) => (
+                  <option key={t.id} value={t.id}>{t.label}</option>
+                ))}
+                <option value={OTHER_DOC_TYPE}>Other</option>
+              </select>
+            </label>
+            {targets.length > 0 && (
+              <label className="text-xs text-muted-foreground">
+                Move to another deal
+                <select
+                  className={cn(SELECT_CLASS, "mt-1")}
+                  value=""
+                  disabled={busy}
+                  onChange={async (e) => {
+                    const t = targets.find((x) => refKey(x.ref) === e.target.value);
+                    if (t && (await run(() => api.moveDealDocument(d.id, t.ref)))) setEditingDocId(null);
+                  }}
+                >
+                  <option value="">Choose a deal</option>
+                  {targets.map((t) => (
+                    <option key={refKey(t.ref)} value={refKey(t.ref)}>{t.label}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+      </li>
+    );
+  }
+
+  const flag = (name: "rural" | "condo" | "newConstruction", label: string, on: boolean) => (
+    <label key={name} className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm">
+      <span>{label}</span>
+      <Switch
+        checked={on}
+        disabled={busy || !view}
+        aria-label={label}
+        onCheckedChange={(v) => view && run(() => api.setPropertyFlags(view.file.id, { [name]: v }))}
+      />
+    </label>
+  );
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent className="w-full gap-0 overflow-y-auto p-0 sm:max-w-xl" data-testid="deal-documents-sheet">
+        <SheetHeader className="border-b border-border p-4 pr-12">
+          <SheetTitle className="break-words">{title || "Deal documents"}</SheetTitle>
+          <SheetDescription data-testid="deal-documents-count">
+            {view ? `${presentCount} of ${required.length} on file` : "Loading the deal file"}
+          </SheetDescription>
+        </SheetHeader>
+
+        <div className="space-y-5 p-4">
+          {error && (
+            <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+              {error}
+            </p>
+          )}
+          {notice && (
+            <p role="status" className="rounded-md border border-border bg-muted px-3 py-2 text-sm text-foreground">
+              {notice}
+            </p>
+          )}
+
+          {!view && !error && (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading
+            </p>
+          )}
+
+          {view && (
+            <>
+              <section aria-label="Property details" className="grid gap-2 sm:grid-cols-3">
+                {flag("rural", "Rural", view.file.rural)}
+                {flag("condo", "Condo", view.file.condo)}
+                {flag("newConstruction", "New construction", view.file.new_construction)}
+              </section>
+
+              <section aria-label="Add a document" className="space-y-2">
+                <div
+                  onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragging(false);
+                    void uploadFiles(e.dataTransfer.files);
+                  }}
+                  className={cn(
+                    "flex flex-col items-center gap-2 rounded-lg border-2 border-dashed px-4 py-5 text-center",
+                    dragging ? "border-primary bg-primary/5" : "border-border",
+                  )}
+                >
+                  <UploadCloud className="h-5 w-5 text-muted-foreground" aria-hidden />
+                  <p className="text-sm text-muted-foreground">Drop a document here, or choose one.</p>
+                  <label className="w-full max-w-xs text-left text-xs text-muted-foreground">
+                    Document type
+                    <select
+                      className={cn(SELECT_CLASS, "mt-1")}
+                      value={uploadType}
+                      disabled={busy}
+                      onChange={(e) => setUploadType(e.target.value)}
+                    >
+                      <option value={OTHER_DOC_TYPE}>Other</option>
+                      {DOC_TYPES.map((t) => (
+                        <option key={t.id} value={t.id}>{t.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <Button size="sm" disabled={busy} onClick={() => fileInput.current?.click()}>
+                    {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
+                    Choose a file
+                  </Button>
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    multiple
+                    hidden
+                    data-testid="deal-documents-file-input"
+                    accept="application/pdf,image/*,.doc,.docx"
+                    onChange={(e) => {
+                      if (e.target.files) void uploadFiles(e.target.files);
+                      e.target.value = "";
+                    }}
+                  />
+                </div>
+              </section>
+
+              {DEAL_FOLDERS.map((folder) => {
+                const rows = checklist.filter((c) => c.item.folder === folder.id);
+                if (!rows.length) return null;
+                return (
+                  <section key={folder.id} aria-label={folder.label} className="space-y-2">
+                    <h3 className="text-sm font-semibold text-foreground">{folder.label}</h3>
+                    <ul className="space-y-2">
+                      {rows.map(({ item, status }) => {
+                        const itemDocs = docs.filter((d) => d.doc_type === item.id);
+                        return (
+                          <li key={item.id} data-status={status} className="rounded-lg border border-border p-3">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="text-sm font-medium text-foreground">{item.label}</span>
+                              {!item.required && <span className="text-xs text-muted-foreground">Optional</span>}
+                              <span
+                                className={cn(
+                                  "ml-auto rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                                  status === "present" && "bg-emerald-50 text-emerald-700",
+                                  status === "missing" && "bg-amber-50 text-amber-700",
+                                  status === "not_needed" && "bg-slate-100 text-slate-600",
+                                )}
+                              >
+                                {status === "present" ? "On file" : status === "missing" ? "Missing" : "Not needed"}
+                              </span>
+                            </div>
+                            {itemDocs.length > 0 && <ul className="mt-2 space-y-2">{itemDocs.map(docRow)}</ul>}
+                            {status === "missing" && (
+                              <div className="mt-2 flex gap-2">
+                                <Button size="sm" variant="outline" className="h-8" disabled={busy} onClick={() => chooseFor(item.id)}>
+                                  Upload
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-8"
+                                  disabled={busy}
+                                  onClick={() => run(() => api.setNotNeeded(view.file.id, item.id, true))}
+                                >
+                                  Not needed
+                                </Button>
+                              </div>
+                            )}
+                            {status === "not_needed" && (
+                              <div className="mt-2">
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-8"
+                                  disabled={busy}
+                                  onClick={() => run(() => api.setNotNeeded(view.file.id, item.id, false))}
+                                >
+                                  Needed after all
+                                </Button>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                );
+              })}
+
+              {strays.length > 0 && (
+                <section aria-label="Other documents" className="space-y-2">
+                  <h3 className="text-sm font-semibold text-foreground">Other documents</h3>
+                  <ul className="space-y-2">
+                    {strays.map((d) => (
+                      <li key={d.id} className="space-y-1">
+                        <p className="text-xs text-muted-foreground">{docTypeLabel(d.doc_type)}</p>
+                        <ul>{docRow(d)}</ul>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </>
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}

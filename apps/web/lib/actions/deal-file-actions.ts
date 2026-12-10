@@ -12,6 +12,8 @@
 
 import { createClient } from "@/lib/supabase/server";
 import {
+  addDealDocument,
+  dealDocumentPath,
   getOrCreateDealFile,
   isOwnStoragePath,
   type DealRef,
@@ -23,6 +25,13 @@ import {
   checklistStatus,
   sideFromDeal,
 } from "@agent-runway/core/lib/deal-documents/checklist";
+import {
+  ALLOWED_DEAL_DOC_MIME,
+  DEAL_DOC_TYPE_IDS,
+  MAX_DEAL_DOC_BYTES,
+  isExpectedDealPath,
+  isSha256Hex,
+} from "@/lib/deal-upload";
 import type { DealDocument, DealFile, DealParty, WorkContact } from "@agent-runway/core/types/database";
 
 export type ActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -198,5 +207,105 @@ export async function getDocumentUrl(documentId: string): Promise<ActionResult<{
     return { ok: true, url: data.signedUrl };
   } catch {
     return FAILED("open the document");
+  }
+}
+
+type UploadMeta = { fileName: string; sha256: string; sizeBytes: number; mimeType: string };
+
+function uploadMetaProblem(m: UploadMeta): string | null {
+  if (!m || typeof m.fileName !== "string" || !m.fileName.trim()) return "Choose a document to upload.";
+  if (!Number.isFinite(m.sizeBytes) || m.sizeBytes <= 0) return "Choose a document to upload.";
+  if (m.sizeBytes > MAX_DEAL_DOC_BYTES) return "That file is over 50 MB.";
+  if (!ALLOWED_DEAL_DOC_MIME.has(m.mimeType)) return "That file type is not supported. Use PDF, Word, a photo or plain text.";
+  if (!isSha256Hex(m.sha256)) return "Could not read the document. Try again.";
+  return null;
+}
+
+/**
+ * Step 1 of a browser upload. Finds or creates the deal file and says where
+ * the browser should put the bytes, or that the same bytes are already there.
+ * The file itself never passes through the server.
+ */
+export async function prepareDealUpload(input: {
+  ref: DealRef;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  mimeType: string;
+}): Promise<ActionResult<{ dealFileId: string; path: string; alreadyOnFile: boolean }>> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    if (!validRef(input?.ref)) return FAILED("start the upload");
+    const problem = uploadMetaProblem(input);
+    if (problem) return { ok: false, error: problem };
+    const file = await getOrCreateDealFile(me.supabase, me.userId, input.ref);
+    const { data: existing } = await me.supabase
+      .from("deal_documents")
+      .select("id")
+      .eq("deal_file_id", file.id)
+      .eq("content_sha256", input.sha256)
+      .eq("user_id", me.userId)
+      .limit(1);
+    const path = dealDocumentPath(me.userId, file.id, input.sha256, input.fileName);
+    return { ok: true, dealFileId: file.id, path, alreadyOnFile: !!existing?.length };
+  } catch {
+    return FAILED("start the upload");
+  }
+}
+
+/**
+ * Step 2 of a browser upload, after the bytes are in storage. Checks the path
+ * is the one prepareDealUpload gave and that the object is there, then records
+ * the document.
+ */
+export async function registerDealDocument(input: {
+  dealFileId: string;
+  path: string;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  mimeType: string;
+  docType: string;
+}): Promise<ActionResult<{ duplicate: boolean }>> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    const problem = uploadMetaProblem(input);
+    if (problem) return { ok: false, error: problem };
+    if (!DEAL_DOC_TYPE_IDS.has(input.docType)) return { ok: false, error: "Choose a document type." };
+    if (typeof input.dealFileId !== "string" || !isExpectedDealPath(me.userId, input.dealFileId, input.sha256, input.fileName, input.path)) {
+      return FAILED("save the document");
+    }
+    // The deal file must be the user's own.
+    const { data: file } = await me.supabase
+      .from("deal_files")
+      .select("id")
+      .eq("id", input.dealFileId)
+      .eq("user_id", me.userId)
+      .maybeSingle();
+    if (!file) return FAILED("save the document");
+
+    const slash = input.path.lastIndexOf("/");
+    const folder = input.path.slice(0, slash);
+    const name = input.path.slice(slash + 1);
+    const { data: listed, error: listErr } = await me.supabase.storage
+      .from("deal-documents")
+      .list(folder, { search: name, limit: 10 });
+    if (listErr || !listed?.some((o) => o.name === name)) return FAILED("find the uploaded document");
+
+    const result = await addDealDocument(me.supabase, me.userId, {
+      dealFileId: input.dealFileId,
+      docType: input.docType,
+      fileName: input.fileName.trim() || "document",
+      storagePath: input.path,
+      mimeType: input.mimeType,
+      sizeBytes: input.sizeBytes,
+      sha256: input.sha256,
+      source: "manual",
+    });
+    return { ok: true, duplicate: result.duplicate };
+  } catch {
+    return FAILED("save the document");
   }
 }

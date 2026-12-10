@@ -14,25 +14,11 @@ import {
   getOrCreateDealFile,
   type DealRef,
 } from "@agent-runway/core/lib/deal-documents/deal-files";
-import { DOC_TYPES, OTHER_DOC_TYPE } from "@agent-runway/core/lib/deal-documents/checklist";
+import { ALLOWED_DEAL_DOC_MIME, DEAL_DOC_TYPE_IDS, MAX_DEAL_DOC_BYTES } from "@/lib/deal-upload";
 import { log } from "@/lib/logger";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
-
-const MAX_BYTES = 50 * 1024 * 1024;
-const ALLOWED_MIME = new Set([
-  "application/pdf",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "image/jpeg",
-  "image/jpg",
-  "image/png",
-  "image/webp",
-  "image/heic",
-  "text/plain",
-]);
-const DOC_TYPE_IDS = new Set<string>([...DOC_TYPES.map((t) => t.id), OTHER_DOC_TYPE]);
 
 export async function POST(request: Request) {
   const auth = await authenticateRequest();
@@ -52,9 +38,9 @@ export async function POST(request: Request) {
   const transactionId = form.get("transactionId");
 
   if (!(file instanceof File) || file.size === 0) return apiError("Choose a document to upload.", 400);
-  if (file.size > MAX_BYTES) return apiError("That file is over 50 MB.", 413);
-  if (!ALLOWED_MIME.has(file.type)) return apiError("That file type is not supported. Use PDF, Word, a photo or plain text.", 415);
-  if (typeof docType !== "string" || !DOC_TYPE_IDS.has(docType)) return apiError("Choose a document type.", 400);
+  if (file.size > MAX_DEAL_DOC_BYTES) return apiError("That file is over 50 MB.", 413);
+  if (!ALLOWED_DEAL_DOC_MIME.has(file.type)) return apiError("That file type is not supported. Use PDF, Word, a photo or plain text.", 415);
+  if (typeof docType !== "string" || !DEAL_DOC_TYPE_IDS.has(docType)) return apiError("Choose a document type.", 400);
 
   let ref: DealRef;
   if (typeof pipelineDealId === "string" && pipelineDealId) ref = { pipelineDealId };
