@@ -9,6 +9,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { WorkContact, WorkContactRole } from "@agent-runway/core/types/database";
 import { recordAssistantWrites, type AssistantWrite } from "./assistant-writes";
 import type { MailUnderstanding } from "./understanding";
+import { isSystemAddress } from "./triage";
 
 const ROLE_MAP: Partial<Record<MailUnderstanding["senderRole"], WorkContactRole>> = {
   co_op_agent: "co_op_agent",
@@ -133,6 +134,8 @@ export async function linkPeopleFromEmail(
       name = senderName ?? senderEmail;
       email = senderEmail;
     }
+    // A system address (no-reply, e-signature service) is never a person's email.
+    if (isSystemAddress(email)) email = null;
     if (!name) return counts;
     if (email && own.has(email.toLowerCase())) return counts;
 

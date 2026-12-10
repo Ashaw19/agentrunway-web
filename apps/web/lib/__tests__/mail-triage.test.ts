@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { skipReason, matchCandidates, isKnownSender } from "../mail/triage";
+import { skipReason, matchCandidates, isKnownSender, isSystemAddress } from "../mail/triage";
 
 const own = ["andrew@example.test"];
 const base = { folder: "inbox" as const, from_address: "x@example.test", subject: "Hi", body_text: "Hello" };
@@ -102,5 +102,18 @@ describe("matchCandidates", () => {
     );
     expect(r.deals).toEqual([]);
     expect(r.workContacts).toEqual(["w1"]);
+  });
+});
+
+describe("isSystemAddress", () => {
+  it("is true for no-reply locals and signature domains", () => {
+    expect(isSystemAddress("do-not-reply@transactiondesk.com")).toBe(true);
+    expect(isSystemAddress("noreply@example.test")).toBe(true);
+    expect(isSystemAddress("anyone@mail.docusign.net")).toBe(true);
+  });
+  it("is false for people, lookalike domains and null", () => {
+    expect(isSystemAddress("kim@example.test")).toBe(false);
+    expect(isSystemAddress("kim@nottransactiondesk.com")).toBe(false);
+    expect(isSystemAddress(null)).toBe(false);
   });
 });

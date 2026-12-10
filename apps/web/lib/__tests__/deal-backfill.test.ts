@@ -65,6 +65,7 @@ class FakeDb implements DealBackfillDb {
   };
   messages: MailMessage[] = [];
   fileExists = false;
+  onFile = new Set<string>();
   private seq = 0;
 
   async loadDeal() {
@@ -104,6 +105,9 @@ class FakeDb implements DealBackfillDb {
   }
   async dealFileExists() {
     return this.fileExists;
+  }
+  async docTypesOnFile() {
+    return new Set(this.onFile);
   }
   alreadyAppliedCalls: string[] = [];
   async alreadyApplied(_userId: string, _ref: DealRef, graphId: string) {
@@ -418,6 +422,20 @@ describe("runDealBackfill", () => {
     const input = raise.mock.calls[0][1] as { flags: { kind: string }[]; mailMessageId: string; messageGraphId: string; dealFileId: string };
     expect(input.flags.map((f) => f.kind)).toEqual(["discrepancy", "signing_link"]);
     expect(input).toMatchObject({ mailMessageId: "row-1", messageGraphId: "m1", dealFileId: "file-1" });
+  });
+
+  it("raises no signing flag when that document type is already on file", async () => {
+    const mk = () => understanding({ documents: [], signingNotice: { documentName: "10 Example - Listing Agreement", signedBy: ["Sam"] } });
+    const a = setup([gm("m1")], { u: mk });
+    a.db.onFile.add("listing_agreement");
+    await a.run();
+    const kinds = (raise.mock.calls.at(-1)?.[1] as { flags: { kind: string }[] }).flags.map((f) => f.kind);
+    expect(kinds).not.toContain("signing_link");
+    raise.mockClear();
+    const b = setup([gm("m1")], { u: mk });
+    const r = await b.run();
+    expect(r.flags).toBe(1);
+    expect((raise.mock.calls.at(-1)?.[1] as { flags: { kind: string }[] }).flags.map((f) => f.kind)).toEqual(["signing_link"]);
   });
 
   it("raises no discrepancy for a co-op agent's offer at another price and date", async () => {

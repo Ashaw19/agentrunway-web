@@ -29,7 +29,7 @@ import type { MailUnderstanding, understandMessage } from "./understanding";
 import { knownCounterparty, supabaseMailSyncDb } from "./sync";
 import { fileEmailAttachments } from "./file-attachments";
 import { linkPeopleFromEmail } from "./people-from-email";
-import { dealDiscrepancies, raiseFlags, signingFlag, type RaisableFlag } from "./deal-flags";
+import { dealDiscrepancies, raiseFlags, signingDocType, signingFlag, type RaisableFlag } from "./deal-flags";
 import { assistantToolCallId, recordAssistantWrites } from "./assistant-writes";
 import type { DealBackfillSummary } from "./deal-backfill-summary";
 
@@ -149,6 +149,8 @@ export interface DealBackfillDb {
    * document from it.
    */
   alreadyApplied(userId: string, ref: DealRef, graphId: string): Promise<boolean>;
+  /** The doc_type of every document on the deal file. */
+  docTypesOnFile(userId: string, dealFileId: string): Promise<Set<string>>;
 }
 
 /** The production db over the service-role client. Every read is filtered by user_id. */
@@ -255,6 +257,15 @@ export function supabaseDealBackfillDb(admin: SupabaseClient): DealBackfillDb {
         .limit(1);
       fail("deal_documents", docsError);
       return (docs ?? []).length > 0;
+    },
+    async docTypesOnFile(userId, dealFileId) {
+      const { data, error } = await admin
+        .from("deal_documents")
+        .select("doc_type")
+        .eq("user_id", userId)
+        .eq("deal_file_id", dealFileId);
+      fail("deal_documents types", error);
+      return new Set((data ?? []).map((d) => String((d as { doc_type: string }).doc_type)));
     },
   };
 }
@@ -554,7 +565,12 @@ export async function runDealBackfill(
         (f) => ({ kind: "discrepancy", title: f.title, details: f.details }),
       );
       // A signed copy already on file (filed now or on an earlier run) needs no flag.
-      const signing = signingFlag(understanding, docs.filed + docs.duplicates);
+      let signing = signingFlag(understanding, docs.filed + docs.duplicates);
+      // Nor does a signing link for a document type the file already holds.
+      if (signing) {
+        const type = signingDocType(signing.details.documentName);
+        if (type && (await db.docTypesOnFile(userId, fileId)).has(type)) signing = null;
+      }
       if (signing) flags.push({ kind: "signing_link", title: signing.title, details: signing.details });
       result.flags += await raiseFlags(
         { admin: deps.admin },

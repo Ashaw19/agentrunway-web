@@ -1,6 +1,6 @@
 /** Discrepancy and signing flags. Made-up data only; a fake admin client. */
 import { describe, expect, it, vi } from "vitest";
-import { dealDiscrepancies, raiseFlags, signingFlag } from "../mail/deal-flags";
+import { dealDiscrepancies, raiseFlags, signingDocType, signingFlag } from "../mail/deal-flags";
 import type { MailUnderstanding } from "../mail/understanding";
 
 type Facts = MailUnderstanding["facts"];
@@ -199,5 +199,27 @@ describe("raiseFlags", () => {
   it("does nothing with no flags", async () => {
     const { admin } = fakeAdmin();
     expect(await raiseFlags({ admin }, { ...input, flags: [] })).toBe(0);
+  });
+});
+
+describe("signingDocType", () => {
+  it.each([
+    ["10 Example - Listing Agreement", "listing_agreement"],
+    ["10 Example - NEW sales record sheet", "sales_record_sheet"],
+    ["Trade Record Sheet", "sales_record_sheet"],
+    ["Agreement of Purchase and Sale", "aps"],
+    ["APS", "aps"],
+    ["Dual Agency Consent", "dual_agency_agreement"],
+    ["Buyer Agency Agreement", "buyer_agency_agreement"],
+    ["Waiver", "fulfillment_waiver"],
+    ["Notice of Fulfilment", "fulfillment_waiver"],
+    ["Amendment 2", "amendment"],
+    ["Property Disclosure", "rpds"],
+    ["Working With a Realtor", "working_with_realtor"],
+    ["Offer to Lease", "offer"],
+  ])("maps %s", (name, type) => expect(signingDocType(name)).toBe(type));
+  it("returns null for unknown names and does not match aps inside a word", () => {
+    expect(signingDocType("Random form")).toBeNull();
+    expect(signingDocType("Maps and notes")).toBeNull();
   });
 });
