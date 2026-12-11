@@ -370,6 +370,9 @@ export interface UserSettings {
   agent_goals: AgentGoals | null;
   ai_profile_prompt_dismissed_at: string | null;
 
+  // Email assistant morning list (migration 00209): when "Done" was last pressed.
+  assistant_list_done_at?: string | null;
+
   // Tax filing
   filing_frequency: 'monthly' | 'quarterly' | 'annual';
   fiscal_year_end_month: number; // 1-12
