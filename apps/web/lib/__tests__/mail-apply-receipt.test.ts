@@ -19,6 +19,7 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
   const calls: Array<{ table: string; op: string }> = [];
   const uploads: Array<{ path: string; contentType?: string; upsert?: boolean }> = [];
   let uploadError: Err | null = null;
+  const afterInsert: Record<string, (row: Row) => void> = {};
   let n = 0;
 
   function builder(table: string) {
@@ -36,6 +37,7 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
           if (r.id && rows(table).some((x) => x.id === r.id)) return { data: null, error: { code: "23505", message: "duplicate key" } };
           const row: Row = { id: r.id ?? `${table}-${++n}`, ...r };
           rows(table).push(row);
+          afterInsert[table]?.(row);
           made.push({ ...row });
         }
         return { data: made, error: null };
@@ -85,6 +87,7 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
     rows,
     calls,
     uploads,
+    onInsert: (table: string, fn: (row: Row) => void) => (afterInsert[table] = fn),
     failUpload: (e: Err) => (uploadError = e),
     ledger: (part: string) => rows("ai_run_writes").filter((r) => r.tool_call_id === `${GRAPH}:${part}`),
     writes: () => calls.filter((c) => c.op !== "select" && c.table !== "ai_run_writes"),
@@ -391,5 +394,50 @@ describe("applyReceipt", () => {
     const db = fakeDb();
     await applyReceipt(build(db).input);
     expect(actionUndoBlocker(expenseAction(db), new Date("2026-03-11T16:00:00Z"))).toBeNull();
+  });
+
+  it("an active recurring expense for the vendor makes it ask, whatever the amount", async () => {
+    const db = fakeDb({ recurring_expenses: [{ id: "r1", user_id: USER, name: "STAPLES CANADA INC", amount: 5, is_active: true, end_date: null }] });
+    await applyReceipt(build(db).input);
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "ask", decided_by: "assistant" });
+    expect(db.rows("receipt_expenses")).toHaveLength(0);
+  });
+
+  it("a recurring expense that ended before the receipt date does not block", async () => {
+    const db = fakeDb({ recurring_expenses: [{ id: "r1", user_id: USER, name: "Staples Canada", amount: 5, is_active: true, end_date: "2026-02-28" }] });
+    await applyReceipt(build(db).input);
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+  });
+
+  it("an inactive, another user's or a different vendor's recurring expense does not block", async () => {
+    const db = fakeDb({
+      recurring_expenses: [
+        { id: "r1", user_id: USER, name: "Staples Canada", is_active: false, end_date: null },
+        { id: "r2", user_id: "other-user", name: "Staples Canada", is_active: true, end_date: null },
+        { id: "r3", user_id: USER, name: "Bell Mobility", is_active: true, end_date: null },
+      ],
+    });
+    await applyReceipt(build(db).input);
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+  });
+
+  it("records the re-read row as the after image (a trigger's statement_line_id shows up)", async () => {
+    const db = fakeDb();
+    db.onInsert("receipt_expenses", (row) => {
+      row.statement_line_id = "line-1";
+    });
+    await applyReceipt(build(db).input);
+    expect((db.ledger("expense")[0]!.after_image as Row).statement_line_id).toBe("line-1");
+    expect(actionUndoBlocker(expenseAction(db), new Date("2026-03-11T16:00:00Z"))).not.toBeNull();
+  });
+
+  it("a stored business row with a zero total or no category inserts no expense on the repeat path", async () => {
+    for (const bad of [{ total: 0, category_key: "office_supplies" }, { total: 113, category_key: null }]) {
+      const db = fakeDb({
+        mail_receipts: [{ id: "m1", user_id: USER, mail_message_id: MAIL_ID, vendor: "Staples Canada", vendor_key: "staples canada", hst: null, decision: "business", decided_by: "assistant", ...bad }],
+      });
+      await applyReceipt(build(db).input);
+      expect(db.rows("receipt_expenses")).toHaveLength(0);
+    }
   });
 });

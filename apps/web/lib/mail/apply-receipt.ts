@@ -105,6 +105,13 @@ async function storeAttachment(input: ApplyReceiptInput, expenseId: string): Pro
   }
 }
 
+/** True when an active recurring expense (not ended by the receipt's day) has this vendor key as its name. */
+async function hasActiveRecurring(admin: SupabaseClient, userId: string, key: string, day: string): Promise<boolean> {
+  const { data, error } = await admin.from("recurring_expenses").select("name, end_date").eq("user_id", userId).eq("is_active", true);
+  if (error) throw fail("recurring check", error as DbError);
+  return ((data as Row[] | null) ?? []).some((r) => (r.end_date == null || String(r.end_date) >= day) && vendorKey(String(r.name ?? "")) === key);
+}
+
 export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
   const { admin, userId, message, receipt } = input;
 
@@ -129,6 +136,10 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
   // ── mail_receipts ──
   const receiptId = deterministicId(message.graph_id, "receipt", 0);
   let mr = await readOne(admin, "mail_receipts read", "mail_receipts", userId, { mail_message_id: message.id });
+  // A bill from a vendor Andrew already has a recurring expense for is his to
+  // answer, whatever the amount: the recurring entry would double it.
+  if (!mr && decision === "business" && (await hasActiveRecurring(admin, userId, key, day))) decision = "ask";
+
   if (!mr) {
     const { data, error } = await admin
       .from("mail_receipts")
@@ -165,6 +176,7 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
   let expense = await readOne(admin, "expense read", "receipt_expenses", userId, { id: expenseId });
   if (!expense) {
     const storedTotal = Number(mr.total);
+    if (!(storedTotal > 0) || !mr.category_key) return;
     const storedTax = mr.hst == null ? null : Number(mr.hst);
     const storedDay = (mr.receipt_date as string | null) ?? day;
     const storedKey = String(mr.vendor_key);
@@ -192,7 +204,8 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
     if (path) row.receipt_path = path;
     const { data, error } = await admin.from("receipt_expenses").insert(row).select("*").single();
     if (error && !isUniqueViolation(error as DbError)) throw fail("expense insert", error as DbError);
-    expense = (data as Row | null) ?? (await readOne(admin, "expense read", "receipt_expenses", userId, { id: expenseId }));
+    // Re-read: a statement-line trigger may have changed the row on insert.
+    expense = (await readOne(admin, "expense read", "receipt_expenses", userId, { id: expenseId })) ?? (data as Row | null);
     if (!expense) throw fail("expense read", null);
   }
 
