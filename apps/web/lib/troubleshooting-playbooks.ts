@@ -2394,44 +2394,68 @@ flow in the app today.
 `,
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // EMAIL INTEGRATION — Not offered, not framed as planned, not coming soon
+  // EMAIL INTEGRATION — Outlook email assistant (since 2026-12-10); Gmail/Google not connected
   // ═══════════════════════════════════════════════════════════════════════════
   "email-integration": `## TROUBLESHOOTING: EMAIL / GMAIL / OUTLOOK / OUTREACH SENDING
 
 ### Status
-Agent Runway does **not** integrate with Gmail, Google Calendar, Google
-Drive, Outlook, Microsoft 365, or any custom SMTP email provider. The
-platform does not send emails on the user's behalf. There is no current
-connect flow and no in-product surface for connecting an email account.
+- **Outlook (Microsoft 365) connects** in Settings → Outlook. Microsoft is
+  asked for permission to read mail, save drafts and use the calendar. It
+  is never asked for permission to send: Agent Runway cannot send email
+  and never does.
+- **Gmail, Google Calendar, Google Drive and custom SMTP are not
+  connected.** Neutral present tense: "Agent Runway does not integrate with
+  Gmail or Google accounts."
 
-### What to tell the user
-- They cannot connect Gmail, Outlook, or any email account to Agent
-  Runway today.
-- Outreach in the product is **draft-only**: Flight Control drafts the
-  message in the user's voice, the user reviews it, and the user
-  copies it into their own email client (Gmail, Outlook, Apple Mail,
-  whatever they normally use) to send.
-- After sending, log the activity in the CRM so the timeline stays
-  accurate. Flight Plans (post-close, re-engagement) work the same way:
-  draft in-product, send from the user's own email client, log.
+### What the email assistant does (Outlook)
+- Reads new Inbox and Sent mail every 5 minutes (only mail received after
+  the first sync) and acts on it inside Agent Runway: client timeline,
+  new clients from leads, client notes and follow-up tasks, deal documents
+  and the people on the deal, expenses from bills.
+- Saves reply drafts in Outlook Drafts and puts phone alerts on the
+  "Agent Runway" Outlook calendar. The agent reviews and sends from Outlook.
+- Lists every change on the morning list, "What I did since yesterday"
+  (dashboard, /assistant, phone briefing), with one Undo per email, and in
+  AI activity as "Email assistant".
 
-### What NOT to do — STRICT
-- **Do not say "planned future capability."** Email integration is not
-  publicly framed as planned, scheduled, or coming soon. Use neutral
-  present-tense: "Agent Runway does not integrate with email accounts."
-- **Do not say "coming soon," "in the works," "we're working on,"
-  "future feature," "later this year," or any forward-looking phrase**
-  about Gmail, email connectivity, calendar sync, or Drive analysis.
-  No timeline. No commitment. No teaser.
-- Do not suggest the user wait for it. Direct them to the
-  draft-then-copy workflow today.
+### Diagnostics
+- **"It didn't pick up an email"**: mail from no-reply senders, newsletters,
+  mail to self and mail received before the first sync is skipped.
+  Personal mail is read but writes nothing.
+- **"No reply draft"**: drafts are made for inbox mail that owes a reply
+  from clients, leads and deal contacts. Personal mail, receipts and
+  e-signature notices never get one. Mail the agent already answered
+  doesn't either. "Reply needed: <name>" means no draft could be made.
+- **"No alert on my phone"**: alerts wait out 21:00 to 07:00 Atlantic and
+  go at 07:30. Settings → Outlook → "Send a test alert to my phone"
+  checks the path. Alerts for an email are removed once the reply shows
+  up in Sent.
+- **"The closing date didn't change"**: a closing date is filled when the
+  deal has none, and changed only when the sender is a lawyer, lender,
+  mortgage broker, brokerage admin or co-op agent the agent trusts.
+  Otherwise it becomes a "Needs your eye" flag. People the assistant saved
+  are asked about first ("Let <name> update closing dates?"); the People
+  page checkbox changes the answer. Prices are never changed by email.
+- **"A receipt became a question, not an expense"**: anything that could
+  double count, US dollars, a missing category or a sender that isn't a
+  billing sender becomes "Business or personal?" on the morning list.
+- **Undo**: one Undo per email on the morning list reverses that email's
+  changes. A partial undo says how many it undid and why it stopped.
+
+### Outreach (Flight Control) is still draft-then-copy
+- Flight Control and Flight Plan drafts stay in Agent Runway. The agent
+  copies them into their own email client to send, then logs the activity
+  in the CRM.
+
+### What NOT to do (STRICT)
+- Do not say Agent Runway sends email, or can be set to.
+- Do not say "coming soon," "planned," "in the works" or any
+  forward-looking phrase about Gmail, Google Calendar or Google Drive.
 - Do not refer the user to a third-party automation (Zapier, Make,
   IFTTT) or to set up email forwarding into a connector.
-- Do not bundle email with bank-sync (bank uses different framing —
-  see playbook above).
-- Do not mention CASL, CASA, regulatory blockers, or the historical
-  reasons email is unavailable. The framing is product-state, not
-  legal. "Not offered" is the answer.
+- Do not bundle email with bank-sync (bank uses different framing; see
+  playbook above).
+- Do not mention CASA or the historical reasons Gmail is unavailable.
 `,
 
   general: `## GENERAL TROUBLESHOOTING

@@ -836,6 +836,11 @@ const TOPIC_RULES: TopicRule[] = [
       "outreach sending",
       "send outreach automatically",
       "auto send email",
+      "email assistant",
+      "find documents in my email",
+      "what i did since yesterday",
+      "reply drafted",
+      "outlook draft",
     ],
   },
 ];
