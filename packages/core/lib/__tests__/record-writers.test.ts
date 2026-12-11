@@ -26,6 +26,7 @@ import {
   writeSuggestionSkip,
   updateMileage,
   writeTransaction,
+  writeTransactionCloseDate,
 } from "../record-writers";
 import { applyCaptureWrites, argTypeProblems, checkWrite, isSettled, settleSavedClients, summarizeSave } from "../capture/proposals";
 import type { ProposedWrite } from "../capture/types";
@@ -1035,4 +1036,25 @@ describe("reopenHandfulPin", () => {
   });
 
   afterEach(() => { vi.useRealTimers(); });
+});
+
+describe("writeTransactionCloseDate", () => {
+  const TX = { id: "t-1", user_id: USER, date: "2026-11-01", gci: 5000, edited_at: null };
+  it("sets the date and stamps edited_at and updated_at, nothing else", async () => {
+    const { db, writes, tables } = fakeDb({ transactions: [TX] });
+    const out = await writeTransactionCloseDate(db, USER, { transactionId: "t-1", closeDate: "2026-11-15" });
+    expect(out.ok).toBe(true);
+    expect(Object.keys(writes[0].payload).sort()).toEqual(["date", "edited_at", "updated_at"]);
+    expect(tables.transactions[0]).toMatchObject({ date: "2026-11-15", gci: 5000 });
+    expect(tables.transactions[0].edited_at).toEqual(expect.any(String));
+  });
+  it("rejects a day that is not real", async () => {
+    const { db, writes } = fakeDb({ transactions: [TX] });
+    expect((await writeTransactionCloseDate(db, USER, { transactionId: "t-1", closeDate: "2026-02-30" })).ok).toBe(false);
+    expect(writes).toEqual([]);
+  });
+  it("fails when no row of the user's matched", async () => {
+    const { db } = fakeDb({ transactions: [{ ...TX, user_id: "other" }] });
+    expect((await writeTransactionCloseDate(db, USER, { transactionId: "t-1", closeDate: "2026-11-15" })).ok).toBe(false);
+  });
 });

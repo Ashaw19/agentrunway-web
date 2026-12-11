@@ -342,6 +342,34 @@ export async function writeDealCloseDate(
   }
 }
 
+/**
+ * A closed deal's closing date (transactions.date), as the email assistant
+ * moves it. Touches only date, edited_at (so reimports leave it alone) and
+ * updated_at, on the user's own row.
+ */
+export async function writeTransactionCloseDate(
+  db: DbClient,
+  userId: string,
+  args: { transactionId: string; closeDate: string },
+): Promise<WriteOutcome> {
+  if (!args.transactionId) return fail("Pick the deal first.");
+  if (!isIsoDay(args.closeDate)) return fail("The closing date isn't a real date.");
+  try {
+    const now = new Date().toISOString();
+    const { data, error } = await db
+      .from("transactions")
+      .update({ date: args.closeDate, edited_at: now, updated_at: now })
+      .eq("id", args.transactionId)
+      .eq("user_id", userId)
+      .select("id");
+    if (error) return refused("update the closing date", error);
+    if (Array.isArray(data) && data.length === 0) return fail("That closed deal wasn't found.");
+    return { ok: true, message: `Closing date set to ${args.closeDate}.` };
+  } catch (err) {
+    return thrown("update the closing date", err);
+  }
+}
+
 // ── Mileage ──────────────────────────────────────────────────────────────────
 
 /** Most km one trip line takes (mileage_logs.km is NUMERIC(8,1)); a typo past it is refused. */
