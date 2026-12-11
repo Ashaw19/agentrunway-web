@@ -2,8 +2,8 @@
  * Reply drafts and phone alerts for new mail (email assistant part 5, piece 2).
  *
  * Per user with an Outlook connection (skipped silently without one), and
- * only for inbox mail received since the inbox sync began and in the last
- * 14 days, in this order, stopping at the deadline:
+ * only for inbox mail that owes a reply, received since the inbox sync began
+ * and in the last 14 days, in this order, stopping at the deadline:
  *  1. Replied: Andrew's own reply in Sent (same conversation, later) sets
  *     replied_at and clears that email's reply and unanswered alerts (a sent
  *     event is deleted; a pending row is cleared without a Graph call).
@@ -16,7 +16,8 @@
  *  4. Open discrepancy and condition_email flags and 'ask' receipts created
  *     since ALERTS_START get one alert each.
  * An alert row is inserted first (the unique key stops duplicates), then the
- * event is created. At most 30 alerts are sent per user per Atlantic day.
+ * event is created. At most 30 alerts are created per user per Atlantic day
+ * (sent ones, cleared ones included).
  * Logs carry ids and status codes only. The runner never throws.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -48,6 +49,8 @@ const LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
 const RETRY_AFTER_MS = 2 * 60 * 1000;
 const ROW_LIMIT = 500;
 const CHUNK = 100;
+/** Conversation ids are long; 20 keeps the Sent lookup URL short. */
+const CONV_CHUNK = 20;
 const LOG = "[drafts-alerts]";
 
 export interface DraftsAlertsDeps {
@@ -120,9 +123,9 @@ const pastDeadline = (ctx: Ctx) => ctx.deps.now().getTime() > ctx.deadlineMs;
 const key = (kind: AssistantAlertKind, id: string) => `${kind}:${id}`;
 const noDashes = (s: string) => s.replace(/[\u2013\u2014]/g, "-");
 
-function chunks<T>(list: T[]): T[][] {
+function chunks<T>(list: T[], size = CHUNK): T[][] {
   const out: T[][] = [];
-  for (let i = 0; i < list.length; i += CHUNK) out.push(list.slice(i, i + CHUNK));
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
   return out;
 }
 
@@ -159,20 +162,24 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
   const now = ctx.deps.now();
 
   const dayStart = atlanticDayStart(atlanticISODate(now)).toISOString();
+  // Alerts created today that reached the phone: sent, or sent then cleared.
   const { data: sentRows, error: capError } = await admin
     .from("assistant_alerts").select("id")
-    .eq("user_id", ctx.userId).eq("status", "sent").gte("updated_at", dayStart)
+    .eq("user_id", ctx.userId).in("status", ["sent", "cleared"]).gte("created_at", dayStart)
     .limit(DAILY_ALERT_CAP);
   if (capError) throw dbError("assistant_alerts cap", capError);
   ctx.sentToday = (sentRows ?? []).length;
 
+  // Only mail that owes a reply, so other mail never crowds it out of the
+  // limit; newest first for the same reason, then worked oldest first.
   const cutoff = new Date(Math.max(Date.parse(startedAt), now.getTime() - LOOKBACK_MS)).toISOString();
   const { data, error } = await admin
     .from("mail_messages").select(MAIL_COLUMNS)
     .eq("user_id", ctx.userId).eq("folder", "inbox").is("replied_at", null).not("applied_at", "is", null)
-    .gte("received_at", cutoff).order("received_at", { ascending: true }).limit(ROW_LIMIT);
+    .eq("understanding->>replyOwed", "true")
+    .gte("received_at", cutoff).order("received_at", { ascending: false }).limit(ROW_LIMIT);
   if (error) throw dbError("mail_messages", error);
-  const inbox = (data ?? []) as unknown as MailRow[];
+  const inbox = ((data ?? []) as unknown as MailRow[]).reverse();
 
   const replied = await findReplied(ctx, inbox, cutoff);
   await clearReplied(ctx, replied);
@@ -199,7 +206,7 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
 async function findReplied(ctx: Ctx, inbox: MailRow[], cutoff: string): Promise<Map<string, string>> {
   const convs = [...new Set(inbox.map((m) => m.conversation_id).filter((c): c is string => !!c))];
   const sentBy = new Map<string, number[]>();
-  for (const part of chunks(convs)) {
+  for (const part of chunks(convs, CONV_CHUNK)) {
     const { data, error } = await ctx.deps.admin
       .from("mail_messages").select("conversation_id, received_at")
       .eq("user_id", ctx.userId).eq("folder", "sent").in("conversation_id", part).gte("received_at", cutoff);
@@ -320,7 +327,11 @@ async function unansweredStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, Aler
     const existing = alerts.get(key("unanswered", m.id));
     if (!alertWanted(ctx, existing)) continue;
     done++;
-    if (m.draft_state === "none" || m.draft_state === "requesting") await makeDraft(ctx, m, u.draftReply ?? "");
+    // Wait for a settled draft: alert with the link once made, without it only when drafting failed.
+    if (m.draft_state === "none" || m.draft_state === "requesting") {
+      const state = await makeDraft(ctx, m, u.draftReply ?? "");
+      if (state !== "created" && state !== "failed") continue;
+    }
     const name = nameOf(m);
     await raiseAlert(ctx, "unanswered", m.id, existing, {
       ...draftFields(m, u),
@@ -387,8 +398,10 @@ async function saveDraft(
 
 /**
  * Insert the alert row (or claim a pending one for a retry), then create the
- * event and store its id. A Graph error leaves the row pending; the third
- * failure marks it failed. Skipped past the daily cap.
+ * event (the row id as Graph's transactionId) and store its id. A 409 means
+ * an earlier attempt made it: sent, with no id. Any other Graph error leaves
+ * the row pending; the third failure marks it failed. Skipped past the daily
+ * cap.
  */
 async function raiseAlert(ctx: Ctx, kind: AssistantAlertKind, sourceId: string, existing: AlertRow | undefined, content: Content): Promise<void> {
   if (ctx.sentToday >= DAILY_ALERT_CAP || pastDeadline(ctx)) return;
@@ -417,6 +430,7 @@ async function raiseAlert(ctx: Ctx, kind: AssistantAlertKind, sourceId: string, 
   // Another run made or claimed it first: it is theirs.
   if (!row) return;
 
+  // The row id as transactionId on every attempt: Graph won't make the event twice.
   let eventId: string;
   try {
     const event = await graph.createAlert(ctx.token, {
@@ -424,9 +438,14 @@ async function raiseAlert(ctx: Ctx, kind: AssistantAlertKind, sourceId: string, 
       title: noDashes(content.title),
       what: noDashes(content.what),
       at,
+      transactionId: row.id,
     });
     eventId = event.id;
   } catch (err) {
+    if ((err as { status?: unknown }).status === 409) {
+      // An earlier attempt made the event: it is sent, its id unknown. No more tries.
+      return storeSent(ctx, row.id, null);
+    }
     fail(ctx, "alert create failed", row.id, err);
     if (row.attempts >= MAX_ALERT_ATTEMPTS) {
       const { error } = await admin
@@ -435,20 +454,25 @@ async function raiseAlert(ctx: Ctx, kind: AssistantAlertKind, sourceId: string, 
     }
     return;
   }
+  return storeSent(ctx, row.id, eventId);
+}
+
+async function storeSent(ctx: Ctx, rowId: string, eventId: string | null): Promise<void> {
+  const { admin, graph } = ctx.deps;
   ctx.sentToday++;
   const { data, error } = await admin
     .from("assistant_alerts").update({ status: "sent", event_id: eventId })
-    .eq("id", row.id).eq("user_id", ctx.userId).eq("status", "pending").select("id");
+    .eq("id", rowId).eq("user_id", ctx.userId).eq("status", "pending").select("id");
   if (error) {
-    fail(ctx, "alert save failed", row.id, dbError("assistant_alerts sent", error));
+    fail(ctx, "alert save failed", rowId, dbError("assistant_alerts sent", error));
     return;
   }
   if (!data?.length) {
     // Cleared while the event was being made (Andrew replied): take it back.
     try {
-      await graph.deleteAlert(ctx.token, eventId);
+      if (eventId) await graph.deleteAlert(ctx.token, eventId);
     } catch (err) {
-      fail(ctx, "alert take-back failed", row.id, err);
+      fail(ctx, "alert take-back failed", rowId, err);
     }
     return;
   }

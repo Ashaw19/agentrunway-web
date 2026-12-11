@@ -31,6 +31,7 @@ function fakeDb(seed: Record<string, Row[]>, clock: () => Date) {
   const tables: Record<string, Row[]> = {};
   for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
   const failures: Array<{ table: string; op: string }> = [];
+  const inCalls: Array<{ table: string; column: string; size: number }> = [];
   let broken = false;
   let n = 0;
 
@@ -78,8 +79,21 @@ function fakeDb(seed: Record<string, Row[]>, clock: () => Date) {
         conflict = (o.onConflict ?? "id").split(",").map((s) => s.trim());
         return q;
       },
-      eq: (k: string, v: unknown) => (tests.push((r) => r[k] === v), q),
-      in: (k: string, vs: unknown[]) => (tests.push((r) => vs.includes(r[k])), q),
+      eq: (k: string, v: unknown) => {
+        const [col, path] = k.split("->>");
+        const val = (r: Row) => {
+          if (path === undefined) return r[col!];
+          const j = r[col!] as Row | null;
+          return j == null || j[path] == null ? null : String(j[path]);
+        };
+        tests.push((r) => val(r) === v);
+        return q;
+      },
+      in: (k: string, vs: unknown[]) => {
+        inCalls.push({ table, column: k, size: vs.length });
+        tests.push((r) => vs.includes(r[k]));
+        return q;
+      },
       is: (k: string, v: unknown) => (tests.push((r) => (r[k] ?? null) === v), q),
       not: (k: string, o: string, v: unknown) => {
         if (o !== "is") throw new Error(`fake: not.${o}`);
@@ -103,6 +117,7 @@ function fakeDb(seed: Record<string, Row[]>, clock: () => Date) {
     admin: { from } as never,
     tables,
     rows: (t: string) => (tables[t] ??= []),
+    inCalls,
     failOn: (table: string, op: string) => failures.push({ table, op }),
     breakAll: () => {
       broken = true;
@@ -192,7 +207,7 @@ function setup(seed: Record<string, Row[]> = {}, start = NOW) {
   };
 }
 
-type AlertArg = { at: Date; title: string; what: string; draftText?: string; draftWebLink?: string; arUrl?: string };
+type AlertArg = { at: Date; title: string; what: string; draftText?: string; draftWebLink?: string; arUrl?: string; transactionId?: string };
 const alertArg = (s: ReturnType<typeof setup>, i = 0) => s.graph.createAlert.mock.calls[i]![1] as AlertArg;
 
 const MIN = 60 * 1000;
@@ -333,6 +348,34 @@ describe("runDraftsAndAlerts: drafts and reply alerts", () => {
     expect(out.drafts).toBe(10);
     expect(s.graph.createReplyDraft.mock.calls.map((c) => c[1])).toEqual(rows.slice(0, 10).map((r) => r.graph_id));
     expect(s.msg("m11").draft_state).toBe("none");
+  });
+});
+
+describe("runDraftsAndAlerts: finding the mail", () => {
+  it("finds every email owing a reply even when 600 rows are in the window", async () => {
+    const base = Date.parse(NOW) - 601 * MIN;
+    const owed = new Set([0, 1, 2, 597, 598]);
+    const rows = Array.from({ length: 600 }, (_, i) =>
+      mail({
+        id: `m${i}`, graph_id: `g${i}`, conversation_id: `conv-${i}`,
+        received_at: new Date(base + i * MIN).toISOString(),
+        understanding: owed.has(i) ? u() : u({ replyOwed: false }),
+      }),
+    );
+    const s = setup({ mail_messages: rows });
+    const out = await s.run();
+    expect(out.drafts).toBe(5);
+    expect(s.graph.createReplyDraft.mock.calls.map((c) => c[1])).toEqual(["g0", "g1", "g2", "g597", "g598"]);
+  });
+
+  it("looks up Sent by conversation in chunks of 20", async () => {
+    const rows = Array.from({ length: 45 }, (_, i) =>
+      mail({ id: `m${i}`, graph_id: `g${i}`, conversation_id: `conv-${i}`, received_at: new Date(Date.parse(NOW) - (50 - i) * MIN).toISOString() }),
+    );
+    const s = setup({ mail_messages: rows });
+    await s.run();
+    const sizes = s.db.inCalls.filter((c) => c.table === "mail_messages" && c.column === "conversation_id").map((c) => c.size);
+    expect(sizes).toEqual([20, 20, 5]);
   });
 });
 
@@ -497,7 +540,7 @@ describe("runDraftsAndAlerts: alert creation", () => {
   it("stops at 30 alerts sent today; the draft is still made and the alert waits", async () => {
     const today = Array.from({ length: 30 }, (_, i) => ({
       id: `old-${i}`, user_id: USER, kind: "flag", source_id: `f-${i}`, event_id: `e-${i}`, status: "sent", attempts: 1,
-      alert_at: "2026-12-14T12:00:00.000Z", updated_at: "2026-12-14T12:00:00.000Z",
+      alert_at: "2026-12-14T12:00:00.000Z", created_at: "2026-12-14T12:00:00.000Z", updated_at: "2026-12-14T12:00:00.000Z",
     }));
     const s = setup({ mail_messages: [mail()], assistant_alerts: today });
     const out = await s.run();
@@ -512,14 +555,20 @@ describe("runDraftsAndAlerts: alert creation", () => {
     expect(next.alerts).toBe(1);
   });
 
-  it("the cap counts only today's sent alerts (Atlantic day) and stops mid-run", async () => {
+  it("the cap counts alerts created today (sent or cleared, Atlantic day), not ones only touched today", async () => {
+    const alert = (id: string, status: string, created: string, updated = created) => ({
+      id, user_id: USER, kind: "flag", source_id: `f-${id}`, event_id: `e-${id}`, status, attempts: 1, alert_at: NOW, created_at: created, updated_at: updated,
+    });
     const seen = [
-      ...Array.from({ length: 29 }, (_, i) => ({
-        id: `t-${i}`, user_id: USER, kind: "flag", source_id: `f-${i}`, event_id: `e-${i}`, status: "sent", attempts: 1,
-        alert_at: NOW, updated_at: "2026-12-14T04:30:00.000Z", // 00:30 Atlantic today
-      })),
-      { id: "y-1", user_id: USER, kind: "flag", source_id: "f-y", event_id: "e-y", status: "sent", attempts: 1, alert_at: NOW, updated_at: "2026-12-14T03:30:00.000Z" }, // 23:30 Atlantic yesterday
-      { id: "c-1", user_id: USER, kind: "flag", source_id: "f-c", event_id: "e-c", status: "cleared", attempts: 1, alert_at: NOW, updated_at: "2026-12-14T12:00:00.000Z" },
+      // 00:30 Atlantic today.
+      ...Array.from({ length: 28 }, (_, i) => alert(`t-${i}`, "sent", "2026-12-14T04:30:00.000Z")),
+      // Cleared after Andrew replied: still created today, still counts.
+      alert("c-1", "cleared", "2026-12-14T05:00:00.000Z", "2026-12-14T13:00:00.000Z"),
+      // Created 23:30 Atlantic yesterday, cleared today: does not count.
+      alert("y-1", "cleared", "2026-12-14T03:30:00.000Z", "2026-12-14T12:00:00.000Z"),
+      // Pending and failed rows were never sent: do not count.
+      alert("p-1", "pending", "2026-12-14T05:00:00.000Z"),
+      alert("x-1", "failed", "2026-12-14T05:00:00.000Z"),
     ];
     const s = setup({
       mail_messages: [mail(), mail({ id: "m2", graph_id: "g2", conversation_id: "conv-2", received_at: "2026-12-14T13:10:00.000Z" })],
@@ -529,6 +578,48 @@ describe("runDraftsAndAlerts: alert creation", () => {
     expect(out.drafts).toBe(2);
     expect(out.alerts).toBe(1);
     expect(s.graph.createAlert).toHaveBeenCalledTimes(1);
+  });
+
+  it("30 cleared alerts created today still stop new ones", async () => {
+    const today = Array.from({ length: 30 }, (_, i) => ({
+      id: `c-${i}`, user_id: USER, kind: "reply", source_id: `x-${i}`, event_id: null, status: "cleared", attempts: 1,
+      alert_at: NOW, created_at: "2026-12-14T12:00:00.000Z", updated_at: "2026-12-14T13:00:00.000Z",
+    }));
+    const s = setup({ mail_messages: [mail()], assistant_alerts: today });
+    const out = await s.run();
+    expect(out.alerts).toBe(0);
+    expect(s.graph.createAlert).not.toHaveBeenCalled();
+  });
+
+  it("every attempt sends the alert row id as transactionId, so a retry after a timeout can't make a second event", async () => {
+    const s = setup({ mail_messages: [mail()] });
+    s.graph.createAlert.mockRejectedValueOnce(new Error("The operation was aborted due to timeout"));
+    await s.run();
+    const rowId = s.alerts()[0]!.id;
+    expect(alertArg(s, 0).transactionId).toBe(rowId);
+    s.advance(5 * MIN);
+    const out = await s.run();
+    expect(out.alerts).toBe(1);
+    expect(alertArg(s, 1).transactionId).toBe(rowId);
+    expect(s.alerts()[0]).toMatchObject({ status: "sent", attempts: 2 });
+    expect(s.alerts()[0]!.event_id).toMatch(/^event-/);
+  });
+
+  it("a 409 on a retry means the event already exists: row sent with no event id, no third call", async () => {
+    const s = setup({ mail_messages: [mail()] });
+    s.graph.createAlert
+      .mockRejectedValueOnce(Object.assign(new Error("x"), { status: 500 }))
+      .mockRejectedValueOnce(Object.assign(new Error("x"), { status: 409 }));
+    await s.run();
+    s.advance(5 * MIN);
+    const out = await s.run();
+    expect(out.errors).toBe(0);
+    expect(s.alerts()[0]).toMatchObject({ status: "sent", event_id: null, attempts: 2 });
+    s.advance(5 * MIN);
+    await s.run();
+    s.advance(5 * MIN);
+    await s.run();
+    expect(s.graph.createAlert).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -580,6 +671,34 @@ describe("runDraftsAndAlerts: unanswered", () => {
     expect(alertArg(s).title).toBe("Still waiting on a reply: Pat Example");
     expect(alertArg(s).draftWebLink).toBe("https://outlook.example.test/draft-1");
     expect(s.alerts().map((r) => r.kind)).toEqual(["unanswered"]);
+  });
+
+  it("waits for an unsettled draft: a draft call with no answer means no unanswered alert this run", async () => {
+    const s = setup({ mail_messages: [mail({ received_at: THU, applied_at: THU })] }, MON_NOON);
+    s.graph.createReplyDraft.mockRejectedValueOnce(new Error("The operation was aborted due to timeout"));
+    const out = await s.run();
+    expect(out.alerts).toBe(0);
+    expect(s.graph.createAlert).not.toHaveBeenCalled();
+    expect(s.msg().draft_state).toBe("requesting");
+
+    s.graph.findDraftInConversation.mockResolvedValueOnce({ id: "draft-x", webLink: "https://outlook.example.test/draft-x" });
+    s.advance(5 * MIN);
+    const next = await s.run();
+    expect(next.alerts).toBe(1);
+    expect(alertArg(s).title).toBe("Still waiting on a reply: Pat Example");
+    expect(alertArg(s).draftWebLink).toBe("https://outlook.example.test/draft-x");
+  });
+
+  it("waits for an unsettled draft: a refused draft (back to none) means no unanswered alert this run", async () => {
+    const s = setup({ mail_messages: [mail({ received_at: THU, applied_at: THU })] }, MON_NOON);
+    s.graph.createReplyDraft.mockRejectedValueOnce(Object.assign(new Error("x"), { status: 401 }));
+    const out = await s.run();
+    expect(out.alerts).toBe(0);
+    expect(s.msg().draft_state).toBe("none");
+    s.advance(5 * MIN);
+    const next = await s.run();
+    expect(next.alerts).toBe(1);
+    expect(alertArg(s).draftWebLink).toBe("https://outlook.example.test/draft-1");
   });
 
   it("a replied email gets no unanswered alert", async () => {
