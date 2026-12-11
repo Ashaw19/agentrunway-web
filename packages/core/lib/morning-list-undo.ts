@@ -28,7 +28,12 @@ export async function runUndoSequence(
 ): Promise<{ ok: boolean; done: number; message: string | null }> {
   let done = 0;
   for (const id of ids) {
-    const result = await postUndo(id);
+    let result: UndoPostResult;
+    try {
+      result = await postUndo(id);
+    } catch {
+      return { ok: false, done, message: "Couldn't undo that. Try again." };
+    }
     if (!result.ok && result.status !== "already") {
       return { ok: false, done, message: result.message };
     }

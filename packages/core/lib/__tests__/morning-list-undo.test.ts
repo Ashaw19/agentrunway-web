@@ -39,6 +39,14 @@ describe("runUndoSequence", () => {
     expect(post).toHaveBeenCalledTimes(2);
   });
 
+  it("stops with a plain message when a request throws", async () => {
+    const post = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: "undone", message: "ok" })
+      .mockRejectedValueOnce(new Error("network down"));
+    expect(await runUndoSequence(["a", "b", "c"], post)).toEqual({ ok: false, done: 1, message: "Couldn't undo that. Try again." });
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
   it("an empty list is ok", async () => {
     expect(await runUndoSequence([], vi.fn())).toEqual({ ok: true, done: 0, message: null });
   });
