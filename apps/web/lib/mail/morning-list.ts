@@ -186,6 +186,7 @@ async function contactQuestions(admin: SupabaseClient, userId: string): Promise<
       .eq("user_id", userId)
       .is("confirmed_at", null)
       .is("trust_declined_at", null)
+      .not("email", "is", null)
       .in("role", [...TRUSTED_WORK_ROLES])
       .order("created_at", { ascending: true })
       .limit(QUESTION_LIMIT),

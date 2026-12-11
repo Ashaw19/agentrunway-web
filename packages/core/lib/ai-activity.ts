@@ -56,6 +56,24 @@ export const GENERATED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
 const TRIGGER_COLUMNS: readonly string[] = ["updated_at"];
 
 /**
+ * Columns undo does not compare, per table: answers the user gives on a row
+ * the AI made, which never make undoing that row wrong. work_contacts: whether
+ * he trusts the person on closing dates (00210, the morning list's Yes / No)
+ * and the timestamp the answer moves. Without this, answering would block
+ * undo of the email that saved the person.
+ */
+export const UNDO_IGNORED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  work_contacts: ["confirmed_at", "trust_declined_at", "updated_at"],
+};
+
+/** The row without the columns undo does not compare (UNDO_IGNORED_COLUMNS). */
+export function withoutUndoIgnored(table: string, row: Record<string, unknown>): Record<string, unknown> {
+  const ignored = UNDO_IGNORED_COLUMNS[table];
+  if (!ignored) return row;
+  return Object.fromEntries(Object.entries(row).filter(([k]) => !ignored.includes(k)));
+}
+
+/**
  * AI-written message text in the draft tables. The ledger stores a length
  * and a hash in its place, never the text (no completion text in the
  * ledger). Undo can still delete a draft the AI made, but can't put back
@@ -336,7 +354,7 @@ export function rowMatchesImage(
   image: Record<string, unknown> | null,
 ): boolean {
   if (!current || !image) return current === image;
-  return jsonEqual(redactRow(table, current), image);
+  return jsonEqual(withoutUndoIgnored(table, redactRow(table, current) ?? {}), withoutUndoIgnored(table, image));
 }
 
 /**

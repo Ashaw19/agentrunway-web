@@ -304,7 +304,13 @@ function PersonDialog({
           <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>
         )}
 
-        <PersonFields value={draft} onChange={setDraft} withNotes disabled={busy} />
+        <PersonFields
+          value={draft}
+          onChange={setDraft}
+          withNotes
+          disabled={busy}
+          trustUnanswered={!!person && !person.confirmed_at && !person.trust_declined_at}
+        />
 
         {person && (
           <section aria-label="Deals" className="space-y-2">

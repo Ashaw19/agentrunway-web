@@ -37,11 +37,14 @@ export function PersonFields({
   onChange,
   withNotes = false,
   disabled,
+  trustUnanswered = false,
 }: {
   value: PersonDraft;
   onChange: (next: PersonDraft) => void;
   withNotes?: boolean;
   disabled?: boolean;
+  /** Saved by the email assistant and not answered yet on the morning list. */
+  trustUnanswered?: boolean;
 }) {
   const set = <K extends keyof PersonDraft>(k: K, v: PersonDraft[K]) => onChange({ ...value, [k]: v });
   return (
@@ -85,6 +88,7 @@ export function PersonFields({
             onChange={(e) => set("trusted", e.target.checked)}
           />
           Let their emails update closing dates
+          {trustUnanswered && !value.trusted ? " (not answered yet)" : null}
         </label>
       )}
       {withNotes && (

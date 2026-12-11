@@ -58,6 +58,27 @@ describe("undoAIAction", () => {
     expect(fake.rows("ai_run_writes")[0].undone_at).toBeNull();
   });
 
+  it("removes a person the email assistant saved even after Andrew answered the trust question", async () => {
+    const saved = { id: "wc1", user_id: "u1", name: "Lee Lawyer", role: "lawyer", email: "lee@law.example", notes: null, confirmed_at: null, trust_declined_at: null, created_at: T1, updated_at: T1 };
+    const answered = { ...saved, confirmed_at: T2, updated_at: T2 };
+    const fake = db({ work_contacts: [answered] }, [
+      write({ tool_name: "emailAssistant", table_name: "work_contacts", row_id: "wc1", after_image: saved }),
+    ]);
+    const r = await undoAIAction(fake, "u1", "call-1", { now: NOW });
+    expect(r).toMatchObject({ ok: true, status: "undone" });
+    expect(fake.rows("work_contacts")).toEqual([]);
+  });
+
+  it("still refuses a saved person Andrew edited by hand", async () => {
+    const saved = { id: "wc1", user_id: "u1", name: "Lee Lawyer", role: "lawyer", confirmed_at: null, trust_declined_at: null, updated_at: T1 };
+    const fake = db({ work_contacts: [{ ...saved, name: "Lee Law", updated_at: T2 }] }, [
+      write({ tool_name: "emailAssistant", table_name: "work_contacts", row_id: "wc1", after_image: saved }),
+    ]);
+    const r = await undoAIAction(fake, "u1", "call-1", { now: NOW });
+    expect(r).toMatchObject({ ok: false, status: "refused" });
+    expect(fake.rows("work_contacts")).toHaveLength(1);
+  });
+
   it("removes a record the AI created", async () => {
     const row = { id: "t1", user_id: "u1", address: "12 Example St", sale_price: 400000 };
     const fake = db({ transactions: [row] }, [write({ tool_name: "recordTransaction", table_name: "transactions", row_id: "t1", after_image: row })]);
