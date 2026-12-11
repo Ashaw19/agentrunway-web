@@ -16,7 +16,7 @@ export type AssistantWrite = {
   table:
     | "deal_documents" | "deal_files" | "work_contacts" | "deal_parties" | "assistant_flags" | "deal_conditions"
     | "clients" | "contact_activities" | "client_notes" | "contact_tasks" | "pipeline_deals" | "transactions"
-    | "mail_receipts" | "vendor_rules" | "receipt_expenses";
+    | "mail_receipts" | "vendor_rules" | "receipt_expenses" | "filed_receipts";
   rowId: string;
   action: "insert" | "update";
   before: Record<string, unknown> | null;
@@ -37,7 +37,7 @@ const PART_TABLES: Record<AssistantWritePart, readonly AssistantWrite["table"][]
   timeline: ["contact_activities", "clients"],
   memory: ["client_notes", "contact_tasks"],
   deal: ["pipeline_deals", "transactions"],
-  receipt: ["mail_receipts", "vendor_rules"],
+  receipt: ["mail_receipts", "vendor_rules", "filed_receipts"],
   // Its own part so an automatic expense undoes alone: actionUndoBlocker refuses
   // a whole action when any write in it is irreversible (mail_receipts).
   expense: ["receipt_expenses"],

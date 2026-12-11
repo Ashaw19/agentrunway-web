@@ -25,7 +25,7 @@ const KEYS = [
   "replyDrafted", "taxRelated", "undo", "undoConfirm", "cancel", "done", "empty",
   "truncated", "answered", "answeredDuplicate", "answeredUndone", "answeredNoTotal",
   "undoFailed", "answerFailed", "dismissFailed", "doneFailed", "markedDone",
-  "mayBeInAR", "addAnyway", "confirmTitle", "yes", "no", "contactTrusted", "contactDeclined",
+  "mayBeInAR", "addAnyway", "confirmTitle", "yes", "no", "contactTrusted", "contactDeclined", "alreadyCounted", "answeredCounted",
 ] as const;
 
 const ADVICE_FR = /\b(?:devriez|devrait|devez|doit|doivent|recommand\w*|conseill\w*)\b/i;

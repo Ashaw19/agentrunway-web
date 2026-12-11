@@ -102,6 +102,7 @@ function ReceiptQuestion({ q, c }: { q: MorningQuestion; c: Colors }) {
         const ask = confirmAlertText(result.reason, t);
         Alert.alert(ask.title, ask.message, [
           { text: ask.cancel, style: "cancel" },
+          { text: ask.counted, onPress: () => void send("already_counted") },
           { text: ask.confirm, onPress: () => void send(decision, true) },
         ]);
       } else toast.show(result.error ?? t("morningList.answerFailed"), "error");

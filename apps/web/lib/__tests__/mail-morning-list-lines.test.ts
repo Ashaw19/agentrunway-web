@@ -228,3 +228,16 @@ describe("emailLineItems: where each line opens", () => {
     expect(emailLineItems(actions(w("g:flags", "assistant_flags", after({ title: "Check this" }))), none)[0]!.link).toBeNull();
   });
 });
+
+describe("filed receipts", () => {
+  it("says a filed receipt was filed and why, in place of the saved line", () => {
+    const lines = emailLineItems(
+      actions(
+        w("g:receipt", "mail_receipts", after({ vendor: "Intuit", total: 25.3 })),
+        w("g:receipt", "filed_receipts", after({ vendor: "Intuit", total: 25.3, counted_in: "recurring" })),
+      ),
+      none,
+    );
+    expect(lines).toEqual([{ text: "Receipt from Intuit $25.30 filed: already counted in your recurring expenses", link: { kind: "expenses" } }]);
+  });
+});

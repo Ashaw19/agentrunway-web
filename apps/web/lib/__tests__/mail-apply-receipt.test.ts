@@ -1,6 +1,6 @@
 /** Receipts from email. Made-up data only; an in-memory fake admin client with storage. */
 import { describe, expect, it, vi } from "vitest";
-import { applyReceipt } from "../mail/apply-receipt";
+import { applyReceipt, distinctiveWords } from "../mail/apply-receipt";
 import { deterministicId, type ApplyReceiptInput } from "../mail/apply-message";
 import { actionUndoBlocker, groupWritesIntoActions } from "@agent-runway/core/lib/ai-activity";
 import type { AiRunWrite } from "@agent-runway/core/types/database";
@@ -571,4 +571,79 @@ describe("applyReceipt", () => {
       expect(db2.rows("mail_receipts")[0]).toMatchObject({ decision: "ask", decided_by: "assistant" });
     }
   });
+
+  describe("bills a recurring expense already counts (2026-12-11)", () => {
+    const recurring = (over: Row = {}): Row => ({ id: "r1", user_id: USER, name: "Staples", amount: 113, is_active: true, start_date: null, end_date: null, ...over });
+
+    it("a certain match (same amount, a shared name word) is settled business and filed, with no expense and no question", async () => {
+      const db = fakeDb({ recurring_expenses: [recurring()] });
+      await applyReceipt(build(db).input);
+      expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "assistant" });
+      expect(db.rows("mail_receipts")[0]!.expense_id ?? null).toBeNull();
+      expect(db.rows("receipt_expenses")).toHaveLength(0);
+      expect(db.rows("filed_receipts")).toEqual([
+        expect.objectContaining({
+          id: deterministicId(GRAPH, "filed", 0),
+          mail_message_id: MAIL_ID,
+          counted_in: "recurring",
+          recurring_expense_id: "r1",
+          total: 113,
+          receipt_date: "2026-03-05",
+        }),
+      ]);
+      expect(db.ledger("receipt").map((w) => w.table_name)).toEqual(["mail_receipts", "filed_receipts"]);
+    });
+
+    it("files it even when the receipt names no category (none is needed with no expense)", async () => {
+      const db = fakeDb({ recurring_expenses: [recurring()] });
+      await applyReceipt(build(db, { receipt: { categoryKey: null as never } }).input);
+      expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business" });
+      expect(db.rows("filed_receipts")).toHaveLength(1);
+    });
+
+    it("asks when two recurring expenses fit, or when only the amount fits", async () => {
+      for (const rows of [
+        [recurring(), recurring({ id: "r2", name: "Staples copy" })],
+        [recurring({ name: "Office things" })],
+      ]) {
+        const db = fakeDb({ recurring_expenses: rows });
+        await applyReceipt(build(db).input);
+        expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "ask" });
+        expect(db.rows("filed_receipts") ?? []).toHaveLength(0);
+      }
+    });
+
+    it("never files a bill that would not have been business: personal, or one a planner sent to ask", async () => {
+      for (const decision of ["personal", "ask"] as const) {
+        const db = fakeDb({ recurring_expenses: [recurring()] });
+        await applyReceipt(build(db, { decision }).input);
+        expect(db.rows("filed_receipts") ?? []).toHaveLength(0);
+        expect(db.rows("mail_receipts")[0]).toMatchObject({ decision });
+      }
+    });
+
+    it("a second run files nothing twice", async () => {
+      const db = fakeDb({ recurring_expenses: [recurring()] });
+      await applyReceipt(build(db).input);
+      await applyReceipt(build(db).input);
+      expect(db.rows("filed_receipts")).toHaveLength(1);
+      expect(db.ledger("receipt").filter((w) => w.table_name === "filed_receipts")).toHaveLength(1);
+    });
+  });
+
+  it("a bill whose amount differs from the recurring expense by more than a cent is not that bill: a normal expense", async () => {
+    const db = fakeDb({ recurring_expenses: [{ id: "r1", user_id: USER, name: "Staples", amount: 113.02, is_active: true, start_date: null, end_date: null }] });
+    await applyReceipt(build(db).input);
+    expect(db.rows("filed_receipts") ?? []).toHaveLength(0);
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+  });
+
+  describe("distinctiveWords", () => {
+    it("keeps a vendor's own words and drops the generic ones", () => {
+      expect([...distinctiveWords("Intuit QuickBooks Self Employed")]).toEqual(expect.arrayContaining(["intuit", "quickbooks"]));
+      expect(distinctiveWords("QuickBooks").has("quickbooks")).toBe(true);
+      expect([...distinctiveWords("Monthly Subscription Plan Inc")]).toEqual([]);
+    });
+  });
 });
+

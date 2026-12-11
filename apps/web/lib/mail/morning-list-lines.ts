@@ -12,6 +12,7 @@
  *   flags      Flagged: "Not sure this is Pat Example"
  *   expense    Expense added: Northwind Paper $1,234.50
  *   receipt    Receipt from Contoso Coffee $4.50 saved (only when no expense stands; neutral, so an answer never makes it stale)
+ *              Receipt from Intuit $25.30 filed: already counted in your recurring expenses (a filed receipt)
  *
  * A note's or follow-up's text is what the assistant wrote for the client
  * record (a short detail, not the email), trimmed to 80 characters. Only
@@ -185,7 +186,22 @@ function expenseLines(writes: AiRunWrite[]): MorningLine[] {
     .map((w) => line(`Expense added: ${vendorAmount(afterOf(w).vendor, afterOf(w).total_amount)}`, EXPENSES));
 }
 
+/** Why a filed receipt is not an expense, in plain words. */
+const FILED_BECAUSE: Record<string, string> = {
+  recurring: "already counted in your recurring expenses",
+  already_in_ar: "already in Agent Runway",
+  not_added: "no expense added",
+};
+
 function receiptLines(writes: AiRunWrite[]): MorningLine[] {
+  const filed = writes
+    .filter((w) => w.table_name === "filed_receipts" && w.action === "insert")
+    .map((w) => {
+      const img = afterOf(w);
+      const why = FILED_BECAUSE[String(img.counted_in ?? "")] ?? FILED_BECAUSE.not_added;
+      return line(`Receipt from ${vendorAmount(img.vendor, img.total)} filed: ${why}`, EXPENSES);
+    });
+  if (filed.length > 0) return filed;
   return writes
     .filter((w) => w.table_name === "mail_receipts" && w.action === "insert")
     .map((w) => line(`Receipt from ${vendorAmount(afterOf(w).vendor, afterOf(w).total)} saved`, EXPENSES));

@@ -39,6 +39,7 @@ import { sendConditionAlerts } from "@/lib/deals/condition-alerts";
 import { createAlert, deleteAlert } from "@/lib/microsoft/alert-calendar";
 import { createReplyDraft, findDraftInConversation } from "@/lib/microsoft/mail-client";
 import { runDraftsAndAlerts } from "@/lib/mail/drafts-alerts";
+import { fileMissingReceipts } from "@/lib/mail/receipt-catchup";
 import { draftsAlertsAllFailed, draftsAlertsNote } from "@/lib/mail/drafts-alerts-note";
 import { mailSyncOutcome, runMailSync, supabaseMailSyncDb, type MailSyncConnection } from "@/lib/mail/sync";
 
@@ -123,6 +124,20 @@ export async function POST(req: NextRequest) {
       docsNote = ", document reading failed";
     }
 
+    let receiptsNote = "";
+    try {
+      const filed = await fileMissingReceipts(
+        { admin: db, tokenForUser, graph: { getAttachmentBytes }, now: () => new Date() },
+        { deadlineMs },
+      );
+      if (filed.filed || filed.attached || filed.errors) {
+        receiptsNote = `, ${filed.filed + filed.attached} receipt files${filed.errors ? `, ${filed.errors} receipt file errors` : ""}`;
+      }
+    } catch (err) {
+      console.error("[mail-sync] receipt filing failed:", err instanceof Error ? err.message : "unknown");
+      receiptsNote = ", receipt filing failed";
+    }
+
     let alertsNote = "";
     try {
       const alerts = await sendConditionAlerts(
@@ -161,6 +176,7 @@ export async function POST(req: NextRequest) {
       `${result.tokenFailures ? `, ${result.tokenFailures} token failures` : ""}` +
       `${result.capped ? `, ${result.capped} at daily cap` : ""}` +
       docsNote +
+      receiptsNote +
       alertsNote +
       draftsNote;
     const outcome = docsAllFailed || draftsAllFailed ? "error" : mailSyncOutcome(result);

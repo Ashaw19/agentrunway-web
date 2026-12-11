@@ -424,6 +424,18 @@
     "yes": "Yes",
     "no": "No",
     "contactTrusted": "Saved. Closing dates they email about will be updated for you.",
-    "contactDeclined": "Saved. Their closing-date emails will stay notes for you."
+    "contactDeclined": "Saved. Their closing-date emails will stay notes for you.",
+    "alreadyCounted": "Already counted",
+    "answeredCounted": "Filed with your receipts. No expense added: it's already counted."
+  },
+  "filedReceipts": {
+    "title": "Kept for your records",
+    "description": "Receipts from your email that are already counted, such as the bills for your recurring expenses. They're kept here and never added again.",
+    "countedInNamed": "Counted in your recurring expense {{name}}",
+    "countedInRecurring": "Counted in your recurring expenses",
+    "alreadyInAR": "Already in Agent Runway",
+    "notAdded": "Not added as an expense",
+    "noTotal": "No total",
+    "view": "View the receipt"
   }
 }

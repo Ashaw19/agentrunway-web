@@ -18,6 +18,13 @@
  * recurring expense with the same amount or the same vendor key. HST is only
  * the printed figure, never computed.
  *
+ * The file kept with an expense is the email's attachment, else a PDF of the
+ * email (receipt-file.ts). A bill that a recurring expense certainly counts
+ * already (certainRecurringMatch: the same total, to the cent, and a shared
+ * distinctive word in the names) is settled business with no expense and its
+ * file filed in filed_receipts (fileCountedReceipt), asking nothing. No
+ * expense total reads filed_receipts.
+ *
  * The receipt date is used only when it falls within the 60 days before the
  * Atlantic day the email arrived (that day included); otherwise the received
  * day. An expense recorded on an earlier run and undone since is never made
@@ -27,28 +34,21 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { atlanticISODate } from "@agent-runway/core/lib/local-date";
 import { receiptExpenseRow } from "@agent-runway/core/lib/write-rows";
-import type { MailAttachmentMeta, MailMessage } from "@agent-runway/core/types/database";
+import type { MailMessage } from "@agent-runway/core/types/database";
 import { vendorKey } from "./apply-plan";
 import { deterministicId, type ApplyReceiptInput } from "./apply-message";
 import { partRecorded, recordAssistantWrites } from "./assistant-writes";
 import { shortDay } from "./plain-format";
+import { receiptFileFor, storeReceiptFile } from "./receipt-file";
 
 type Row = Record<string, unknown>;
 type DbError = { code?: string; message?: string } | null;
 
-const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
 /** Days either side of the receipt date in which the same vendor and total is the same bill. */
 const SAME_BILL_DAYS = 35;
 /** Oldest receipt date kept, in days before the email arrived. */
 const RECEIPT_DATE_MAX_AGE_DAYS = 60;
 const DAY_MS = 86_400_000;
-const EXT_BY_TYPE: Record<string, string> = {
-  "application/pdf": "pdf",
-  "image/jpeg": "jpg",
-  "image/png": "png",
-  "image/heic": "heic",
-  "image/webp": "webp",
-};
 
 function fail(step: string, error: DbError): Error {
   return new Error(`[apply-receipt] ${step} failed: ${error?.code || "refused"}`);
@@ -68,25 +68,8 @@ function isUniqueViolation(error: DbError): boolean {
   return error?.code === "23505";
 }
 
-function isAlreadyStored(err: { message?: string; statusCode?: string | number; status?: number }): boolean {
-  const text = `${err.message ?? ""}`.toLowerCase();
-  return String(err.statusCode ?? err.status ?? "") === "409" || text.includes("already exists") || text.includes("duplicate");
-}
 
-function mimeOf(contentType: string): string {
-  return contentType.split(";")[0]!.trim().toLowerCase();
-}
 
-/** The first non-inline PDF or image of at most 10 MB, or null. */
-function pickAttachment(list: MailAttachmentMeta[] | null | undefined): MailAttachmentMeta | null {
-  for (const a of list ?? []) {
-    if (a.isInline) continue;
-    if (!EXT_BY_TYPE[mimeOf(a.contentType ?? "")]) continue;
-    if (!(a.size <= MAX_RECEIPT_BYTES)) continue;
-    return a;
-  }
-  return null;
-}
 
 async function readOne(admin: SupabaseClient, step: string, table: string, userId: string, match: Record<string, string>): Promise<Row | null> {
   let q = admin.from(table).select("*").eq("user_id", userId);
@@ -96,29 +79,111 @@ async function readOne(admin: SupabaseClient, step: string, table: string, userI
   return (data as Row | null) ?? null;
 }
 
-/** Stores the receipt attachment; returns its path, or null on any failure (logged without content). */
-async function storeAttachment(input: ReceiptExpenseInput, expenseId: string): Promise<string | null> {
-  const att = pickAttachment(input.message.attachments);
-  if (!att) return null;
-  const type = mimeOf(att.contentType);
-  const path = `${input.userId}/${expenseId}.${EXT_BY_TYPE[type]}`;
-  try {
-    const accessToken = await input.accessToken();
-    if (!accessToken) return null;
-    const { bytes } = await input.graph.getAttachmentBytes(accessToken, input.message.graph_id, att.id);
-    if (bytes.length > MAX_RECEIPT_BYTES) return null;
-    const { error } = await input.admin.storage
-      .from("receipts")
-      .upload(path, bytes, { contentType: type, cacheControl: "3600", upsert: false });
-    if (error && !isAlreadyStored(error as { message?: string; statusCode?: string | number })) {
-      console.warn(`[apply-receipt] upload failed for ${input.message.id}: ${(error as { statusCode?: string | number }).statusCode ?? "refused"}`);
-      return null;
-    }
-    return path;
-  } catch (err) {
-    console.warn(`[apply-receipt] attachment not stored for ${input.message.id}: ${err instanceof Error ? err.name : "unknown"}`);
-    return null;
+/** Stores the receipt's file (its attachment, else a PDF of the email) as `<user>/<name>.<ext>`; the path, or null. */
+async function storeReceipt(
+  input: Pick<ReceiptExpenseInput, "admin" | "userId" | "graph" | "accessToken" | "message">,
+  vendor: string,
+  name: string,
+): Promise<string | null> {
+  const file = await receiptFileFor({
+    admin: input.admin,
+    userId: input.userId,
+    message: input.message,
+    vendor,
+    graph: input.graph,
+    accessToken: input.accessToken,
+  });
+  return file ? storeReceiptFile(input.admin, input.userId, name, file) : null;
+}
+
+/** Words too common in vendor and expense names to say two are the same company. */
+const GENERIC_WORDS: ReadonlySet<string> = new Set([
+  "inc", "ltd", "limited", "corp", "corporation", "company", "canada", "canadian", "the", "and", "monthly", "annual",
+  "yearly", "subscription", "plan", "bill", "billing", "payment", "invoice", "receipt", "services", "service", "online",
+  "store", "shop", "account", "group", "solutions", "systems", "technologies", "international",
+]);
+
+/** The distinctive words of a name: its vendor key's words of 4+ letters, generic ones left out. */
+export function distinctiveWords(name: string): Set<string> {
+  return new Set(vendorKey(name).split(" ").filter((w) => w.length >= 4 && !GENERIC_WORDS.has(w)));
+}
+
+/**
+ * The one active recurring expense that certainly counts this bill already:
+ * running on the bill's day, the same amount to the cent, and a distinctive
+ * word shared by the two names ("QuickBooks" and "Intuit QuickBooks Self
+ * Employed"). Null when none or more than one fits: then Andrew is asked.
+ */
+export async function certainRecurringMatch(
+  admin: SupabaseClient,
+  userId: string,
+  bill: { vendor: string; total: number; day: string },
+): Promise<string | null> {
+  const { data, error } = await admin
+    .from("recurring_expenses")
+    .select("id, name, amount, start_date, end_date")
+    .eq("user_id", userId)
+    .eq("is_active", true);
+  if (error) throw fail("recurring match", error as DbError);
+  const words = distinctiveWords(bill.vendor);
+  if (words.size === 0) return null;
+  const fits = ((data as Row[] | null) ?? []).filter((r) => {
+    if (r.end_date != null && String(r.end_date) < bill.day) return false;
+    if (r.start_date != null && String(r.start_date) > bill.day) return false;
+    if (!(Math.abs(Number(r.amount) - bill.total) <= 0.005001)) return false;
+    return [...distinctiveWords(String(r.name ?? ""))].some((w) => words.has(w));
+  });
+  return fits.length === 1 ? String(fits[0]!.id) : null;
+}
+
+export type { CountedIn } from "@agent-runway/core/lib/filed-receipts";
+import type { CountedIn } from "@agent-runway/core/lib/filed-receipts";
+
+/**
+ * Files a business receipt that gets no expense (a recurring expense counts
+ * it, it is already in AR, or there was no total to make one from): its file
+ * and figures in filed_receipts, one row per email, never counted. The insert
+ * is recorded under the part "receipt" when it lands now. Returns the row's id.
+ */
+export async function fileCountedReceipt(input: {
+  admin: SupabaseClient;
+  userId: string;
+  graph: ReceiptExpenseInput["graph"];
+  accessToken: () => Promise<string | null>;
+  message: ReceiptExpenseInput["message"];
+  receipt: Row;
+  countedIn: CountedIn;
+  recurringExpenseId: string | null;
+}): Promise<string> {
+  const { admin, userId, message, receipt: mr } = input;
+  const id = deterministicId(message.graph_id, "filed", 0);
+  const existing = await readOne(admin, "filed read", "filed_receipts", userId, { mail_message_id: message.id });
+  if (existing) return String(existing.id);
+  const path = await storeReceipt(input, String(mr.vendor ?? ""), `filed-${id}`);
+  const total = Number(mr.total);
+  const row = {
+    id,
+    user_id: userId,
+    mail_message_id: message.id,
+    mail_receipt_id: mr.id == null ? null : String(mr.id),
+    vendor: String(mr.vendor ?? "") || "Unknown vendor",
+    receipt_date: typeof mr.receipt_date === "string" ? mr.receipt_date : atlanticISODate(new Date(Date.parse(message.received_at))),
+    total: total > 0 ? total : null,
+    hst: mr.hst == null ? null : Number(mr.hst),
+    file_path: path,
+    counted_in: input.countedIn,
+    recurring_expense_id: input.recurringExpenseId,
+  };
+  const { data, error } = await admin.from("filed_receipts").insert(row).select("*").single();
+  if (error && !isUniqueViolation(error as DbError)) throw fail("filed insert", error as DbError);
+  if (data && !error) {
+    await recordAssistantWrites(admin, userId, message.graph_id, "receipt", [
+      { table: "filed_receipts", rowId: id, action: "insert", before: null, after: data as Row },
+    ]);
+    return id;
   }
+  const again = await readOne(admin, "filed read", "filed_receipts", userId, { mail_message_id: message.id });
+  return again ? String(again.id) : id;
 }
 
 /** Whole days from one YYYY-MM-DD to another (b minus a). */
@@ -278,7 +343,7 @@ export async function createReceiptExpense(
     const reason = await mayAlreadyBeInAR(admin, userId, bill, input.holdBackOn);
     if (reason) return { status: "held", expenseId, reason };
 
-    const path = await storeAttachment(input, expenseId);
+    const path = await storeReceipt(input, String(mr.vendor ?? ""), expenseId);
     const row = receiptExpenseRow({
       id: expenseId,
       user_id: userId,
@@ -327,12 +392,18 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
     tax = null;
     decision = "ask";
   }
-  if (decision === "business" && !receipt.categoryKey) decision = "ask";
-
   const key = vendorKey(receipt.vendor);
   const receivedDay = atlanticISODate(new Date(Date.parse(message.received_at)));
   const receiptDate = usableReceiptDate(receipt.receiptDate, receivedDay);
   const day = receiptDate ?? receivedDay;
+
+  // A bill a recurring expense certainly counts already: business, filed, no
+  // expense and no question (a category is then not needed).
+  const recurringId =
+    decision === "business" && total !== null
+      ? await certainRecurringMatch(admin, userId, { vendor: receipt.vendor, total, day })
+      : null;
+  if (decision === "business" && !receipt.categoryKey && !recurringId) decision = "ask";
 
   // ── mail_receipts ──
   const receiptId = deterministicId(message.graph_id, "receipt", 0);
@@ -343,6 +414,7 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
   if (
     !mr &&
     decision === "business" &&
+    !recurringId &&
     total !== null &&
     (await mayAlreadyBeInAR(admin, userId, { key, total, day, messageId: message.id, receiptId, expenseId })) !== null
   ) {
@@ -380,6 +452,21 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
 
   // ── the expense (only for what the stored row decided) ──
   if (mr.decision !== "business") return;
+
+  // Counted already by a recurring expense: filed, never an expense.
+  if (recurringId && !mr.expense_id) {
+    await fileCountedReceipt({
+      admin,
+      userId,
+      graph: input.graph,
+      accessToken: async () => input.accessToken,
+      message,
+      receipt: mr,
+      countedIn: "recurring",
+      recurringExpenseId: recurringId,
+    });
+    return;
+  }
 
   const made = await createReceiptExpense({
     admin,

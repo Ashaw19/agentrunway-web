@@ -18,9 +18,9 @@ import type {
 import { NAV } from "./app-nav";
 import type { UndoPostResult } from "@agent-runway/core/lib/morning-list-undo";
 
-export type ReceiptDecision = "business" | "personal";
+export type ReceiptDecision = "business" | "personal" | "already_counted";
 /** Why a business answer made no expense (the route's noExpenseReason). */
-export type NoExpenseReason = "duplicate" | "undone" | "no_total";
+export type NoExpenseReason = "duplicate" | "undone" | "no_total" | "already_counted";
 
 const QUESTION_KINDS: readonly MorningQuestionKind[] = [
   "receipt", "contact", "unsure_match", "discrepancy", "condition_email", "signing_link",
@@ -168,25 +168,27 @@ export function receiptAnswerBody(
 export function confirmAlertText(
   reason: string,
   t: (key: string, opts?: Record<string, unknown>) => string,
-): { title: string; message: string; cancel: string; confirm: string } {
+): { title: string; message: string; cancel: string; confirm: string; counted: string } {
   return {
     title: t("morningList.confirmTitle"),
     message: t("morningList.mayBeInAR", { reason }),
     cancel: t("morningList.cancel"),
     confirm: t("morningList.addAnyway"),
+    counted: t("morningList.alreadyCounted"),
   };
 }
 
 /** The route's noExpenseReason, or null for anything else. */
 export function toNoExpenseReason(value: unknown): NoExpenseReason | null {
-  return value === "duplicate" || value === "undone" || value === "no_total" ? value : null;
+  return value === "duplicate" || value === "undone" || value === "no_total" || value === "already_counted" ? value : null;
 }
 
 /** The profile.json key for the line shown once a receipt is answered. */
 export function answeredTextKey(
   decision: ReceiptDecision,
   noExpenseReason: NoExpenseReason | null,
-): "morningList.answered" | "morningList.answeredDuplicate" | "morningList.answeredUndone" | "morningList.answeredNoTotal" {
+): "morningList.answered" | "morningList.answeredDuplicate" | "morningList.answeredUndone" | "morningList.answeredNoTotal" | "morningList.answeredCounted" {
+  if (decision === "already_counted") return "morningList.answeredCounted";
   if (decision !== "business" || noExpenseReason === null) return "morningList.answered";
   if (noExpenseReason === "undone") return "morningList.answeredUndone";
   if (noExpenseReason === "no_total") return "morningList.answeredNoTotal";

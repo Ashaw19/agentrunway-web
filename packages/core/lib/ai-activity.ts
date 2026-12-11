@@ -59,11 +59,15 @@ const TRIGGER_COLUMNS: readonly string[] = ["updated_at"];
  * Columns undo does not compare, per table: answers the user gives on a row
  * the AI made, which never make undoing that row wrong. work_contacts: whether
  * he trusts the person on closing dates (00210, the morning list's Yes / No)
- * and the timestamp the answer moves. Without this, answering would block
+ * and the timestamp the answer moves. receipt_expenses: the receipt file
+ * attached later by the receipt catch-up. Without this, answering would block
  * undo of the email that saved the person.
  */
 export const UNDO_IGNORED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   work_contacts: ["confirmed_at", "trust_declined_at", "updated_at"],
+  // An emailed receipt's file attached after the expense was made (the
+  // receipt catch-up, 2026-12-11) is not an edit to the expense.
+  receipt_expenses: ["receipt_path", "updated_at"],
 };
 
 /** The row without the columns undo does not compare (UNDO_IGNORED_COLUMNS). */
@@ -273,6 +277,8 @@ export const UNDO_EXCLUDED: Readonly<Record<string, string>> = {
   // Receipts read from mail (the email assistant).
   mail_receipts: "The email assistant's record of a receipt; answer the receipt question again to change it.",
   vendor_rules: "Your standing business or personal answer for a vendor; answer again to change it.",
+  // Filed receipts (00212): proof kept for a bill another expense already counts.
+  filed_receipts: "A receipt kept for your records; it was never added as an expense.",
 };
 
 /** Why a table can't be undone, or null when it can. */
@@ -563,6 +569,7 @@ const TABLE_LABELS: Readonly<Record<string, [singular: string, plural: string]>>
   pipeline_deals: ["pipeline deal", "pipeline deals"],
   property_showings: ["showing", "showings"],
   receipt_expenses: ["expense", "expenses"],
+  filed_receipts: ["filed receipt", "filed receipts"],
   recurring_expenses: ["recurring expense", "recurring expenses"],
   referrals: ["referral", "referrals"],
   t2125_cca_assets: ["CCA asset", "CCA assets"],

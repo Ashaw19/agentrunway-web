@@ -394,6 +394,18 @@
     "yes": "Oui",
     "no": "Non",
     "contactTrusted": "Enregistré. Les dates de clôture envoyées par courriel par cette personne seront mises à jour pour vous.",
-    "contactDeclined": "Enregistré. Les courriels de cette personne sur les dates de clôture resteront des notes pour vous."
+    "contactDeclined": "Enregistré. Les courriels de cette personne sur les dates de clôture resteront des notes pour vous.",
+    "alreadyCounted": "Déjà compté",
+    "answeredCounted": "Classé avec vos reçus. Aucune dépense ajoutée : elle est déjà comptée."
+  },
+  "filedReceipts": {
+    "title": "Conservés pour vos dossiers",
+    "description": "Les reçus de vos courriels qui sont déjà comptés, comme les factures de vos dépenses récurrentes. Ils sont gardés ici et ne sont jamais ajoutés une deuxième fois.",
+    "countedInNamed": "Compté dans votre dépense récurrente {{name}}",
+    "countedInRecurring": "Compté dans vos dépenses récurrentes",
+    "alreadyInAR": "Déjà dans Agent Runway",
+    "notAdded": "Pas ajouté comme dépense",
+    "noTotal": "Aucun total",
+    "view": "Voir le reçu"
   }
 }

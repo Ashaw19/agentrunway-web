@@ -14,7 +14,7 @@ export const DONE_TEXT = "Marked done.";
 /** Emails shown on the dashboard before "Show all". */
 export const COMPACT_EMAILS = 5;
 
-export type ReceiptDecision = "business" | "personal";
+export type ReceiptDecision = "business" | "personal" | "already_counted";
 
 /** Where a morning-list line opens on the web. */
 export function morningLinkHref(link: MorningLink): string {
@@ -39,7 +39,7 @@ export function contactTrustToastText(trust: boolean): string {
     : "Saved. Their closing-date emails will stay notes for you.";
 }
 /** Why a business answer made no expense (the route's noExpenseReason). */
-export type NoExpenseReason = "duplicate" | "undone" | "no_total";
+export type NoExpenseReason = "duplicate" | "undone" | "no_total" | "already_counted";
 
 /** "Since Thursday 10 December, 10:30 AM Atlantic". */
 export function sinceLabel(sinceIso: string): string {
@@ -99,7 +99,10 @@ export function receiptAnswerBody(
   return body;
 }
 
+export const ALREADY_COUNTED_TEXT = "Filed with your receipts. No expense added: it's already counted.";
+
 export function receiptToastText(decision: ReceiptDecision, noExpenseReason: NoExpenseReason | null): string {
+  if (decision === "already_counted") return ALREADY_COUNTED_TEXT;
   if (decision === "business" && noExpenseReason === "duplicate") return "Answered. No expense added: it matches one already in Agent Runway.";
   if (decision === "business" && noExpenseReason === "undone") return "Answered. No expense added: you undid it earlier.";
   if (decision === "business" && noExpenseReason === "no_total") return "Answered. Add the expense by hand: Agent Runway couldn't read the total.";
@@ -110,6 +113,9 @@ export function receiptToastText(decision: ReceiptDecision, noExpenseReason: NoE
 export function confirmText(reason: string): string {
   return `This may already be in Agent Runway: ${reason}. Add it anyway?`;
 }
+
+/** The three answers to that question, in order: add a second expense, file it as already counted, or leave it. */
+export const CONFIRM_CHOICES = { addAnyway: "Add anyway", alreadyCounted: "Already counted", cancel: "Cancel" } as const;
 
 export interface CardView {
   /** Render nothing (the dashboard, with nothing to show). */
