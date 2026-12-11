@@ -13,7 +13,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { createClient } from "@/lib/supabase/server";
 import { AUTHORIZATION_ID_COOKIE, cleanAuthorizationId, isAllowedRedirect } from "@/lib/oauth/consent-rules";
-import Link from "next/link";
 import { ALREADY_ALLOWED_TEXT, CONSENT_BODY, CONSENT_TITLE, NOT_CLAUDE_TEXT, appLabel, problemText } from "@/lib/oauth/consent-copy";
 import { allowConnection, refuseConnection } from "./actions";
 
@@ -65,9 +64,12 @@ export default async function ConsentPage({
           <Button asChild>
             <a href={details.data.redirect_url}>Continue to Claude</a>
           </Button>
-          <Button asChild variant="outline">
-            <Link href="/dashboard">Cancel</Link>
-          </Button>
+          <form action={refuseConnection}>
+            <input type="hidden" name="authorization_id" value={id} />
+            <Button type="submit" variant="outline">
+              Cancel
+            </Button>
+          </form>
         </div>
       </Shell>
     );

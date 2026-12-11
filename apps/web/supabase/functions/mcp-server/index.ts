@@ -103,9 +103,8 @@ Deno.serve(async (req: Request) => {
     return mcpError(null, -32700, "Parse error");
   }
 
-  // NOTE: only a single JSON-RPC message is supported (no array/batch). A
-  // batched array fails the `jsonrpc !== "2.0"` guard below and returns
-  // Invalid Request — this is pre-existing behavior, unchanged here.
+  // Only a single JSON-RPC message is supported. A batch (array), null or any
+  // non-object body is answered with Invalid Request by the check below.
   if (!rpcRequest || typeof rpcRequest !== "object" || Array.isArray(rpcRequest) || rpcRequest.jsonrpc !== "2.0") {
     const badId = rpcRequest && typeof rpcRequest === "object" && !Array.isArray(rpcRequest) ? rpcRequest.id ?? null : null;
     return mcpError(badId, -32600, "Invalid Request");

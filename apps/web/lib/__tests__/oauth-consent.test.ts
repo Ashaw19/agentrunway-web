@@ -1,10 +1,9 @@
 /** The "Connect Claude to Agent Runway" page's rules and words. Made-up ids only. */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { cleanAuthorizationId, isAllowedRedirect } from "@/lib/oauth/consent-rules";
 import { ALREADY_ALLOWED_TEXT, CONSENT_BODY, CONSENT_TITLE, NOT_CLAUDE_TEXT, PROBLEM_TEXT, appLabel, problemText } from "@/lib/oauth/consent-copy";
-import { existsSync } from "node:fs";
 
 describe("isAllowedRedirect", () => {
   it("allows Claude's connector callback, with the code and state Supabase adds", () => {
