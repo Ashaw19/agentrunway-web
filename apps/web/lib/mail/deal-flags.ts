@@ -27,7 +27,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const PRICE_TOLERANCE = 1;
 
 /** The YYYY-MM-DD at the start of a value, or null. */
-function calendarDay(value: string | null): string | null {
+export function calendarDay(value: string | null): string | null {
   const m = value?.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
   return m && Number(m[2]) >= 1 && Number(m[2]) <= 12 ? `${m[1]}-${m[2]}-${m[3]}` : null;
 }
@@ -72,6 +72,14 @@ function moneyLabel(n: number): string {
   return `$${n.toLocaleString("en-CA", { maximumFractionDigits: 2 })}`;
 }
 
+/** The flag for a closing date in the mail that differs from the deal's. Both days are YYYY-MM-DD. */
+export function closingDateDiffFlag(dealDay: string, emailDay: string, quote: string): DiscrepancyFlag {
+  return {
+    title: `Closing date differs: Agent Runway has ${dayLabel(dealDay)}, the email says ${dayLabel(emailDay)}`,
+    details: { field: "closing_date", inAgentRunway: dayLabel(dealDay), inEmail: dayLabel(emailDay), quote },
+  };
+}
+
 export function dealDiscrepancies(
   deal: DealForCompare,
   facts: MailUnderstanding["facts"],
@@ -87,10 +95,7 @@ export function dealDiscrepancies(
       if (f.kind !== "closing_date") continue;
       const day = calendarDay(f.value);
       if (!day || day === dealDay) continue;
-      out.push({
-        title: `Closing date differs: Agent Runway has ${dayLabel(dealDay)}, the email says ${dayLabel(day)}`,
-        details: { field: "closing_date", inAgentRunway: dayLabel(dealDay), inEmail: dayLabel(day), quote: f.quote },
-      });
+      out.push(closingDateDiffFlag(dealDay, day, f.quote));
       break;
     }
   }
@@ -139,7 +144,7 @@ export function signingFlag(
 }
 
 export type RaisableFlag = {
-  kind: "discrepancy" | "signing_link" | "unsure_match";
+  kind: "discrepancy" | "signing_link" | "unsure_match" | "condition_email";
   title: string;
   details: Record<string, unknown>;
 };
