@@ -3,8 +3,9 @@ import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { toolLabel } from "@agent-runway/core/lib/ai-activity";
-import { BRIDGE_EXCLUDED, CONFIRM_TTL_MS, bridgeToolSet, isDestructiveTool, isReadOnlyTool, listBridgeTools, needsConfirm, runBridgeTool } from "../bridge";
+import { BRIDGE_EXCLUDED, BRIDGE_NOTES, NATIVE_EQUIVALENT, CONFIRM_TTL_MS, bridgeToolSet, isDestructiveTool, isReadOnlyTool, listBridgeTools, needsConfirm, runBridgeTool } from "../bridge";
 import { createAgentTools } from "@/lib/ai/tools";
+import { readRegisteredTools } from "@/lib/mcp-server/__tests__/registry-source";
 
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({}) }));
 
@@ -17,7 +18,7 @@ describe("bridgeToolSet / listBridgeTools", () => {
     const list = await listBridgeTools(bridgeToolSet(fakeSupabase, USER));
     const names = list.map((t) => t.name);
     for (const n of BRIDGE_EXCLUDED) expect(names).not.toContain(n);
-    for (const n of ["createClient", "recordTransaction", "deleteTransaction", "logExpense", "getAIActivity", "undoAIChange", "getMorningList", "answerReceiptQuestion"]) {
+    for (const n of ["createClient", "recordTransaction", "deleteTransaction", "logExpense", "getClientSummary", "undoAIChange", "getMorningList", "answerReceiptQuestion"]) {
       expect(names).toContain(n);
     }
     expect(names.length).toBeGreaterThan(70);
@@ -26,6 +27,26 @@ describe("bridgeToolSet / listBridgeTools", () => {
   it("every excluded name is a real Flight Crew tool (no stale exclusions)", () => {
     const all = Object.keys(createAgentTools(fakeSupabase, USER));
     for (const n of BRIDGE_EXCLUDED) expect(all, n).toContain(n);
+  });
+
+  it("each duplicate points at a real connector tool, and no description names a left-out tool", async () => {
+    const native = new Set(readRegisteredTools().map((t) => t.name));
+    for (const [fc, n] of Object.entries(NATIVE_EQUIVALENT)) expect(native, `${fc} → ${n}`).toContain(n);
+    const list = await listBridgeTools(bridgeToolSet(fakeSupabase, USER));
+    const names = new Set(list.map((t) => t.name));
+    for (const key of Object.keys(BRIDGE_NOTES)) expect(names, key).toContain(key);
+    for (const note of Object.values(BRIDGE_NOTES)) {
+      for (const ref of note.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []) expect(native, ref).toContain(ref);
+    }
+    for (const t of list) {
+      for (const fc of BRIDGE_EXCLUDED) expect(t.description, `${t.name} names ${fc}`).not.toMatch(new RegExp(`\\b${fc}\\b`));
+    }
+    expect(list.find((t) => t.name === "undoAIChange")!.description).toMatch(/get_ai_activity/);
+    expect(list.find((t) => t.name === "createPipelineDeal")!.description).toMatch(/create_opportunity/);
+  });
+
+  it("no bridged description calls a pipeline row a 'pipeline deal'", async () => {
+    for (const t of await listBridgeTools(bridgeToolSet(fakeSupabase, USER))) expect(t.description, t.name).not.toMatch(/pipeline deal/i);
   });
 
   it("each listed tool has an object JSON Schema, a description and a label", async () => {

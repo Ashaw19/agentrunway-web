@@ -537,7 +537,7 @@ export async function POST(req: NextRequest) {
         if (!hasEngineData) {
           financialContext +=
             "\n\n── ACCOUNT STATE ──\n" +
-            "This user has no business activity logged yet (no closed transactions, no pipeline deals, no history, no expenses). " +
+            "This user has no business activity logged yet (no closed transactions, no potential deals, no history, no expenses). " +
             "Do not cite goal %, projections, runway score, benchmark percentile, or survival figures — those are all meaningless without data. " +
             "Welcome them, explain what Agent Runway can do for them, and guide them toward logging their first transaction or importing history.";
           throw new Error("ZERO_DATA_SKIP_ENGINES"); // jump to catch block cleanly
@@ -1162,7 +1162,7 @@ export async function POST(req: NextRequest) {
 Team Leader: ${leaderName}
 Team Avg YTD GCI: ${fmtCurrency(avgGci)}
 Team Avg Closed Deals: ${Math.round(avgDeals)}
-Team Avg Pipeline Deals: ${Math.round(avgPipeline)}
+Team Avg Potential Deals: ${Math.round(avgPipeline)}
 IMPORTANT: When comparing this agent to team averages, always reference ${leaderName} by name (not "team lead" or "your manager"). Suggest discussions with ${leaderName} when coaching opportunities arise.`;
 
         // ── T5: Team comparative insights ─────────────────────────────────
@@ -1216,9 +1216,9 @@ IMPORTANT: When comparing this agent to team averages, always reference ${leader
               .map((m) => m.agent_name?.split(" ")[0] ?? "an agent")
               .join(", ");
             financialContext += `\n\n[INACTIVE MEMBERS] ${inactiveMembers.length} of ${teamPerf.length - 1} agents ` +
-              `(${names}) have no transactions or pipeline deals yet. ` +
+              `(${names}) have no transactions or potential deals yet. ` +
               `If the topic is relevant, gently suggest the leader check in with them about getting started — ` +
-              `entering even one pipeline deal or past transaction helps unlock their dashboard insights. ` +
+              `entering even one potential deal or past transaction helps unlock their dashboard insights. ` +
               `Keep the tone encouraging, not critical.`;
           }
         }
@@ -1364,7 +1364,7 @@ When the agent's data shows any of these patterns, surface them naturally in you
 - Use the "Pace vs Annual Goal" and "Board Comparison" data provided — do NOT calculate your own pace or market position. When discussing the agent's pace, reference their position relative to the average agent on their board (the "Your Pace" metric on their dashboard). If pace vs goal is significantly negative, mention it and suggest pipeline review
 - Expense ratio above Agent Runway's target (${EXPENSE_RATIO_COPY.target}) → flag it and offer to dig into the cause
 - Stale active clients (30+ days no contact) exist → suggest Flight Control outreach sweep
-- Pipeline is thin relative to goal → recommend adding pipeline deals or outreach
+- Pipeline is thin relative to goal → recommend adding potential deals or outreach
 - Cash / survival runway in the ${RISK_LEVEL_LABEL.critical} or ${RISK_LEVEL_LABEL.warning} band (${RISK_BAND_RANGE.critical}; ${RISK_BAND_RANGE.warning}) → state the band given on the Survival line, in those words; do not editorialize or add alarmist commentary
 - If they're close to hitting their annual goal → acknowledge momentum positively
 - Tax Intelligence items tagged [MISSING DEDUCTIONS], [INSTALMENT PLANNING], [GST/HST FORECAST], [DOCUMENTATION], [FILING DEADLINE], [OVERDUE FILING], etc. → surface these naturally when discussing finances, taxes, or expenses. Don't dump all at once — weave them in when contextually relevant.

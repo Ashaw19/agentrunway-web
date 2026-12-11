@@ -133,7 +133,7 @@ describe("performance tools: a month is the Atlantic month", () => {
     expect(out).toContain("1 meeting");
     expect(out).toContain("1 text");
     expect(out).not.toContain("1 call");
-    expect(out).toContain("**New Pipeline Deals**: 1 added — $300000.00 total value");
+    expect(out).toContain("**New Potential Deals**: 1 added — $300000.00 total value");
   });
 
   it("comparePerformance: October has two activities and September one", async () => {
