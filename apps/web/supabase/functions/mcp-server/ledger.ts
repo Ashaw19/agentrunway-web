@@ -29,6 +29,12 @@ type Row = Record<string, unknown>;
 /** Most rows saved for one tool call (a bulk confirm stays one step). */
 export const MAX_LEDGER_ROWS_PER_CALL = 500;
 
+/** Longest the answer waits for its AI activity rows to save. */
+export const LEDGER_SAVE_TIMEOUT_MS = 3000;
+
+export const TOO_MANY_NOTE =
+  "Too many records changed in this one step to undo them all here, so undo isn't offered.";
+
 export const PIPELINE_STEP_NOTE =
   "Undo isn't offered for this step: it also changed linked records in the same step. Change it back on the Pipeline page.";
 
@@ -75,11 +81,13 @@ export interface ConnectorLedger {
 export function createConnectorLedger(opts: { base?: typeof fetch; newId?: () => string } = {}): ConnectorLedger {
   let ctx: WriteCaptureContext | undefined;
   let rows: AiRunWriteInsert[] = [];
+  let truncated = false;
   const newId = opts.newId ?? (() => crypto.randomUUID());
   const fetchFn = createCaptureFetch({
     getContext: () => ctx,
     record: (r) => {
       const room = MAX_LEDGER_ROWS_PER_CALL - rows.length;
+      if (r.length > room) truncated = true;
       if (room > 0) rows.push(...r.slice(0, room));
     },
     runIdFor: () => null,
@@ -90,12 +98,18 @@ export function createConnectorLedger(opts: { base?: typeof fetch; newId?: () =>
     fetch: fetchFn,
     begin: (userId, toolName) => {
       rows = [];
+      truncated = false;
       ctx = { userId, toolName: toolName.slice(0, 80), toolCallId: newId(), requestId: null, source: "mcp", seq: 0 };
     },
     end: () => {
       ctx = undefined;
-      const out = rows;
+      // Past the cap only part of the call is on the record: Undo would put
+      // back part of it, so it isn't offered for any of it.
+      const out = truncated
+        ? rows.map((r) => ({ ...r, irreversible_reason: r.irreversible_reason ?? TOO_MANY_NOTE }))
+        : rows;
       rows = [];
+      truncated = false;
       return out;
     },
   };
@@ -110,11 +124,21 @@ interface LedgerWriter {
 
 /** Save a tool call's rows. Never throws: a failed save is logged, not the tool's problem. */
 export async function saveLedgerRows(writer: LedgerWriter | null, rows: AiRunWriteInsert[]): Promise<void> {
-  if (!writer || rows.length === 0) return;
+  if (rows.length === 0) return;
+  if (!writer) {
+    console.warn("[mcp-server] ai_run_writes not saved: no service role key");
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const { error } = await writer.from("ai_run_writes").insert(rows);
+    const timeout = new Promise<{ error: { code?: string; message?: string } }>((resolve) => {
+      timer = setTimeout(() => resolve({ error: { code: "timeout", message: "save took too long" } }), LEDGER_SAVE_TIMEOUT_MS);
+    });
+    const { error } = await Promise.race([writer.from("ai_run_writes").insert(rows), timeout]);
     if (error) console.warn("[mcp-server] ai_run_writes insert failed:", error.code ?? "", error.message ?? "");
   } catch (err) {
     console.warn("[mcp-server] ai_run_writes insert threw:", err instanceof Error ? err.name : "unknown");
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }

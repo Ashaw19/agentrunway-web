@@ -215,6 +215,11 @@ export const UNDO_TABLES: ReadonlySet<string> = new Set([
   "receipt_expenses",
   "recurring_expenses",
   "referrals",
+  // Referral opportunities (Claude connector's create_opportunity): own-row
+  // RLS for every command, no trigger, and no table points at them (their
+  // own links to clients, listings and pipeline rows are ON DELETE SET NULL
+  // from this side), so undoing an insert or update puts back exactly the row.
+  "referral_opportunities",
   "t2125_cca_assets",
   "transactions",
   "user_settings",
@@ -568,6 +573,7 @@ const TABLE_LABELS: Readonly<Record<string, [singular: string, plural: string]>>
   filed_receipts: ["filed receipt", "filed receipts"],
   recurring_expenses: ["recurring expense", "recurring expenses"],
   referrals: ["referral", "referrals"],
+  referral_opportunities: ["referral opportunity", "referral opportunities"],
   t2125_cca_assets: ["CCA asset", "CCA assets"],
   client_email_consents: ["consent record", "consent records"],
   vehicles: ["vehicle", "vehicles"],

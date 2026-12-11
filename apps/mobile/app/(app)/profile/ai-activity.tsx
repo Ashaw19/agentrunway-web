@@ -111,7 +111,13 @@ export default function AiActivityScreen() {
   };
 
   const sourceLabel = (s: AIActionView["source"]) =>
-    s === "approval" ? t("aiActivity.afterApproval") : s === "chat" ? t("aiActivity.inChat") : "";
+    s === "approval"
+      ? t("aiActivity.afterApproval")
+      : s === "chat"
+        ? t("aiActivity.inChat")
+        : s === "mcp"
+          ? t("aiActivity.fromConnector")
+          : "";
 
   return (
     <ScrollView

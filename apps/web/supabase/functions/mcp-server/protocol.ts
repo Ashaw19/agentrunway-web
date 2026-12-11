@@ -216,6 +216,7 @@ export async function handleRpcMessage(
           isError = true;
           throw handlerErr;
         } finally {
+          const latencyMs = Date.now() - t0;
           try {
             await toolCall?.end();
           } catch {
@@ -224,7 +225,7 @@ export async function handleRpcMessage(
           // Fire-and-forget usage logging — never block the response.
           logger
             .from("mcp_events")
-            .insert({ user_id: userId, tool_name: toolName!, latency_ms: Date.now() - t0, is_error: isError })
+            .insert({ user_id: userId, tool_name: toolName!, latency_ms: latencyMs, is_error: isError })
             .then(({ error: logErr }: { error: unknown }) => {
               if (logErr) {
                 console.warn(

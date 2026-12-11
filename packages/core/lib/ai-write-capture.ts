@@ -650,6 +650,9 @@ async function captureUpsert(
 
 // ── Database functions that write ───────────────────────────────────────────
 
+/** PostgREST's code for a function's own RAISE EXCEPTION. */
+export const RPC_REFUSAL_CODE = "P0001";
+
 /** The function a request calls, or null when it isn't an RPC POST. */
 export function rpcNameOf(input: RequestInfo | URL, init?: RequestInit): string | null {
   const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
@@ -688,9 +691,19 @@ async function captureRpc(
   };
   const readable = keys.length > 0 && keys.length <= MAX_CAPTURED_ROWS;
   const before = readable ? await selectByKeys(base, plan, keys) : null;
-  const res = await base(input, init);
+  let res: Response;
+  try {
+    res = await base(input, init);
+  } catch (err) {
+    const cls = errorClass(err);
+    env.record([failedWrite(ctx, plan, seq, cls === "TypeError" ? "network" : cls === "AbortError" ? "aborted" : cls, env)]);
+    throw err;
+  }
   if (!res.ok) {
-    env.record([failedWrite(ctx, plan, seq, await errorCode(res), env)]);
+    // A function's own refusal (RAISE EXCEPTION, P0001: "already promoted",
+    // "invalid stage") wrote nothing and isn't a broken write path.
+    const code = await errorCode(res);
+    if (code !== RPC_REFUSAL_CODE) env.record([failedWrite(ctx, plan, seq, code, env)]);
     return res;
   }
   try {
@@ -711,11 +724,9 @@ async function captureRpc(
     for (const [k, row] of a) {
       if (k !== null && !b.has(k)) entries.push({ table, action: "insert", rowId: k, before: null, after: row });
     }
-    env.record(
-      entries.length
-        ? rpcWriteRows(ctx, seq, env.runIdFor(ctx), entries, spec.note)
-        : [{ ...uncapturedWrite(ctx, plan, seq, env), action: "update", irreversible_reason: spec.note.slice(0, 300) }],
-    );
+    // Read before and after and nothing moved (a refused match, flags already
+    // set): nothing happened, so nothing goes on the record.
+    if (entries.length) env.record(rpcWriteRows(ctx, seq, env.runIdFor(ctx), entries, spec.note));
   } catch {
     // capture only
   }

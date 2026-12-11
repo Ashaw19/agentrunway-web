@@ -191,14 +191,83 @@ describe("createConnectorLedger", () => {
     expect(rest.calls).toHaveLength(1);
   });
 
-  it("a step that changed nothing it can read is still on the record, not undoable", async () => {
-    const rest = fakeRest({ pipeline_deals: [] });
+  it("a step that changed nothing goes on no record", async () => {
+    const rest = fakeRest({ pipeline_deals: [{ id: "d1", stage: "lead" }] });
     const ledger = createConnectorLedger({ base: rest.fetchFn });
     ledger.begin(USER, "advance_buyer_prospect_stage");
     await rpc(ledger.fetch, "fn_advance_buyer_stage", { p_deal_id: "gone", p_stage: "showing" });
+    expect(ledger.end()).toEqual([]);
+  });
+
+  it("a step whose rows can't be named is on the record, not undoable", async () => {
+    const rest = fakeRest({ pipeline_deals: [] });
+    const ledger = createConnectorLedger({ base: rest.fetchFn });
+    ledger.begin(USER, "advance_buyer_prospect_stage");
+    await rpc(ledger.fetch, "fn_advance_buyer_stage", { p_stage: "showing" });
     const rows = ledger.end();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ table_name: "pipeline_deals", row_id: null, before_image: null, irreversible_reason: PIPELINE_STEP_NOTE });
+  });
+
+  it("a function's own refusal isn't recorded as a failed write", async () => {
+    const rest = fakeRest({ pipeline_deals: [{ id: "d1", stage: "lead" }] });
+    const ledger = createConnectorLedger({
+      base: async (input, init) =>
+        String(input).includes("/rpc/")
+          ? new Response(JSON.stringify({ code: "P0001", message: "already promoted" }), { status: 400 })
+          : rest.fetchFn(input, init),
+    });
+    ledger.begin(USER, "advance_buyer_prospect_stage");
+    const res = await rpc(ledger.fetch, "fn_advance_buyer_stage", { p_deal_id: "d1", p_stage: "showing" });
+    expect(res.status).toBe(400);
+    expect(ledger.end()).toEqual([]);
+  });
+
+  it("any other refusal is on the record as a failed write", async () => {
+    const rest = fakeRest({ pipeline_deals: [{ id: "d1", stage: "lead" }] });
+    const ledger = createConnectorLedger({
+      base: async (input, init) =>
+        String(input).includes("/rpc/")
+          ? new Response(JSON.stringify({ code: "42501", message: "denied" }), { status: 403 })
+          : rest.fetchFn(input, init),
+    });
+    ledger.begin(USER, "advance_buyer_prospect_stage");
+    await rpc(ledger.fetch, "fn_advance_buyer_stage", { p_deal_id: "d1", p_stage: "showing" });
+    expect(ledger.end()).toMatchObject([{ outcome: "error", error_class: "42501", table_name: "pipeline_deals" }]);
+  });
+
+  it("a step that throws (network) is on the record and still throws", async () => {
+    const rest = fakeRest({ pipeline_deals: [{ id: "d1", stage: "lead" }] });
+    const ledger = createConnectorLedger({
+      base: async (input, init) => {
+        if (String(input).includes("/rpc/")) throw new TypeError("fetch failed");
+        return rest.fetchFn(input, init);
+      },
+    });
+    ledger.begin(USER, "advance_buyer_prospect_stage");
+    await expect(rpc(ledger.fetch, "fn_advance_buyer_stage", { p_deal_id: "d1", p_stage: "x" })).rejects.toThrow("fetch failed");
+    expect(ledger.end()).toMatchObject([{ outcome: "error", error_class: "network" }]);
+  });
+
+  it("past the per-call cap, none of the call is offered for undo", async () => {
+    const many = Array.from({ length: 520 }, (_, i) => ({ id: `d${i}`, stage: "lead" }));
+    const rest = fakeRest({ pipeline_deals: many });
+    const ledger = createConnectorLedger({ base: rest.fetchFn });
+    ledger.begin(USER, "x");
+    for (let i = 0; i < 6; i++) {
+      const ids = many.slice(i * 90, i * 90 + 90).map((r) => `"${r.id}"`).join(",");
+      await ledger.fetch(`${BASE}/pipeline_deals?id=in.(${ids})`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ stage: "showing" }),
+      });
+    }
+    const rows = ledger.end();
+    expect(rows).toHaveLength(500);
+    expect(rows.every((r) => typeof r.irreversible_reason === "string" && r.irreversible_reason.length > 0)).toBe(true);
+    ledger.begin(USER, "y");
+    await patch(ledger.fetch, "pipeline_deals", "d0", { stage: "offer" });
+    expect(ledger.end()[0].irreversible_reason).toBeNull();
   });
 
   it("names a table and keys for every database function a connector tool writes through", () => {
@@ -221,6 +290,18 @@ describe("saveLedgerRows", () => {
     await saveLedgerRows({ from }, [row]);
     expect(from).toHaveBeenCalledWith("ai_run_writes");
     expect(insert).toHaveBeenCalledWith([row]);
+  });
+
+  it("stops waiting after the timeout", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const insert = vi.fn(() => new Promise<{ error: null }>(() => {}));
+    const done = saveLedgerRows({ from: () => ({ insert }) }, [row]);
+    await vi.advanceTimersByTimeAsync(3000);
+    await expect(done).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+    vi.useRealTimers();
   });
 
   it("never throws, and skips an empty list or a missing writer", async () => {

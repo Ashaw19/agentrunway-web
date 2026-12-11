@@ -127,7 +127,10 @@ Deno.serve(async (req: Request) => {
       begin: (toolName) => ledger.begin(user.id, toolName),
       // Saved before the answer goes back, so AI activity shows the change
       // as soon as Claude says it's done. Only the service role writes the ledger.
-      end: () => saveLedgerRows(ledgerWriter(), ledger.end()),
+      end: () => {
+        const rows = ledger.end();
+        return saveLedgerRows(rows.length ? ledgerWriter() : null, rows);
+      },
     },
   );
 

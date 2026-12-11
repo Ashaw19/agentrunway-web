@@ -343,6 +343,7 @@
     "emptyTitle": "Aucune modification aujourd'hui",
     "emptySubtitle": "Flight Crew n'a modifié aucun de vos dossiers aujourd'hui. La page Activité de l'IA sur le Web montre les 30 derniers jours.",
     "inChat": "dans le clavardage",
+    "fromConnector": "par le connecteur",
     "afterApproval": "après votre approbation",
     "footnote": "Annuler remet en place tout ce qu'une modification a écrit, ensemble, ou rien si un dossier a changé depuis. Un dossier supprimé par Flight Crew alors que d'autres dossiers y étaient liés ne peut pas être rétabli. Les 30 derniers jours et chaque appel à l'IA sont sur le Web : Paramètres → Activité de l'IA.",
     "deletesClientWarning": "Cela supprime le client et ne peut pas être annulé. Son profil, ses notes et son historique d'activités sont supprimés aussi.",
