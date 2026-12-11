@@ -169,8 +169,8 @@ export default function McpPage() {
             <div className="rounded-xl border border-slate-800 bg-slate-900 p-6">
               <div className="mb-4 flex items-center gap-2 text-sm text-slate-400">
                 <Lock className="h-4 w-4" />
-                Streamable HTTP &middot; Bearer Token Auth &middot; MCP
-                2024-11-05
+                Streamable HTTP &middot; OAuth 2.1 sign-in &middot; MCP
+                2024-11-05 to 2025-11-25
               </div>
               <div className="rounded-lg bg-slate-950 p-4 font-mono text-sm text-slate-300">
                 <div className="mb-1 text-slate-500">

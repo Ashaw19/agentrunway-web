@@ -16,12 +16,31 @@
  * tools/call / notifications / unknown-method — without spinning up a Deno
  * edge runtime or a real Supabase connection.
  *
- * Protocol: MCP 2024-11-05 (PROTOCOL_VERSION). Do NOT bump here — the version
- * string is intentionally pinned and duplicated in app/mcp/page.tsx and the
- * registry-submission docs; a coordinated bump is a separate (deferred) task.
+ * Protocol: the version a client asks for in `initialize`, when it is one of
+ * SUPPORTED_PROTOCOL_VERSIONS (negotiateProtocolVersion). The server only
+ * offers tools, over plain JSON responses, which every listed version allows.
+ * claude.ai's custom connectors (and Claude Duet through them) speak
+ * 2025-03-26 or later; older clients still get 2024-11-05.
  */
 
+/** Answered when a client sends no version at all (the server's first version). */
 export const PROTOCOL_VERSION = "2024-11-05";
+
+/** Newest first. */
+export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
+
+/**
+ * The version to answer `initialize` with: the client's, when this server
+ * supports it; the newest supported one when the client asks for another; the
+ * original 2024-11-05 when it sends none.
+ */
+export function negotiateProtocolVersion(params: unknown): string {
+  const requested = (params as { protocolVersion?: unknown } | null | undefined)?.protocolVersion;
+  if (typeof requested !== "string" || requested === "") return PROTOCOL_VERSION;
+  return (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
+    ? requested
+    : SUPPORTED_PROTOCOL_VERSIONS[0];
+}
 
 // ── JSON-RPC types ───────────────────────────────────────────────────────────
 
@@ -125,7 +144,7 @@ export async function handleRpcMessage(
             jsonrpc: "2.0",
             id,
             result: {
-              protocolVersion: PROTOCOL_VERSION,
+              protocolVersion: negotiateProtocolVersion(params),
               capabilities: { tools: {} },
               serverInfo: { name: "Agent Runway", version: "1.0.0" },
             },

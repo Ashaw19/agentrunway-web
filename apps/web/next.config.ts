@@ -47,7 +47,9 @@ const CSP = [
   "font-src 'self' data:",
   "object-src 'none'",
   "base-uri 'self'",
-  "form-action 'self'",
+  // Claude's connector callback: "Allow" on /oauth/consent hands the browser
+  // back to Claude after a form post (lib/oauth/consent-rules.ts).
+  "form-action 'self' https://claude.ai https://claude.com",
   "frame-ancestors 'none'",
 ].join("; ");
 
