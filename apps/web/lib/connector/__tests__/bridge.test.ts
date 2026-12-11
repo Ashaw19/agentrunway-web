@@ -58,7 +58,7 @@ describe("runBridgeTool", () => {
     boom: tool({
       description: "Throws",
       inputSchema: z.object({}),
-      execute: async () => {
+      execute: async (): Promise<string> => {
         throw new Error("column secret_internal does not exist");
       },
     }),

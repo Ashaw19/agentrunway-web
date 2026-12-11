@@ -21,7 +21,7 @@ export function getAiActivityTools(supabase: SupabaseClient, userId: string): Mc
     {
       name: "get_ai_activity",
       description:
-        "What Agent Runway's in-app AI (Flight Crew) changed in the agent's records, each change with its time and whether it can still be undone in the app, plus the AI calls that ran (count, failures, estimated cost by feature). Never includes prompts or replies. Undo is done in the app (AI activity page, iPhone app, or Flight Crew chat).",
+        "What Agent Runway's AI changed in the agent's records (Flight Crew, the email assistant, and Claude through this connector), each change with its time and whether it can still be undone in the app, plus the AI calls that ran (count, failures, estimated cost by feature). Never includes prompts or replies. To undo a change, get its toolCallId from getAIActivity, then call undoAIChange; Undo is also on the app's AI activity page.",
       inputSchema: {
         type: "object",
         properties: {
