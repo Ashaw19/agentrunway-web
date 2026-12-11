@@ -19,6 +19,10 @@ export interface MailReviewItem {
   error: string | null;
   /** Acting on this email failed three times. */
   applyFailed: boolean;
+  /** Reply draft state, its Outlook link, and when Andrew replied. */
+  draftState: string;
+  draftWebLink: string | null;
+  repliedAt: string | null;
   understanding: MailUnderstanding | null;
   /** Display names resolved server-side from the ids in the understanding. */
   names: {
@@ -26,6 +30,17 @@ export interface MailReviewItem {
     workContact: { name: string; role: string } | null;
     deal: string | null;
   };
+}
+
+/** What to show about a reply: "Replied", "Reply drafted" (linked only for https), or nothing. */
+export function replyStatus(
+  item: Pick<MailReviewItem, "draftState" | "draftWebLink" | "repliedAt">,
+): { kind: "replied" } | { kind: "drafted"; href: string | null } | null {
+  if (item.repliedAt) return { kind: "replied" };
+  if (item.draftState === "created") {
+    return { kind: "drafted", href: item.draftWebLink?.startsWith("https://") ? item.draftWebLink : null };
+  }
+  return null;
 }
 
 const SKIP_REASONS: Record<string, string> = {

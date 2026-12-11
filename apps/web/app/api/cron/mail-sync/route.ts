@@ -12,8 +12,11 @@
  * acted on (lib/mail/apply-message.ts), which writes timeline entries, notes,
  * tasks, new clients, closing-date changes, deal flags, filed documents and
  * receipt expenses, each recorded in the ai ledger. Only mail that arrived
- * after the sync began is acted on. Nothing is sent: no reply, draft or
- * calendar call. A refreshed Outlook token is also saved.
+ * after the sync began is acted on. A refreshed Outlook token is also saved.
+ *
+ * Then (lib/mail/drafts-alerts.ts) reply drafts are saved to Outlook Drafts
+ * (never sent) and phone alerts are created, and removed when Andrew replies.
+ * Nothing is ever sent.
  *
  * Always writes heartbeat cron:mail-sync (routine-heartbeats, 00191): "error"
  * when a token failed or the run had errors and stored and understood nothing
@@ -32,7 +35,10 @@ import { applyReceipt } from "@/lib/mail/apply-receipt";
 import { readDealDocument } from "@/lib/deals/document-reader";
 import { runDocumentReading, supabaseDownload } from "@/lib/deals/read-documents";
 import { sendConditionAlerts } from "@/lib/deals/condition-alerts";
-import { createAlert } from "@/lib/microsoft/alert-calendar";
+import { createAlert, deleteAlert } from "@/lib/microsoft/alert-calendar";
+import { createReplyDraft, findDraftInConversation } from "@/lib/microsoft/mail-client";
+import { runDraftsAndAlerts } from "@/lib/mail/drafts-alerts";
+import { draftsAlertsNote } from "@/lib/mail/drafts-alerts-note";
 import { mailSyncOutcome, runMailSync, supabaseMailSyncDb, type MailSyncConnection } from "@/lib/mail/sync";
 
 export const runtime = "nodejs";
@@ -128,6 +134,23 @@ export async function POST(req: NextRequest) {
       alertsNote = ", condition alerts failed";
     }
 
+    let draftsNote: string;
+    try {
+      const da = await runDraftsAndAlerts(
+        {
+          admin: db,
+          now: () => new Date(),
+          tokenForUser,
+          graph: { createReplyDraft, findDraftInConversation, createAlert, deleteAlert },
+        },
+        { deadlineMs },
+      );
+      draftsNote = draftsAlertsNote(da);
+    } catch (err) {
+      console.error("[mail-sync] drafts and alerts failed:", err instanceof Error ? err.message : "unknown");
+      draftsNote = draftsAlertsNote(null);
+    }
+
     const note =
       `${result.partial ? "partial: " : ""}${result.users} accounts, ${result.stored} stored, ` +
       `${result.skipped} skipped, ${result.understood} understood, ${result.errors} errors` +
@@ -135,7 +158,8 @@ export async function POST(req: NextRequest) {
       `${result.tokenFailures ? `, ${result.tokenFailures} token failures` : ""}` +
       `${result.capped ? `, ${result.capped} at daily cap` : ""}` +
       docsNote +
-      alertsNote;
+      alertsNote +
+      draftsNote;
     const outcome = docsAllFailed ? "error" : mailSyncOutcome(result);
     await writeHeartbeat(ROUTINE_ID, outcome, note, db);
     return NextResponse.json({ ok: true, ...result });

@@ -136,3 +136,29 @@ describe("flagView", () => {
     expect(flagView("discrepancy", { quote: "  " }).quote).toBeNull();
   });
 });
+
+import { replyStatus } from "../mail/review-display";
+
+describe("replyStatus", () => {
+  it("is nothing without a draft or reply", () => {
+    expect(replyStatus({ draftState: "none", draftWebLink: null, repliedAt: null })).toBeNull();
+    expect(replyStatus({ draftState: "failed", draftWebLink: "https://x.test/d", repliedAt: null })).toBeNull();
+  });
+  it("links a created draft only to an https address", () => {
+    expect(replyStatus({ draftState: "created", draftWebLink: "https://outlook.office.com/d/1", repliedAt: null })).toEqual({
+      kind: "drafted",
+      href: "https://outlook.office.com/d/1",
+    });
+    expect(replyStatus({ draftState: "created", draftWebLink: "javascript:alert(1)", repliedAt: null })).toEqual({
+      kind: "drafted",
+      href: null,
+    });
+    expect(replyStatus({ draftState: "created", draftWebLink: null, repliedAt: null })).toEqual({ kind: "drafted", href: null });
+  });
+  it("says replied when a reply is recorded", () => {
+    expect(replyStatus({ draftState: "created", draftWebLink: "https://a.test/d", repliedAt: "2026-12-12T10:00:00Z" })).toEqual({
+      kind: "replied",
+    });
+    expect(replyStatus({ draftState: "none", draftWebLink: null, repliedAt: "2026-12-12T10:00:00Z" })).toEqual({ kind: "replied" });
+  });
+});
