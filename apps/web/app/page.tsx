@@ -534,7 +534,7 @@ export default async function Home() {
         {/* ════════════════════════════════════════════════════════
             FEATURES
         ════════════════════════════════════════════════════════ */}
-        <section id="features" className="relative px-6 py-16 sm:px-10" style={{ background: "#010D1F" }}>
+        <section id="features" className="relative overflow-x-clip px-6 py-16 sm:px-10" style={{ background: "#010D1F" }}>
           {/* Subtle section orb */}
           <div className="pointer-events-none absolute left-1/2 top-0 h-96 w-96 -translate-x-1/2 rounded-full bg-violet-500/20 blur-[100px]" />
 
@@ -665,7 +665,7 @@ export default async function Home() {
         {/* ════════════════════════════════════════════════════════
             FLIGHT CREW IN ACTION
         ════════════════════════════════════════════════════════ */}
-        <section className="relative px-6 py-16 sm:px-10" style={{ background: "#010D1F" }}>
+        <section className="relative overflow-x-clip px-6 py-16 sm:px-10" style={{ background: "#010D1F" }}>
           <div className="pointer-events-none absolute left-1/2 top-0 h-96 w-96 -translate-x-1/2 rounded-full bg-cyan-500/15 blur-[120px]" />
           <div className="relative mx-auto max-w-6xl">
             <ScrollRevealSection className="mb-12 text-center">
