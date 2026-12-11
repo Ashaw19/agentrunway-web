@@ -373,6 +373,7 @@
     "emptyTitle": "Nothing changed today",
     "emptySubtitle": "Flight Crew hasn't changed any of your records today. The web's AI activity page shows the last 30 days.",
     "inChat": "in chat",
+    "fromConnector": "from the connector",
     "afterApproval": "after you approved it",
     "footnote": "Undo puts back everything one change wrote, together, or nothing if a record changed since. A record Flight Crew deleted while other records linked to it can't be brought back. The last 30 days and every AI call are on the web: Settings → AI activity.",
     "deletesClientWarning": "This deletes the client and can't be undone. Their profile, notes and activity history go with them.",

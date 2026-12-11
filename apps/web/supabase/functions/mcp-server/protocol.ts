@@ -110,6 +110,17 @@ export function isNotification(message: { id?: unknown }): boolean {
 }
 
 /**
+ * Around each tool call: `begin` before the handler runs, `end` after it
+ * settles (thrown or not) and before the usage log. The connector records
+ * the call's writes on AI activity through these (ledger.ts). `end` must not
+ * throw; a failure in either never changes the tool's answer.
+ */
+export interface ToolCallHooks {
+  begin: (toolName: string) => void;
+  end: () => Promise<void>;
+}
+
+/**
  * Route a single parsed JSON-RPC message.
  *
  * Contract:
@@ -125,6 +136,7 @@ export async function handleRpcMessage(
   tools: ProtocolTool[],
   logger: UsageLogger,
   userId: string,
+  toolCall?: ToolCallHooks,
 ): Promise<RpcHandlerResult> {
   // A notification (no id) gets NO response body, regardless of method.
   if (isNotification(message)) {
@@ -194,15 +206,26 @@ export async function handleRpcMessage(
         let isError = false;
         let result: ProtocolToolResult;
         try {
+          toolCall?.begin(toolName!);
+        } catch {
+          // recording only
+        }
+        try {
           result = await tool.handler(toolArgs);
         } catch (handlerErr) {
           isError = true;
           throw handlerErr;
         } finally {
+          const latencyMs = Date.now() - t0;
+          try {
+            await toolCall?.end();
+          } catch {
+            // recording only
+          }
           // Fire-and-forget usage logging — never block the response.
           logger
             .from("mcp_events")
-            .insert({ user_id: userId, tool_name: toolName!, latency_ms: Date.now() - t0, is_error: isError })
+            .insert({ user_id: userId, tool_name: toolName!, latency_ms: latencyMs, is_error: isError })
             .then(({ error: logErr }: { error: unknown }) => {
               if (logErr) {
                 console.warn(

@@ -9,6 +9,7 @@
     "./lib/local-date": "./lib/local-date.ts",
     "./lib/filed-receipts": "./lib/filed-receipts.ts",
     "./lib/close-quarter": "./lib/close-quarter.ts",
+    "./lib/ai-write-capture": "./lib/ai-write-capture.ts",
     "./lib/client-identity": "./lib/client-identity.ts",
     "./lib/client-groups": "./lib/client-groups.ts",
     "./lib/contact-match": "./lib/contact-match.ts",

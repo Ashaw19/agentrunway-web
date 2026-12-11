@@ -22,6 +22,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { checkIsPro } from "./pro-gate.ts";
 import { isMetadataPath, protectedResourceMetadata, wwwAuthenticate } from "./auth-metadata.ts";
 import { buildToolRegistry } from "./tools/index.ts";
+import { createConnectorLedger, saveLedgerRows } from "./ledger.ts";
 import {
   handleRpcMessage,
   toHttpResponseInit,
@@ -33,6 +34,7 @@ import {
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -71,8 +73,10 @@ Deno.serve(async (req: Request) => {
   const token = authHeader.slice(7);
 
   // ── Auth: create RLS-enforced Supabase client ────────────────────────────
+  // Its fetch records what a tool call writes, for AI activity (ledger.ts).
+  const ledger = createConnectorLedger();
   const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-    global: { headers: { Authorization: `Bearer ${token}` } },
+    global: { headers: { Authorization: `Bearer ${token}` }, fetch: ledger.fetch },
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
@@ -119,6 +123,15 @@ Deno.serve(async (req: Request) => {
     tools,
     supabase as unknown as UsageLogger,
     user.id,
+    {
+      begin: (toolName) => ledger.begin(user.id, toolName),
+      // Saved before the answer goes back, so AI activity shows the change
+      // as soon as Claude says it's done. Only the service role writes the ledger.
+      end: () => {
+        const rows = ledger.end();
+        return saveLedgerRows(rows.length ? ledgerWriter() : null, rows);
+      },
+    },
   );
 
   // Notifications (no id) → 202 Accepted, empty body, no JSON-RPC envelope.
@@ -128,6 +141,14 @@ Deno.serve(async (req: Request) => {
 });
 
 // ── Helpers ────────────────────────────────────────────────────────────────
+
+/** The service-role client that saves AI activity rows (null without the key). */
+function ledgerWriter() {
+  if (!SUPABASE_SERVICE_ROLE_KEY) return null;
+  return createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+}
 
 /** 401 with the header that tells an OAuth client where to sign in. */
 function unauthorized(message: string, error?: "invalid_token"): Response {

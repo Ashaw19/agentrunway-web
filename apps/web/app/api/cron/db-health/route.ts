@@ -185,7 +185,7 @@ export async function GET(req: NextRequest) {
       anomalies.push(msg);
       console.error(`[db-health] ${msg}`);
     } else if (f.failedRuns + f.failedWrites > 0) {
-      const msg = `AI ledger, last 24h: ${f.failedRuns} failed AI calls, ${f.failedWrites} failed Flight Crew writes`;
+      const msg = `AI ledger, last 24h: ${f.failedRuns} failed AI calls, ${f.failedWrites} failed AI writes (Flight Crew and the Claude connector)`;
       anomalies.push(msg);
       console.error(`[db-health] ${msg}`);
     }
