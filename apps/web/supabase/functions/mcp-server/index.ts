@@ -7,15 +7,20 @@
  * Transport:  Streamable HTTP — manual JSON-RPC 2.0 handler
  *             (WebStandardStreamableHTTPServerTransport has a Deno
  *              subpath resolution issue; manual impl is simpler here)
- * Auth:       Bearer token: a Supabase session access token (JWT, ~1h expiry).
- *             No API keys; the OAuth server is disabled in supabase/config.toml.
+ * Auth:       Bearer token: a Supabase user access token (JWT, ~1h expiry),
+ *             either a session token or one issued by Supabase Auth's OAuth
+ *             2.1 server (claude.ai custom connectors, Claude Duet). An
+ *             unauthenticated call gets 401 + WWW-Authenticate pointing at
+ *             the protected-resource metadata (auth-metadata.ts), served on
+ *             GET <this URL>/.well-known/oauth-protected-resource. No API keys.
  * Gate:       Pro subscription or beta org membership required
- * Protocol:   MCP 2024-11-05
+ * Protocol:   negotiated, 2024-11-05 to 2025-11-25 (protocol.ts)
  * URL:        https://wlxkvnbncfzkmxzexgxt.supabase.co/functions/v1/mcp-server
  */
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { checkIsPro } from "./pro-gate.ts";
+import { isMetadataPath, protectedResourceMetadata, wwwAuthenticate } from "./auth-metadata.ts";
 import { buildToolRegistry } from "./tools/index.ts";
 import {
   handleRpcMessage,
@@ -32,8 +37,9 @@ const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, mcp-session-id",
+    "authorization, x-client-info, apikey, content-type, mcp-session-id, mcp-protocol-version, last-event-id",
   "Access-Control-Allow-Methods": "POST, GET, DELETE, OPTIONS",
+  "Access-Control-Expose-Headers": "WWW-Authenticate",
 };
 
 // ── Request handler ────────────────────────────────────────────────────────
@@ -44,6 +50,14 @@ Deno.serve(async (req: Request) => {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
+  // OAuth discovery: the protected-resource metadata is public.
+  if (req.method === "GET" && isMetadataPath(new URL(req.url).pathname)) {
+    return new Response(JSON.stringify(protectedResourceMetadata(SUPABASE_URL)), {
+      status: 200,
+      headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=300", ...CORS_HEADERS },
+    });
+  }
+
   // Only accept POST for MCP
   if (req.method !== "POST") {
     return jsonError(405, "Method not allowed.");
@@ -52,7 +66,7 @@ Deno.serve(async (req: Request) => {
   // ── Auth: extract Bearer token ───────────────────────────────────────────
   const authHeader = req.headers.get("Authorization") ?? "";
   if (!authHeader.startsWith("Bearer ")) {
-    return jsonError(401, "Missing or invalid Authorization header.");
+    return unauthorized("Missing or invalid Authorization header.");
   }
   const token = authHeader.slice(7);
 
@@ -69,7 +83,7 @@ Deno.serve(async (req: Request) => {
   } = await supabase.auth.getUser();
 
   if (userError || !user) {
-    return jsonError(401, "Unauthorized. Please reconnect your Agent Runway account.");
+    return unauthorized("Unauthorized. Please reconnect your Agent Runway account.", "invalid_token");
   }
 
   // ── Gate: Pro subscription required ──────────────────────────────────────
@@ -89,11 +103,11 @@ Deno.serve(async (req: Request) => {
     return mcpError(null, -32700, "Parse error");
   }
 
-  // NOTE: only a single JSON-RPC message is supported (no array/batch). A
-  // batched array fails the `jsonrpc !== "2.0"` guard below and returns
-  // Invalid Request — this is pre-existing behavior, unchanged here.
-  if (rpcRequest.jsonrpc !== "2.0") {
-    return mcpError(rpcRequest.id ?? null, -32600, "Invalid Request");
+  // Only a single JSON-RPC message is supported. A batch (array), null or any
+  // non-object body is answered with Invalid Request by the check below.
+  if (!rpcRequest || typeof rpcRequest !== "object" || Array.isArray(rpcRequest) || rpcRequest.jsonrpc !== "2.0") {
+    const badId = rpcRequest && typeof rpcRequest === "object" && !Array.isArray(rpcRequest) ? rpcRequest.id ?? null : null;
+    return mcpError(badId, -32600, "Invalid Request");
   }
 
   // ── MCP: build tool registry & route ─────────────────────────────────────
@@ -114,6 +128,18 @@ Deno.serve(async (req: Request) => {
 });
 
 // ── Helpers ────────────────────────────────────────────────────────────────
+
+/** 401 with the header that tells an OAuth client where to sign in. */
+function unauthorized(message: string, error?: "invalid_token"): Response {
+  return new Response(JSON.stringify({ error: message }), {
+    status: 401,
+    headers: {
+      "Content-Type": "application/json",
+      "WWW-Authenticate": wwwAuthenticate(SUPABASE_URL, error),
+      ...CORS_HEADERS,
+    },
+  });
+}
 
 function jsonError(status: number, message: string): Response {
   return new Response(JSON.stringify({ error: message }), {

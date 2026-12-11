@@ -1,167 +1,108 @@
+/**
+ * /oauth/consent: "Connect Claude to Agent Runway".
+ *
+ * Supabase Auth's OAuth server sends the browser here with an
+ * authorization_id when Claude (a claude.ai custom connector, or Claude Duet
+ * through it) asks to use Agent Runway. A signed-out visitor is sent to sign
+ * in first (the id waits in a cookie, ./remember). Only a request that
+ * returns to Claude's own callback can be allowed (lib/oauth/consent-rules.ts).
+ */
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { createClient } from "@/lib/supabase/server";
+import { AUTHORIZATION_ID_COOKIE, cleanAuthorizationId, isAllowedRedirect } from "@/lib/oauth/consent-rules";
+import { ALREADY_ALLOWED_TEXT, CONSENT_BODY, CONSENT_TITLE, NOT_CLAUDE_TEXT, appLabel, problemText } from "@/lib/oauth/consent-copy";
+import { allowConnection, refuseConnection } from "./actions";
 
-interface PageProps {
-  searchParams: Promise<{ authorization_id?: string }>;
+export const dynamic = "force-dynamic";
+export const metadata = { title: "Connect Claude | Agent Runway", robots: { index: false } };
+
+function Shell({ children, description }: { children?: React.ReactNode; description?: string }) {
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-background px-4 py-10">
+      <Card className="w-full max-w-md">
+        <CardHeader>
+          <CardTitle>{CONSENT_TITLE}</CardTitle>
+          {description && <CardDescription>{description}</CardDescription>}
+        </CardHeader>
+        {children && <CardContent className="space-y-4">{children}</CardContent>}
+      </Card>
+    </main>
+  );
 }
 
-export const metadata = {
-  title: "Authorize Access",
-};
+export default async function ConsentPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ authorization_id?: string; problem?: string }>;
+}) {
+  const params = await searchParams;
+  const problem = problemText(params.problem);
+  if (problem) return <Shell description={problem} />;
 
-export default async function OAuthConsentPage({ searchParams }: PageProps) {
-  const { authorization_id } = await searchParams;
-
-  // Must have an authorization_id to proceed
-  if (!authorization_id) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-muted/30 p-4">
-        <div className="max-w-md text-center space-y-4">
-          <h1 className="text-xl font-bold">Invalid Authorization Request</h1>
-          <p className="text-sm text-muted-foreground">
-            This link is missing required parameters. Please try connecting again from your AI
-            assistant.
-          </p>
-        </div>
-      </div>
-    );
-  }
+  const id =
+    cleanAuthorizationId(params.authorization_id) ??
+    cleanAuthorizationId((await cookies()).get(AUTHORIZATION_ID_COOKIE)?.value);
+  if (!id) return <Shell description={problemText("missing") ?? undefined} />;
 
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) redirect(`/oauth/consent/remember?authorization_id=${encodeURIComponent(id)}`);
 
-  // Not logged in — redirect to login, preserving the full consent URL
-  if (!user) {
-    redirect(
-      `/login?redirect=/oauth/consent?authorization_id=${encodeURIComponent(authorization_id)}`,
+  const details = await supabase.auth.oauth.getAuthorizationDetails(id);
+  if (details.error || !details.data) return <Shell description={problemText("expired") ?? undefined} />;
+
+  // Allowed before: Supabase answers with the hand-back address. Never follow
+  // it without a click: a link someone else started would connect their Claude.
+  if (!("authorization_id" in details.data)) {
+    if (!isAllowedRedirect(details.data.redirect_url)) return <Shell description={NOT_CLAUDE_TEXT} />;
+    return (
+      <Shell description={ALREADY_ALLOWED_TEXT}>
+        <div className="flex flex-wrap gap-3">
+          <Button asChild>
+            <a href={details.data.redirect_url}>Continue to Claude</a>
+          </Button>
+          <form action={refuseConnection}>
+            <input type="hidden" name="authorization_id" value={id} />
+            <Button type="submit" variant="outline">
+              Cancel
+            </Button>
+          </form>
+        </div>
+      </Shell>
     );
   }
 
-  // Fetch authorization details from Supabase OAuth Server
-  let appName = "An external application";
-  let scopes: string[] = ["openid", "profile", "email"];
-  let fetchError = false;
-
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const authClient = supabase.auth as any;
-    if (typeof authClient.oauth?.getAuthorizationDetails === "function") {
-      const { data, error } = await authClient.oauth.getAuthorizationDetails(authorization_id);
-      if (!error && data) {
-        appName = data.client?.name ?? appName;
-        scopes = data.scope ? data.scope.split(" ").filter(Boolean) : scopes;
-      } else {
-        fetchError = true;
-      }
-    }
-  } catch {
-    fetchError = true;
-  }
-
-  const scopeLabels: Record<string, string> = {
-    openid: "Verify your identity",
-    profile: "Read your display name",
-    email: "Read your email address",
-    phone: "Read your phone number",
-  };
+  const fromClaude = isAllowedRedirect(details.data.redirect_uri);
+  const appName = appLabel(details.data.client?.name, fromClaude);
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-muted/30 p-4">
-      <div className="w-full max-w-md rounded-2xl border bg-card shadow-lg overflow-hidden">
-        {/* Header */}
-        <div className="bg-[#070E30] px-8 py-6 text-center">
-          <p className="text-xs font-semibold tracking-widest text-[#64AAFF] uppercase mb-1">
-            Agent Runway
+    <Shell description={`${appName} is asking to use Agent Runway as ${user.email ?? "you"}.`}>
+      {fromClaude ? (
+        CONSENT_BODY.map((line) => (
+          <p key={line} className="text-sm text-muted-foreground">
+            {line}
           </p>
-          <h1 className="text-lg font-bold text-white">Authorization Request</h1>
-        </div>
-
-        {/* Body */}
-        <div className="px-8 py-6 space-y-5">
-          {fetchError && (
-            <div className="rounded-lg bg-destructive/10 border border-destructive/20 px-4 py-3 text-sm text-destructive">
-              Could not load request details. This link may have expired — please try connecting
-              again from your AI assistant.
-            </div>
-          )}
-
-          <div className="space-y-1">
-            <p className="text-sm text-muted-foreground">
-              <span className="font-semibold text-foreground">{appName}</span> is requesting access
-              to your Agent Runway account.
-            </p>
-          </div>
-
-          {/* Scope list */}
-          <div className="rounded-lg border bg-muted/40 px-4 py-3 space-y-2">
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-              This will allow it to:
-            </p>
-            <ul className="space-y-1">
-              {scopes.map((scope) => (
-                <li key={scope} className="flex items-center gap-2 text-sm">
-                  <span className="text-[#1A6EF0]">✓</span>
-                  <span>{scopeLabels[scope] ?? scope}</span>
-                </li>
-              ))}
-              <li className="flex items-center gap-2 text-sm">
-                <span className="text-[#1A6EF0]">✓</span>
-                <span>Read your Agent Runway business data, including client contact details</span>
-              </li>
-              <li className="flex items-center gap-2 text-sm">
-                <span className="text-[#1A6EF0]">✓</span>
-                <span>Create and update your pipeline opportunities, including marking them lost</span>
-              </li>
-              <li className="flex items-center gap-2 text-sm">
-                <span className="text-[#1A6EF0]">✓</span>
-                <span>Skip, snooze or stop today&apos;s suggested clients, including moving a client to the Hangar</span>
-              </li>
-              <li className="flex items-center gap-2 text-sm">
-                <span className="text-[#1A6EF0]">✓</span>
-                <span>Log trips, vehicle logbook periods and odometer readings</span>
-              </li>
-              <li className="flex items-center gap-2 text-sm">
-                <span className="text-[#1A6EF0]">✓</span>
-                <span>Confirm your imported bank and card statement lines into your expenses, and match receipts to them</span>
-              </li>
-            </ul>
-          </div>
-
-          <p className="text-xs text-muted-foreground">
-            Agent Runway can&apos;t control what the connecting application stores. To remove its
-            access later, email support@agentrunway.ca.
-          </p>
-        </div>
-
-        {/* Actions */}
-        <div className="px-8 pb-8 flex gap-3">
-          {/* Deny */}
-          <form action="/api/oauth/decision" method="POST" className="flex-1">
-            <input type="hidden" name="authorization_id" value={authorization_id} />
-            <input type="hidden" name="decision" value="deny" />
-            <button
-              type="submit"
-              className="w-full rounded-lg border px-4 py-2.5 text-sm font-medium transition-colors hover:bg-muted"
-            >
-              Deny
-            </button>
+        ))
+      ) : (
+        <p className="text-sm text-muted-foreground">{NOT_CLAUDE_TEXT}</p>
+      )}
+      <div className="flex flex-wrap gap-3">
+        {fromClaude && (
+          <form action={allowConnection}>
+            <input type="hidden" name="authorization_id" value={id} />
+            <Button type="submit">Allow</Button>
           </form>
-
-          {/* Allow */}
-          <form action="/api/oauth/decision" method="POST" className="flex-1">
-            <input type="hidden" name="authorization_id" value={authorization_id} />
-            <input type="hidden" name="decision" value="allow" />
-            <button
-              type="submit"
-              className="w-full rounded-lg bg-[#1A6EF0] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1A6EF0]/90"
-            >
-              Allow Access
-            </button>
-          </form>
-        </div>
+        )}
+        <form action={refuseConnection}>
+          <input type="hidden" name="authorization_id" value={id} />
+          <Button type="submit" variant="outline">
+            Don&apos;t allow
+          </Button>
+        </form>
       </div>
-    </div>
+    </Shell>
   );
 }
