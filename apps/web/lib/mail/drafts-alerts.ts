@@ -22,7 +22,9 @@
  * event is created. At most 30 alerts are created per user per Atlantic day
  * (sent ones, cleared ones included).
  * A Graph 429 (throttled) is not counted against a draft's or an alert's
- * three tries; it is tried again on a later run.
+ * three tries, and it ends that user's run: no more Graph calls until the
+ * next 5-minute run. A new draft (lookup, create, set text: up to ~45 s) is
+ * not started with under 50 s of the run budget left.
  * Logs carry ids and status codes only. The runner never throws.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -50,6 +52,8 @@ const DRAFT_BATCH = 10;
 const UNANSWERED_BATCH = 10;
 const OTHER_BATCH = 20;
 const LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
+/** A draft can take three 15 s Graph calls; don't start one with less left than this. */
+const DRAFT_BUDGET_MS = 50_000;
 /** A pending alert younger than this may still be mid-call in another run. */
 const RETRY_AFTER_MS = 2 * 60 * 1000;
 const ROW_LIMIT = 500;
@@ -107,6 +111,8 @@ interface Ctx {
   deadlineMs: number;
   out: DraftsAlertsResult;
   sentToday: number;
+  /** Graph answered 429: no more Graph calls for this user this run. */
+  throttled: boolean;
 }
 
 /** A database error as a thrown Error carrying only its code (messages can quote row values). */
@@ -119,15 +125,19 @@ function statusOf(err: unknown): string {
   return typeof s === "number" || typeof s === "string" ? String(s) : "no status";
 }
 
+/** Graph throttled the call: try again later without counting it as a try. */
+const throttled = (err: unknown) => (err as { status?: unknown } | null)?.status === 429;
+
 function fail(ctx: Ctx, what: string, id: string, err: unknown): void {
+  if (throttled(err)) ctx.throttled = true;
   ctx.out.errors++;
   console.warn(LOG, what, id, statusOf(err));
 }
 
-/** Graph throttled the call: try again later without counting it as a try. */
-const throttled = (err: unknown) => (err as { status?: unknown } | null)?.status === 429;
-
-const pastDeadline = (ctx: Ctx) => ctx.deps.now().getTime() > ctx.deadlineMs;
+/** Past the deadline, or Graph throttled this user: start nothing more. */
+const stopped = (ctx: Ctx) => ctx.throttled || ctx.deps.now().getTime() > ctx.deadlineMs;
+/** Enough of the run left to make a whole draft. */
+const draftTime = (ctx: Ctx) => ctx.deadlineMs - ctx.deps.now().getTime() >= DRAFT_BUDGET_MS;
 const key = (kind: AssistantAlertKind, id: string) => `${kind}:${id}`;
 const noDashes = (s: string) => s.replace(/[\u2013\u2014]/g, "-");
 
@@ -148,7 +158,7 @@ export async function runDraftsAndAlerts(
     if (error) throw dbError("mail_sync_state", error);
     for (const s of (data ?? []) as Array<{ user_id: string; started_at: string }>) {
       if (deps.now().getTime() > deadlineMs) break;
-      const ctx: Ctx = { deps, userId: s.user_id, token: "", deadlineMs, out, sentToday: 0 };
+      const ctx: Ctx = { deps, userId: s.user_id, token: "", deadlineMs, out, sentToday: 0, throttled: false };
       try {
         const token = await deps.tokenForUser(s.user_id);
         if (!token) continue;
@@ -191,7 +201,7 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
 
   const replied = await findReplied(ctx, inbox, cutoff);
   await clearReplied(ctx, replied);
-  if (pastDeadline(ctx)) return;
+  if (stopped(ctx)) return;
 
   const worthy: Worthy[] = [];
   for (const m of inbox) {
@@ -242,7 +252,7 @@ async function clearReplied(ctx: Ctx, replied: Map<string, string>): Promise<voi
   const notCleared = new Set<string>();
   for (const a of alerts.values()) {
     if (a.status !== "pending" && a.status !== "sent") continue;
-    if (pastDeadline(ctx)) return;
+    if (stopped(ctx)) return;
     try {
       if (a.status === "sent" && a.event_id) await graph.deleteAlert(ctx.token, a.event_id);
       const { data, error } = await admin
@@ -308,9 +318,9 @@ function wroteOn(iso: string): string {
 async function draftsStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, AlertRow>): Promise<void> {
   let drafted = 0;
   for (const { m, u } of rows) {
-    if (pastDeadline(ctx)) return;
+    if (stopped(ctx)) return;
     if (m.draft_state === "none" || m.draft_state === "requesting") {
-      if (drafted >= DRAFT_BATCH) continue;
+      if (drafted >= DRAFT_BATCH || !draftTime(ctx)) continue;
       drafted++;
       const state = await makeDraft(ctx, m, u.draftReply ?? "");
       if (state !== "created" && state !== "failed") continue;
@@ -331,12 +341,14 @@ async function draftsStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, AlertRow
 async function unansweredStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, AlertRow>): Promise<void> {
   let done = 0;
   for (const { m, u } of rows) {
-    if (done >= UNANSWERED_BATCH || pastDeadline(ctx)) return;
+    if (done >= UNANSWERED_BATCH || stopped(ctx)) return;
     const existing = alerts.get(key("unanswered", m.id));
     if (!alertWanted(ctx, existing)) continue;
+    const needsDraftFirst = m.draft_state === "none" || m.draft_state === "requesting";
+    if (needsDraftFirst && !draftTime(ctx)) continue;
     done++;
     // Wait for a settled draft: alert with the link once made, without it only when drafting failed.
-    if (m.draft_state === "none" || m.draft_state === "requesting") {
+    if (needsDraftFirst) {
       const state = await makeDraft(ctx, m, u.draftReply ?? "");
       if (state !== "created" && state !== "failed") continue;
     }
@@ -417,7 +429,7 @@ async function saveDraft(
  * daily cap.
  */
 async function raiseAlert(ctx: Ctx, kind: AssistantAlertKind, sourceId: string, existing: AlertRow | undefined, content: Content): Promise<void> {
-  if (ctx.sentToday >= DAILY_ALERT_CAP || pastDeadline(ctx)) return;
+  if (ctx.sentToday >= DAILY_ALERT_CAP || stopped(ctx)) return;
   const { admin, graph } = ctx.deps;
   const at = alertAt(ctx.deps.now());
   let row: AlertRow | undefined;
@@ -550,7 +562,7 @@ async function flagsAndReceipts(ctx: Ctx, startedAt: string): Promise<void> {
   ]);
   let done = 0;
   for (const item of items) {
-    if (done >= OTHER_BATCH || pastDeadline(ctx) || ctx.sentToday >= DAILY_ALERT_CAP) return;
+    if (done >= OTHER_BATCH || stopped(ctx) || ctx.sentToday >= DAILY_ALERT_CAP) return;
     const prior = existing.get(key(item.kind, item.id));
     if (!alertWanted(ctx, prior)) continue;
     done++;

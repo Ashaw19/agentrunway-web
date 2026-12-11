@@ -207,6 +207,9 @@ function setup(seed: Record<string, Row[]> = {}, start = NOW) {
   };
 }
 
+/** New inbox mail with no reply owed (so no draft), for flags to point at. */
+const flagMailRow = () => mail({ understanding: u({ replyOwed: false }) });
+
 type AlertArg = { at: Date; title: string; what: string; draftText?: string; draftWebLink?: string; arUrl?: string; transactionId?: string };
 const alertArg = (s: ReturnType<typeof setup>, i = 0) => s.graph.createAlert.mock.calls[i]![1] as AlertArg;
 
@@ -886,6 +889,134 @@ describe("runDraftsAndAlerts: flags and receipt questions", () => {
       assistant_flags: [flag()],
     });
     const out = await s.run();
+    expect(out.alerts).toBe(0);
+  });
+});
+
+describe("runDraftsAndAlerts: Graph throttling stops the user's run", () => {
+  const too = () => Object.assign(new Error("throttled"), { status: 429 });
+  const two = () => [
+    mail(),
+    mail({ id: "m2", graph_id: "g2", conversation_id: "conv-2", received_at: "2026-12-14T13:10:00.000Z" }),
+  ];
+  const flagRows = [
+    { id: "f1", user_id: USER, kind: "discrepancy", mail_message_id: "m1", status: "open", title: "Check one", created_at: "2026-12-12T15:00:00.000Z" },
+    { id: "f2", user_id: USER, kind: "discrepancy", mail_message_id: "m1", status: "open", title: "Check two", created_at: "2026-12-12T16:00:00.000Z" },
+  ];
+
+  it("a 429 from createReplyDraft: no more Graph calls for that user this run; the next run carries on", async () => {
+    const s = setup({ mail_messages: two(), assistant_flags: flagRows });
+    s.graph.createReplyDraft.mockRejectedValueOnce(too());
+    const out = await s.run();
+    expect(out).toEqual({ drafts: 0, alerts: 0, cleared: 0, errors: 1 });
+    expect(s.graph.createReplyDraft).toHaveBeenCalledTimes(1);
+    expect(s.graph.createAlert).not.toHaveBeenCalled();
+    expect(s.graph.findDraftInConversation).not.toHaveBeenCalled();
+
+    s.advance(5 * MIN);
+    const next = await s.run();
+    expect(next.drafts).toBe(2);
+    expect(next.alerts).toBe(4);
+  });
+
+  it("a 429 from findDraftInConversation stops the user's run before any draft is created", async () => {
+    const s = setup({ mail_messages: [mail({ draft_state: "requesting", draft_attempts: 1 }), two()[1]!] });
+    s.graph.findDraftInConversation.mockRejectedValueOnce(too());
+    await s.run();
+    expect(s.graph.findDraftInConversation).toHaveBeenCalledTimes(1);
+    expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
+    expect(s.graph.createAlert).not.toHaveBeenCalled();
+    expect(s.msg()).toMatchObject({ draft_state: "requesting", draft_attempts: 1 });
+  });
+
+  it("a 429 from createAlert stops the user's run", async () => {
+    const s = setup({ mail_messages: [flagMailRow()], assistant_flags: flagRows });
+    s.graph.createAlert.mockRejectedValueOnce(too());
+    const out = await s.run();
+    expect(out.alerts).toBe(0);
+    expect(s.graph.createAlert).toHaveBeenCalledTimes(1);
+    s.advance(5 * MIN);
+    const next = await s.run();
+    expect(next.alerts).toBe(2);
+  });
+
+  it("a 429 from deleteAlert while clearing stops the user's run", async () => {
+    const alertRow = (id: string, src: string, ev: string) => ({
+      id, user_id: USER, kind: "reply", source_id: src, event_id: ev, status: "sent", attempts: 1, alert_at: NOW, created_at: NOW, updated_at: NOW,
+    });
+    const s = setup({
+      mail_messages: [
+        mail({ draft_state: "created", draft_graph_id: "d1", draft_attempts: 1 }),
+        mail({ id: "m2", graph_id: "g2", conversation_id: "conv-2", draft_state: "created", draft_graph_id: "d2", draft_attempts: 1 }),
+        mail({ id: "m3", graph_id: "g3", conversation_id: "conv-3" }),
+        sent({ id: "s1", received_at: "2026-12-14T13:30:00.000Z" }),
+        sent({ id: "s2", conversation_id: "conv-2", received_at: "2026-12-14T13:30:00.000Z" }),
+      ],
+      assistant_alerts: [alertRow("a1", "m1", "e1"), alertRow("a2", "m2", "e2")],
+    });
+    s.graph.deleteAlert.mockRejectedValueOnce(too());
+    const out = await s.run();
+    expect(s.graph.deleteAlert).toHaveBeenCalledTimes(1);
+    expect(out.cleared).toBe(0);
+    expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
+    expect(s.graph.createAlert).not.toHaveBeenCalled();
+
+    s.advance(5 * MIN);
+    const next = await s.run();
+    expect(next.cleared).toBe(2);
+    expect(next.drafts).toBe(1);
+  });
+
+  it("throttling one user does not stop the next user", async () => {
+    const s = setup({
+      mail_sync_state: [
+        { user_id: USER, folder: "inbox", started_at: STARTED },
+        { user_id: "user-2", folder: "inbox", started_at: STARTED },
+      ],
+      mail_messages: [mail(), mail({ id: "u2m", user_id: "user-2", graph_id: "u2g", conversation_id: "u2c" })],
+    });
+    s.graph.createReplyDraft.mockRejectedValueOnce(too());
+    const out = await s.run();
+    expect(s.graph.createReplyDraft).toHaveBeenCalledTimes(2);
+    expect(s.graph.createReplyDraft.mock.calls[1]![1]).toBe("u2g");
+    expect(out.drafts).toBe(1);
+  });
+});
+
+describe("runDraftsAndAlerts: draft time budget", () => {
+  it("starts no new draft with under 50 seconds left, but still raises alerts for settled drafts", async () => {
+    const s = setup({
+      mail_messages: [
+        mail(),
+        mail({ id: "m2", graph_id: "g2", conversation_id: "conv-2", draft_state: "created", draft_graph_id: "d2", draft_web_link: "https://outlook.example.test/d2", draft_attempts: 1 }),
+      ],
+    });
+    const out = await s.run(Date.parse(NOW) + 49_999);
+    expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
+    expect(s.msg()).toMatchObject({ draft_state: "none", draft_attempts: 0 });
+    expect(out.alerts).toBe(1);
+    expect(alertArg(s).draftWebLink).toBe("https://outlook.example.test/d2");
+  });
+
+  it("a stale claim is not looked up in Drafts with under 50 seconds left", async () => {
+    const s = setup({ mail_messages: [mail({ draft_state: "requesting", draft_attempts: 1 })] });
+    await s.run(Date.parse(NOW) + 10_000);
+    expect(s.graph.findDraftInConversation).not.toHaveBeenCalled();
+    expect(s.msg()).toMatchObject({ draft_state: "requesting", draft_attempts: 1 });
+  });
+
+  it("drafts with exactly 50 seconds left", async () => {
+    const s = setup({ mail_messages: [mail()] });
+    const out = await s.run(Date.parse(NOW) + 50_000);
+    expect(out.drafts).toBe(1);
+  });
+
+  it("an overdue email needing a draft waits (no draft, no unanswered alert) with under 50 seconds left", async () => {
+    const THU = "2026-12-10T15:00:00.000Z";
+    const MON_NOON = "2026-12-14T16:00:00.000Z";
+    const s = setup({ mail_messages: [mail({ received_at: THU, applied_at: THU })] }, MON_NOON);
+    const out = await s.run(Date.parse(MON_NOON) + 30_000);
+    expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
     expect(out.alerts).toBe(0);
   });
 });
