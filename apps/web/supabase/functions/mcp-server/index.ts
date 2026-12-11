@@ -37,7 +37,7 @@ const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, mcp-session-id",
+    "authorization, x-client-info, apikey, content-type, mcp-session-id, mcp-protocol-version, last-event-id",
   "Access-Control-Allow-Methods": "POST, GET, DELETE, OPTIONS",
   "Access-Control-Expose-Headers": "WWW-Authenticate",
 };
@@ -106,8 +106,9 @@ Deno.serve(async (req: Request) => {
   // NOTE: only a single JSON-RPC message is supported (no array/batch). A
   // batched array fails the `jsonrpc !== "2.0"` guard below and returns
   // Invalid Request — this is pre-existing behavior, unchanged here.
-  if (rpcRequest.jsonrpc !== "2.0") {
-    return mcpError(rpcRequest.id ?? null, -32600, "Invalid Request");
+  if (!rpcRequest || typeof rpcRequest !== "object" || Array.isArray(rpcRequest) || rpcRequest.jsonrpc !== "2.0") {
+    const badId = rpcRequest && typeof rpcRequest === "object" && !Array.isArray(rpcRequest) ? rpcRequest.id ?? null : null;
+    return mcpError(badId, -32600, "Invalid Request");
   }
 
   // ── MCP: build tool registry & route ─────────────────────────────────────

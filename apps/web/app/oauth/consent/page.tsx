@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { createClient } from "@/lib/supabase/server";
 import { AUTHORIZATION_ID_COOKIE, cleanAuthorizationId, isAllowedRedirect } from "@/lib/oauth/consent-rules";
-import { CONSENT_BODY, CONSENT_TITLE, NOT_CLAUDE_TEXT, problemText } from "@/lib/oauth/consent-copy";
+import Link from "next/link";
+import { ALREADY_ALLOWED_TEXT, CONSENT_BODY, CONSENT_TITLE, NOT_CLAUDE_TEXT, appLabel, problemText } from "@/lib/oauth/consent-copy";
 import { allowConnection, refuseConnection } from "./actions";
 
 export const dynamic = "force-dynamic";
@@ -54,14 +55,26 @@ export default async function ConsentPage({
   const details = await supabase.auth.oauth.getAuthorizationDetails(id);
   if (details.error || !details.data) return <Shell description={problemText("expired") ?? undefined} />;
 
-  // Already allowed before: go straight back to Claude.
+  // Allowed before: Supabase answers with the hand-back address. Never follow
+  // it without a click: a link someone else started would connect their Claude.
   if (!("authorization_id" in details.data)) {
-    if (isAllowedRedirect(details.data.redirect_url)) redirect(details.data.redirect_url);
-    return <Shell description={NOT_CLAUDE_TEXT} />;
+    if (!isAllowedRedirect(details.data.redirect_url)) return <Shell description={NOT_CLAUDE_TEXT} />;
+    return (
+      <Shell description={ALREADY_ALLOWED_TEXT}>
+        <div className="flex flex-wrap gap-3">
+          <Button asChild>
+            <a href={details.data.redirect_url}>Continue to Claude</a>
+          </Button>
+          <Button asChild variant="outline">
+            <Link href="/dashboard">Cancel</Link>
+          </Button>
+        </div>
+      </Shell>
+    );
   }
 
   const fromClaude = isAllowedRedirect(details.data.redirect_uri);
-  const appName = details.data.client?.name?.trim() || "An app";
+  const appName = appLabel(details.data.client?.name, fromClaude);
 
   return (
     <Shell description={`${appName} is asking to use Agent Runway as ${user.email ?? "you"}.`}>

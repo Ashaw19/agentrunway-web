@@ -352,9 +352,10 @@ enabled = false
 
 # OAuth server configuration
 [auth.oauth_server]
-# Enable OAuth server functionality. On in production since 2026-12-11 so
-# claude.ai custom connectors (and Claude Duet) can sign in to the MCP server;
-# the consent page is app/oauth/consent and approves only Claude's callback.
+# Enable OAuth server functionality. Production has it on (dashboard:
+# Authentication > OAuth Server) so claude.ai custom connectors (and Claude
+# Duet) can sign in to the MCP server; the consent page is app/oauth/consent
+# and approves only Claude's callback (lib/oauth/consent-rules.ts).
 enabled = true
 # Path for OAuth consent flow UI
 authorization_url_path = "/oauth/consent"

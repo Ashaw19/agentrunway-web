@@ -44,7 +44,6 @@ const PROTECTED_PREFIXES = [
   "/social",
   "/tax",
   "/guide",
-  "/oauth",
   "/inbox",
 ];
 
