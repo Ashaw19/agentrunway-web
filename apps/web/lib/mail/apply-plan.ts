@@ -53,6 +53,7 @@ const CLOSING_DATE_WRITERS: ReadonlySet<MailUnderstanding["senderRole"]> = new S
 /** Lower-case, punctuation and company suffixes stripped, spaces collapsed. */
 export function vendorKey(vendor: string): string {
   return vendor
+    .normalize("NFC")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .split(/\s+/)
@@ -131,7 +132,7 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
         }
       }
     }
-    for (const f of dealDiscrepancies(deal, u.facts, u.senderRole)) {
+    for (const f of dealLow ? [] : dealDiscrepancies(deal, u.facts, u.senderRole)) {
       if (f.details.field === "price") flags.push({ kind: "discrepancy", ...f });
     }
   }
@@ -150,7 +151,7 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
       const doc = f.kind === "condition_fulfilled" ? "Fulfillment" : "Waiver";
       flags.push({
         kind: "condition_email",
-        title: `Email says ${f.value}. No signed ${doc} on file yet.`,
+        title: `Email says ${f.value.trim().replace(/\.+$/, "")}. No signed ${doc} on file yet.`,
         details: { kind: f.kind, value: f.value, quote: f.quote, openConditions: ctx.openConditions.map((c) => c.label) },
       });
     }
@@ -178,7 +179,7 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
     closingDate,
     flags,
     fileDocuments: !!dealRef && u.documents.length > 0,
-    linkPeople: !!dealRef && !u.contact.matchedClientId && inbox,
+    linkPeople: !!dealRef && !u.contact.matchedClientId && client?.kind !== "create" && inbox,
     receipt,
   };
 }

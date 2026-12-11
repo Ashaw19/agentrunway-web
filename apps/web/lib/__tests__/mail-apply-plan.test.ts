@@ -202,7 +202,42 @@ describe("planApply", () => {
   });
 });
 
+describe("review fixes", () => {
+  it("low deal confidence suppresses price and date discrepancy flags", () => {
+    const p = planApply(ctx({}, {
+      confidence: { contact: "high", deal: "low" },
+      facts: [{ kind: "price", value: "$410,000", quote: "price is $410,000", statesChange: false }, closing("2026-03-20", false)],
+    }));
+    expect(p.flags.map((f) => f.kind)).toEqual(["unsure_match"]);
+  });
+  it("low deal confidence blocks fill", () => {
+    const deal: DealSnapshot = { kind: "pipeline", id: "d1", expectedCloseDate: null, estimatedPrice: null };
+    expect(planApply(ctx({ deal }, { confidence: { contact: "high", deal: "low" }, facts: [closing("2026-03-20")] })).closingDate).toBeNull();
+  });
+  it("applies on a transaction snapshot", () => {
+    const deal: DealSnapshot = { kind: "transaction", id: "t1", date: "2026-03-15", salePrice: 400000 };
+    const p = planApply(ctx({ deal }, { deal: { ref: { transactionId: "t1" }, evidence: "" }, facts: [closing("2026-03-20")] }));
+    expect(p.closingDate).toEqual({ action: "apply", date: "2026-03-20", quote: "closing is now 2026-03-20" });
+  });
+  it("linkPeople is false when a client is created", () => {
+    const np = { name: "Pat Made", email: null, phone: null, company: null };
+    const p = planApply(ctx({}, { senderRole: "new_lead", contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: np } }));
+    expect(p.client?.kind).toBe("create");
+    expect(p.linkPeople).toBe(false);
+  });
+  it("condition titles: Fulfillment wording and no doubled full stop", () => {
+    const open = [{ kind: "financing", label: "Financing" }];
+    const a = planApply(ctx({ openConditions: open }, { facts: [{ kind: "condition_fulfilled", value: "inspection is fulfilled.", quote: "inspection is fulfilled.", statesChange: false }] }));
+    expect(a.flags[0]!.title).toBe("Email says inspection is fulfilled. No signed Fulfillment on file yet.");
+    const b = planApply(ctx({ openConditions: open }, { facts: [{ kind: "condition_waived", value: "financing is waived.", quote: "financing is waived.", statesChange: false }] }));
+    expect(b.flags[0]!.title).toBe("Email says financing is waived. No signed Waiver on file yet.");
+  });
+});
+
 describe("vendorKey", () => {
+  it("matches combining accents to composed", () => {
+    expect(vendorKey("Cafe\u0301 Lte\u0301e")).toBe(vendorKey("Caf\u00e9 Lt\u00e9e"));
+  });
   it("normalises", () => {
     expect(vendorKey("Staples Canada Inc.")).toBe(vendorKey("staples canada"));
     expect(vendorKey("Café Ltée")).toBe("café");
