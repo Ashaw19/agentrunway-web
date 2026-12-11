@@ -2,14 +2,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// 00201 makes public.org_agent_performance a SECURITY INVOKER view (the
+// 00211 makes public.org_agent_performance a SECURITY INVOKER view (the
 // security advisor flags definer views in the API schema). Team leaders
 // still see every member because the cross-member read lives in one
 // SECURITY DEFINER function in the non-exposed `private` schema, which
 // keeps the caller-membership filter 00159 added.
 
 const sql = readFileSync(
-  join(__dirname, "../../supabase/migrations/00201_org_agent_performance_invoker.sql"),
+  join(__dirname, "../../supabase/migrations/00211_org_agent_performance_invoker.sql"),
   "utf8",
 ).toLowerCase();
 
@@ -27,7 +27,7 @@ const fn = sql.slice(
   sql.indexOf("$$;") + 3,
 );
 
-describe("00201 org_agent_performance runs with the caller's rights", () => {
+describe("00211 org_agent_performance runs with the caller's rights", () => {
   it("recreates the view with security_invoker = true", () => {
     expect(view).toBeDefined();
     expect(view).toMatch(/with \(security_invoker = true/);
@@ -56,7 +56,7 @@ describe("00201 org_agent_performance runs with the caller's rights", () => {
   });
 });
 
-describe("00201 private.org_agent_performance_rows()", () => {
+describe("00211 private.org_agent_performance_rows()", () => {
   it("lives outside the API schema and pins search_path", () => {
     expect(fn).toContain("security definer");
     expect(fn).toContain("set search_path = ''");

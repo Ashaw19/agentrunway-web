@@ -1,4 +1,7 @@
--- 00201: org_agent_performance becomes a SECURITY INVOKER view.
+-- 00211: org_agent_performance becomes a SECURITY INVOKER view.
+-- (Applied in prod on 2026-12-10 under the name 00201_org_agent_performance_invoker,
+-- before 00201 was taken on main; renumbered here. The COMMENT below keeps the
+-- text prod has.)
 --
 -- The Supabase security advisor (2026-12-10) lists ERROR
 -- security_definer_view on public.org_agent_performance. 00113 made it run

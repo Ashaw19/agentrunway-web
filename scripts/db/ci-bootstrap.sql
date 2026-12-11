@@ -188,6 +188,21 @@ BEGIN
 END;
 $function$;
 
+-- ── 3b. auth.jwt() ──────────────────────────────────────────────────────────
+-- In real Supabase the Auth service creates auth.jwt(); the bare database
+-- image does not (CI failed on it: "function auth.jwt() does not exist"). 00211 reads it.
+-- Same body as Supabase's.
+
+create or replace function auth.jwt()
+returns jsonb
+language sql stable
+as $$
+  select coalesce(
+    nullif(current_setting('request.jwt.claim', true), ''),
+    nullif(current_setting('request.jwt.claims', true), '')
+  )::jsonb
+$$;
+
 -- ── 4. Rows migrations assume exist ─────────────────────────────────────────
 -- 00132 seeds Director Cockpit vendors against the founder's auth user and
 -- aborts if that user is missing. A placeholder user with the same email
