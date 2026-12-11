@@ -223,7 +223,6 @@ async function finishCounted(ctx: Ctx, row: Row): Promise<void> {
     const total = Number(row.total);
     const day = typeof row.receipt_date === "string" ? row.receipt_date : atlanticISODate(new Date(Date.parse(msg.received_at)));
     const recurringId = total > 0 ? await certainRecurringMatch(admin, userId, { vendor: String(row.vendor ?? ""), total, day }) : null;
-    await fileReceipt(ctx, row, msg, recurringId ? "recurring" : "already_in_ar", recurringId);
     const { error } = await admin
       .from("mail_receipts")
       .update({ decision: "business" })
@@ -232,6 +231,13 @@ async function finishCounted(ctx: Ctx, row: Row): Promise<void> {
       .eq("decision", "ask")
       .eq("decided_by", "andrew");
     if (error) throw dbError("mail_receipts answer", error);
+    // The answer has landed; the file follows. A failure here leaves it to
+    // the receipt catch-up, never a filed row on a receipt still asking.
+    try {
+      await fileReceipt(ctx, row, msg, recurringId ? "recurring" : "already_in_ar", recurringId);
+    } catch (err) {
+      console.warn(LOG, "receipt not filed yet", String(row.id), statusOf(err));
+    }
   } catch (err) {
     await release(ctx, row);
     throw err;

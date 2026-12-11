@@ -135,9 +135,19 @@ export interface ReceiptFileInput {
   vendor: string;
   graph: { getAttachmentBytes: (token: string, graphId: string, attachmentId: string) => Promise<{ bytes: Uint8Array }> };
   accessToken: () => Promise<string | null>;
+  /**
+   * When the email has an attachment that could not be read (no Outlook
+   * token, a Graph error): false (the default) returns null so a later try
+   * gets the real invoice; true settles for a PDF of the email.
+   */
+  fallbackWhenAttachmentFails?: boolean;
 }
 
-/** The receipt's attachment, else a PDF of the email; null when neither can be had. */
+/**
+ * The receipt's attachment, else (when it has none) a PDF of the email; null
+ * when neither can be had, or when an attachment exists but could not be read
+ * and fallbackWhenAttachmentFails is off.
+ */
 export async function receiptFileFor(input: ReceiptFileInput): Promise<ReceiptFile | null> {
   const att = pickAttachment(input.message.attachments);
   if (att) {
@@ -153,6 +163,7 @@ export async function receiptFileFor(input: ReceiptFileInput): Promise<ReceiptFi
     } catch (err) {
       console.warn(`[receipt-file] attachment not read for ${input.message.id}: ${err instanceof Error ? err.name : "unknown"}`);
     }
+    if (!input.fallbackWhenAttachmentFails) return null;
   }
   try {
     const { data, error } = await input.admin

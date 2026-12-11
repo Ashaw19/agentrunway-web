@@ -156,6 +156,6 @@ describe("already counted", () => {
     expect(countedInText("recurring", "QuickBooks")).toBe("Counted in your recurring expense QuickBooks");
     expect(countedInText("recurring", null)).toBe("Counted in your recurring expenses");
     expect(countedInText("already_in_ar", null)).toBe("Already in Agent Runway");
-    expect(countedInText("not_added", null)).toBe("Not added as an expense");
+    expect(countedInText("not_added", null)).toBe("Not added as an expense: its total couldn't be read");
   });
 });

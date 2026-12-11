@@ -9,11 +9,11 @@ export { isCountedIn, type CountedIn, type FiledReceiptView } from "@agent-runwa
 
 export const FILED_TITLE = "Kept for your records";
 export const FILED_DESCRIPTION =
-  "Receipts from your email that are already counted, such as the bills for your recurring expenses. They're kept here and never added again.";
+  "Receipts from your email that are kept here but not counted again as expenses, such as the bills your recurring expenses already count.";
 
 /** Why the receipt is not an expense, in plain words. */
 export function countedInText(countedIn: CountedIn, recurringName: string | null): string {
   if (countedIn === "recurring") return recurringName ? `Counted in your recurring expense ${recurringName}` : "Counted in your recurring expenses";
   if (countedIn === "already_in_ar") return "Already in Agent Runway";
-  return "Not added as an expense";
+  return "Not added as an expense: its total couldn't be read";
 }

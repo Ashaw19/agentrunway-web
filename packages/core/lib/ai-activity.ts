@@ -59,15 +59,11 @@ const TRIGGER_COLUMNS: readonly string[] = ["updated_at"];
  * Columns undo does not compare, per table: answers the user gives on a row
  * the AI made, which never make undoing that row wrong. work_contacts: whether
  * he trusts the person on closing dates (00210, the morning list's Yes / No)
- * and the timestamp the answer moves. receipt_expenses: the receipt file
- * attached later by the receipt catch-up. Without this, answering would block
+ * and the timestamp the answer moves. Without this, answering would block
  * undo of the email that saved the person.
  */
 export const UNDO_IGNORED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   work_contacts: ["confirmed_at", "trust_declined_at", "updated_at"],
-  // An emailed receipt's file attached after the expense was made (the
-  // receipt catch-up, 2026-12-11) is not an edit to the expense.
-  receipt_expenses: ["receipt_path", "updated_at"],
 };
 
 /** The row without the columns undo does not compare (UNDO_IGNORED_COLUMNS). */

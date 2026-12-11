@@ -84,6 +84,7 @@ async function storeReceipt(
   input: Pick<ReceiptExpenseInput, "admin" | "userId" | "graph" | "accessToken" | "message">,
   vendor: string,
   name: string,
+  fallbackWhenAttachmentFails = false,
 ): Promise<string | null> {
   const file = await receiptFileFor({
     admin: input.admin,
@@ -92,6 +93,7 @@ async function storeReceipt(
     vendor,
     graph: input.graph,
     accessToken: input.accessToken,
+    fallbackWhenAttachmentFails,
   });
   return file ? storeReceiptFile(input.admin, input.userId, name, file) : null;
 }
@@ -101,6 +103,7 @@ const GENERIC_WORDS: ReadonlySet<string> = new Set([
   "inc", "ltd", "limited", "corp", "corporation", "company", "canada", "canadian", "the", "and", "monthly", "annual",
   "yearly", "subscription", "plan", "bill", "billing", "payment", "invoice", "receipt", "services", "service", "online",
   "store", "shop", "account", "group", "solutions", "systems", "technologies", "international",
+  "insurance", "power", "mobile", "mobility", "wireless", "internet", "phone", "energy", "hydro", "bank", "card",
 ]);
 
 /** The distinctive words of a name: its vendor key's words of 4+ letters, generic ones left out. */
@@ -154,12 +157,19 @@ export async function fileCountedReceipt(input: {
   receipt: Row;
   countedIn: CountedIn;
   recurringExpenseId: string | null;
-}): Promise<string> {
+  /** Settle for a PDF of the email when its attachment can't be read (the catch-up's last try). */
+  fallbackWhenAttachmentFails?: boolean;
+}): Promise<string | null> {
   const { admin, userId, message, receipt: mr } = input;
   const id = deterministicId(message.graph_id, "filed", 0);
   const existing = await readOne(admin, "filed read", "filed_receipts", userId, { mail_message_id: message.id });
-  if (existing) return String(existing.id);
-  const path = await storeReceipt(input, String(mr.vendor ?? ""), `filed-${id}`);
+  if (existing) {
+    await markFiled(admin, userId, mr);
+    return String(existing.id);
+  }
+  const path = await storeReceipt(input, String(mr.vendor ?? ""), `filed-${id}`, input.fallbackWhenAttachmentFails);
+  // No file, no row: the receipt catch-up tries again later.
+  if (!path) return null;
   const total = Number(mr.total);
   const row = {
     id,
@@ -180,10 +190,22 @@ export async function fileCountedReceipt(input: {
     await recordAssistantWrites(admin, userId, message.graph_id, "receipt", [
       { table: "filed_receipts", rowId: id, action: "insert", before: null, after: data as Row },
     ]);
-    return id;
   }
-  const again = await readOne(admin, "filed read", "filed_receipts", userId, { mail_message_id: message.id });
-  return again ? String(again.id) : id;
+  await markFiled(admin, userId, mr);
+  const again = data && !error ? null : await readOne(admin, "filed read", "filed_receipts", userId, { mail_message_id: message.id });
+  return data && !error ? id : again ? String(again.id) : id;
+}
+
+/** The receipt's file is in Agent Runway: the catch-up skips it from now on. */
+async function markFiled(admin: SupabaseClient, userId: string, mr: Row): Promise<void> {
+  if (mr.id == null) return;
+  const { error } = await admin
+    .from("mail_receipts")
+    .update({ filed_at: new Date().toISOString() })
+    .eq("id", String(mr.id))
+    .eq("user_id", userId)
+    .is("filed_at", null);
+  if (error) throw fail("mail_receipts filed", error as DbError);
 }
 
 /** Whole days from one YYYY-MM-DD to another (b minus a). */
@@ -244,7 +266,13 @@ async function mayAlreadyBeInAR(
     .eq("is_active", true);
   if (recurringError) throw fail("recurring check", recurringError as DbError);
   const active = ((recurring as Row[] | null) ?? []).filter((r) => r.end_date == null || String(r.end_date) >= bill.day);
-  if (active.some((r) => vendorKey(String(r.name ?? "")) === bill.key)) {
+  const billWords = distinctiveWords(bill.key);
+  if (
+    active.some(
+      (r) => vendorKey(String(r.name ?? "")) === bill.key || [...distinctiveWords(String(r.name ?? ""))].some((w) => billWords.has(w)),
+    )
+  ) {
+    // Any amount: a price change on a recurring bill is still that bill.
     return { kind: "recurring", text: "a recurring expense for this vendor" };
   }
   if (active.some((r) => Math.abs(Number(r.amount) - bill.total) <= 0.010001)) {
@@ -369,8 +397,11 @@ export async function createReceiptExpense(
     ]);
   }
 
-  if (mr.expense_id !== expenseId) {
-    const { error } = await admin.from("mail_receipts").update({ expense_id: expenseId }).eq("id", String(mr.id)).eq("user_id", userId);
+  const filedNow = typeof expense.receipt_path === "string" && expense.receipt_path !== "" && !mr.filed_at;
+  if (mr.expense_id !== expenseId || filedNow) {
+    const patch: Row = { expense_id: expenseId };
+    if (filedNow) patch.filed_at = new Date().toISOString();
+    const { error } = await admin.from("mail_receipts").update(patch).eq("id", String(mr.id)).eq("user_id", userId);
     if (error) throw fail("mail_receipts link", error as DbError);
   }
   return { status, expenseId };

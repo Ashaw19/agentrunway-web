@@ -353,7 +353,7 @@ describe("answerReceipt", () => {
     expect(logged).not.toContain("56.5");
   });
 
-  it("no Outlook token still saves the answer; the sent alert stays, the expense keeps a PDF of the email instead of the attachment", async () => {
+  it("no Outlook token still saves the answer; the sent alert stays, the expense has no file yet (the catch-up gets the attachment later)", async () => {
     for (const tokenForUser of [vi.fn(async () => null), vi.fn(async () => { throw new Error("refresh failed"); })]) {
       const db = seed({
         assistant_alerts: [{ id: "al-1", user_id: USER, kind: "receipt_question", source_id: "rcpt-a", event_id: "ev-1", status: "sent" }],
@@ -367,7 +367,7 @@ describe("answerReceipt", () => {
       expect(t.deleteAlert).not.toHaveBeenCalled();
       expect(db.rows("assistant_alerts")[0]!.status).toBe("sent");
       expect(db.rows("receipt_expenses")).toHaveLength(1);
-      expect(String(db.rows("receipt_expenses")[0]!.receipt_path)).toMatch(/\.pdf$/);
+      expect(db.rows("receipt_expenses")[0]!.receipt_path ?? null).toBeNull();
     }
   });
 

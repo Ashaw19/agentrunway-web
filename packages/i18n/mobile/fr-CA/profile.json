@@ -400,11 +400,11 @@
   },
   "filedReceipts": {
     "title": "Conservés pour vos dossiers",
-    "description": "Les reçus de vos courriels qui sont déjà comptés, comme les factures de vos dépenses récurrentes. Ils sont gardés ici et ne sont jamais ajoutés une deuxième fois.",
+    "description": "Les reçus de vos courriels gardés ici mais pas comptés une deuxième fois comme dépenses, comme les factures que vos dépenses récurrentes comptent déjà.",
     "countedInNamed": "Compté dans votre dépense récurrente {{name}}",
     "countedInRecurring": "Compté dans vos dépenses récurrentes",
     "alreadyInAR": "Déjà dans Agent Runway",
-    "notAdded": "Pas ajouté comme dépense",
+    "notAdded": "Pas ajouté comme dépense : son total n'a pas pu être lu",
     "noTotal": "Aucun total",
     "view": "Voir le reçu"
   }

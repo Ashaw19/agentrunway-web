@@ -12,8 +12,27 @@
 -- reads their own. recurring_expense_id is a plain uuid (no foreign key), so
 -- a recurring entry can be deleted or undone without touching its proof.
 --
+-- Also: the receipts bucket accepts PDFs (it was images only, so a PDF
+-- receipt attached to an email was never stored), and mail_receipts gains
+-- filed_at / file_attempts so the receipt catch-up (lib/mail/receipt-catchup.ts)
+-- reads only receipts still to file and gives up on one after 3 tries.
+--
 -- Idempotent: safe to run twice.
 -- ============================================================================
+
+UPDATE storage.buckets
+   SET allowed_mime_types = array_append(allowed_mime_types, 'application/pdf')
+ WHERE id = 'receipts'
+   AND allowed_mime_types IS NOT NULL
+   AND NOT ('application/pdf' = ANY (allowed_mime_types));
+
+ALTER TABLE public.mail_receipts
+  ADD COLUMN IF NOT EXISTS filed_at      timestamptz NULL,
+  ADD COLUMN IF NOT EXISTS file_attempts integer     NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS mail_receipts_to_file_idx
+  ON public.mail_receipts (created_at)
+  WHERE decision = 'business' AND filed_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS public.filed_receipts (
   id                   uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -36,6 +55,8 @@ CREATE TABLE IF NOT EXISTS public.filed_receipts (
 
 CREATE INDEX IF NOT EXISTS filed_receipts_user_date_idx
   ON public.filed_receipts (user_id, receipt_date DESC);
+CREATE INDEX IF NOT EXISTS filed_receipts_mail_message_idx
+  ON public.filed_receipts (mail_message_id);
 
 ALTER TABLE public.filed_receipts ENABLE ROW LEVEL SECURITY;
 
