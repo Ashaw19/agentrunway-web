@@ -284,7 +284,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
     {
       name: "promote_opportunity",
       description:
-        "Promotes a listing appointment or a referral into a real pipeline deal via an atomic RPC. Listing appointment → seller-side pipeline deal at stage 'showing'. Referral → either a new listing appointment OR a buyer-side pipeline deal (target REQUIRED for referral). NOTE: buyer prospects are NOT promoted here — they already are pipeline deals; use advance_buyer_prospect_stage to move them forward.",
+        "Promotes a listing appointment or a referral into the pipeline as a potential deal (still not a deal: nothing has closed) via an atomic RPC. Listing appointment → seller-side pipeline deal at stage 'showing'. Referral → either a new listing appointment OR a buyer-side pipeline deal (target REQUIRED for referral). NOTE: buyer prospects are NOT promoted here — they are already potential deals in the pipeline; use advance_buyer_prospect_stage to move them forward.",
       inputSchema: {
         type: "object",
         properties: {
@@ -349,11 +349,11 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
     {
       name: "advance_buyer_prospect_stage",
       description:
-        "Advances a buyer-prospect pipeline deal to a contracted stage (offer / conditional / firm) via an atomic RPC. Once advanced past 'showing' the deal reclassifies as a converted opportunity and leaves the Opportunities section. Buyer prospects advance; they do NOT promote.",
+        "Advances a buyer prospect (a potential deal in the pipeline) to a contracted stage (offer / conditional / firm) via an atomic RPC. It stays a potential deal until it closes. Once advanced past 'showing' the deal reclassifies as a converted opportunity and leaves the Opportunities section. Buyer prospects advance; they do NOT promote.",
       inputSchema: {
         type: "object",
         properties: {
-          pipeline_deal_id: { type: "string", description: "The buyer-side pipeline deal UUID." },
+          pipeline_deal_id: { type: "string", description: "The buyer prospect's id in the pipeline (pipeline_deals UUID)." },
           stage: {
             type: "string",
             enum: ["offer", "conditional", "firm"],

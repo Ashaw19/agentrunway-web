@@ -89,7 +89,7 @@ export function getCrmTools(supabase: SupabaseClient, userId: string): McpTool[]
     {
       name: "get_client_detail",
       description:
-        "Returns detailed information for a specific client including contact info, property interest, recent activities, and linked pipeline deals.",
+        "Returns detailed information for a specific client including contact info, property interest, recent activities, and linked potential deals in the pipeline (not closed deals).",
       inputSchema: {
         type: "object",
         properties: {
