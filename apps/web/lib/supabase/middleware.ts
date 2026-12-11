@@ -48,7 +48,8 @@ const PROTECTED_PREFIXES = [
 ];
 
 /**
- * True when a request should go to the /quebec page. Cron routes never are:
+ * True when a request should go to the /quebec page. Cron routes and the
+ * connector bridge (/api/connector/) never are:
  * they answer machines, not visitors (the pg_cron mail-sync call can come
  * from a Montreal data centre), and a redirect would turn their POST into a
  * GET on a page. Other API routes stay blocked, so the phone app keeps the
@@ -62,6 +63,9 @@ export function quebecRedirectApplies(
 ): boolean {
   if (pathname === "/quebec" || pathname.startsWith("/quebec/")) return false;
   if (pathname.startsWith("/api/cron/")) return false;
+  // The Claude connector's bridge: called by the mcp-server Edge Function
+  // (Supabase, Montreal) for the signed-in user, never by a visitor.
+  if (pathname.startsWith("/api/connector/")) return false;
   return country === "CA" && region === "QC" && !hasBypass;
 }
 
