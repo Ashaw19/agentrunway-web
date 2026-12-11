@@ -20,7 +20,8 @@ interface BridgeClient {
     token: string,
     opts: { baseUrl: string; fetch?: typeof fetch },
   ) => Array<{ name: string; annotations?: Record<string, unknown>; handler: (a: unknown) => Promise<Result> }>;
-  needsBridgeList: (m: { method?: unknown; params?: unknown }, native: ReadonlySet<string>) => boolean;
+  bridgedCallName: (m: { method?: unknown; params?: unknown }, native: ReadonlySet<string>) => string | null;
+  bridgeCallTool: (name: string, token: string, opts: { baseUrl: string; fetch?: typeof fetch }) => { name: string; handler: (a: unknown) => Promise<Result> };
 }
 // Loaded by a computed path (Deno-style .ts imports; tsc doesn't follow it).
 const mod = (await import(/* @vite-ignore */ path.join(WEB_ROOT, "supabase/functions/mcp-server/bridge-client.ts"))) as BridgeClient;
@@ -118,11 +119,15 @@ describe("bridgedProtocolTools / needsBridgeList", () => {
     expect(tools[2].annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
   });
 
-  it("only tools/list and calls to names the connector lacks need the list", () => {
+  it("a call to a name the connector lacks is forwarded straight to the web app", async () => {
     const native = new Set(["get_pipeline"]);
-    expect(mod.needsBridgeList({ method: "tools/list" }, native)).toBe(true);
-    expect(mod.needsBridgeList({ method: "tools/call", params: { name: "createClient" } }, native)).toBe(true);
-    expect(mod.needsBridgeList({ method: "tools/call", params: { name: "get_pipeline" } }, native)).toBe(false);
-    expect(mod.needsBridgeList({ method: "initialize" }, native)).toBe(false);
+    expect(mod.bridgedCallName({ method: "tools/call", params: { name: "createClient" } }, native)).toBe("createClient");
+    expect(mod.bridgedCallName({ method: "tools/call", params: { name: "get_pipeline" } }, native)).toBeNull();
+    expect(mod.bridgedCallName({ method: "tools/call", params: { name: "bad name" } }, native)).toBeNull();
+    expect(mod.bridgedCallName({ method: "tools/list" }, native)).toBeNull();
+    const f = vi.fn(async () => json({ text: "ok", isError: false }));
+    const t = mod.bridgeCallTool("createClient", "tok", { baseUrl: BASE, fetch: f as unknown as typeof fetch });
+    expect(await t.handler({ name: "Pat" })).toEqual({ content: [{ type: "text", text: "ok" }] });
+    expect(JSON.parse(String((f.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({ action: "call", name: "createClient", arguments: { name: "Pat" } });
   });
 });

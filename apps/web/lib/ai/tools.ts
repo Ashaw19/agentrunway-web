@@ -202,7 +202,7 @@ import {
   STATEMENT_IMPORT_APPROVAL_TOOLS,
   createStatementImportTools,
 } from "@/lib/ai/statement-import-tools";
-import { createAssistantTools } from "@/lib/ai/assistant-tools";
+import { createAssistantTools, describeContactTrust } from "@/lib/ai/assistant-tools";
 
 /**
  * The instants bounding the Atlantic days `first` to `last` (YYYY-MM-DD), for
@@ -222,6 +222,8 @@ function atlanticDays(first: string, last: string): { from: string; to: string }
 // The Flight Crew will surface a confirmation card and wait for approval.
 // Read-only tools (search*, get*) execute automatically — no gate needed.
 export const NEEDS_APPROVAL_TOOLS = new Set([
+  // Who may move a closing date by email (lib/ai/assistant-tools.ts)
+  "answerContactTrust",
   // Client mutations
   "createClient",
   "updateClientDetails",
@@ -457,6 +459,9 @@ export const APPROVAL_DESCRIPTIONS: Record<string, (args: Record<string, unknown
   // Never the model's words: the chat route replaces this with a card built
   // from the ledger (lib/ai/undo-approval.ts). This is only the fallback.
   undoAIChange: () => "Undo a change Flight Crew made",
+  // Never the model's words: describeApproval names the person from the database.
+  answerContactTrust: (a) =>
+    a.trust === true ? "Let this person update closing dates from their emails" : "Keep this person's emailed closing-date changes as notes only",
   // Statement imports
   ...STATEMENT_IMPORT_APPROVAL_DESCRIPTIONS,
 };
@@ -484,6 +489,9 @@ export async function describeApproval(
 ): Promise<string> {
   const fn = APPROVAL_DESCRIPTIONS[toolName];
   if (!fn) return `Execute ${toolName}`;
+  if (toolName === "answerContactTrust") {
+    return describeContactTrust(userId, typeof args.contactId === "string" ? args.contactId : "", args.trust === true);
+  }
   if (!APPROVAL_NAMES_FROM_DB.has(toolName)) return fn(args);
   const clientId = typeof args.clientId === "string" ? args.clientId : "";
   const { data } = clientId

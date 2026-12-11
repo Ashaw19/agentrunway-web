@@ -25,6 +25,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 /** Drafting tools call a model; an "always" receipt answer can settle 25 receipts. */
 export const maxDuration = 60;
+// The connector waits 50 s (bridge-client.ts), inside this limit.
 
 const Body = z.discriminatedUnion("action", [
   z.object({ action: z.literal("list") }),
@@ -41,7 +42,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (!req.headers.get("authorization")?.startsWith("Bearer ")) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: NO_STORE });
   }
-  const auth = await getRequestUser(req, { fetch: ledgerFetch });
+  const auth = await getRequestUser(req, { fetch: ledgerFetch, bearerOnly: true });
   if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: NO_STORE });
   const { supabase, user } = auth;
 
@@ -71,7 +72,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   }
   const result = await runBridgeTool(tools, parsed.data.name, parsed.data.arguments ?? {}, {
     toolCallId: `connector-${crypto.randomUUID()}`,
-    undoClient: supabase,
+    supabase,
     userId: user.id,
   });
   return NextResponse.json(result, { headers: NO_STORE });

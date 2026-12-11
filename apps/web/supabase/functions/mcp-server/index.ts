@@ -23,7 +23,7 @@ import { checkIsPro } from "./pro-gate.ts";
 import { isMetadataPath, protectedResourceMetadata, wwwAuthenticate } from "./auth-metadata.ts";
 import { buildToolRegistry } from "./tools/index.ts";
 import { createConnectorLedger, saveLedgerRows } from "./ledger.ts";
-import { bridgedProtocolTools, fetchBridgeList, needsBridgeList } from "./bridge-client.ts";
+import { bridgeCallTool, bridgedCallName, bridgedProtocolTools, fetchBridgeList } from "./bridge-client.ts";
 import { appUrl } from "./lib/app-url.ts";
 import {
   handleRpcMessage,
@@ -120,13 +120,18 @@ Deno.serve(async (req: Request) => {
   // McpTool is structurally compatible with ProtocolTool (same fields the
   // router reads); cast keeps the protocol layer free of the npm: import.
   const native = buildToolRegistry(supabase, user.id, token) as unknown as ProtocolTool[];
-  // Flight Crew's tools through the web app (bridge-client.ts), fetched only
-  // when this message needs them; the connector's own always come first.
+  // Flight Crew's tools through the web app (bridge-client.ts): listed on
+  // tools/list, and a call to a name the connector lacks goes straight there.
+  // The connector's own tools always come first.
   const nativeNames = new Set(native.map((t) => t.name));
   const bridgeOpts = { baseUrl: appUrl() };
-  const tools = needsBridgeList(rpcRequest, nativeNames)
-    ? [...native, ...bridgedProtocolTools(await fetchBridgeList(token, user.id, bridgeOpts), nativeNames, token, bridgeOpts)]
-    : native;
+  const forwarded = bridgedCallName(rpcRequest, nativeNames);
+  const tools =
+    rpcRequest.method === "tools/list"
+      ? [...native, ...bridgedProtocolTools(await fetchBridgeList(token, user.id, bridgeOpts), nativeNames, token, bridgeOpts)]
+      : forwarded
+        ? [...native, bridgeCallTool(forwarded, token, bridgeOpts)]
+        : native;
   const handled = await handleRpcMessage(
     rpcRequest,
     tools,

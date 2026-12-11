@@ -30,11 +30,12 @@ export interface RequestUser {
  */
 export async function getRequestUser(
   req: Request,
-  opts?: { fetch?: typeof fetch },
+  opts?: { fetch?: typeof fetch; bearerOnly?: boolean },
 ): Promise<RequestUser | null> {
-  const cookieClient = await createClient(opts);
-  const { data: { user: cookieUser } } = await cookieClient.auth.getUser();
-  if (cookieUser) {
+  // bearerOnly: a server-to-server route (the connector bridge) never takes a browser session.
+  const cookieClient = opts?.bearerOnly ? null : await createClient({ fetch: opts?.fetch });
+  const cookieUser = cookieClient ? (await cookieClient.auth.getUser()).data.user : null;
+  if (cookieClient && cookieUser) {
     // The @supabase/ssr cookie client and the supabase-js client share the
     // query surface (.from / .rpc / .auth); routes take the broader type.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

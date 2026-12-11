@@ -11,13 +11,15 @@
  * - The list is fetched once per user per isolate for 5 minutes. When the web
  *   app can't be reached it is empty: the connector's own tools still work.
  * - A connector tool always wins a name clash.
- * - A call waits up to 55 seconds for its answer.
+ * - A call to a name the connector lacks goes straight to the web app (no
+ *   list needed; the web app refuses names it doesn't have) and waits up to
+ *   50 seconds, inside the route's 60.
  */
 import type { ProtocolTool, ProtocolToolResult } from "./protocol.ts";
 
 export const BRIDGE_PATH = "/api/connector/tools";
 export const BRIDGE_LIST_TTL_MS = 5 * 60_000;
-export const BRIDGE_CALL_TIMEOUT_MS = 55_000;
+export const BRIDGE_CALL_TIMEOUT_MS = 50_000;
 const BRIDGE_LIST_TIMEOUT_MS = 10_000;
 
 export interface BridgeToolInfo {
@@ -133,10 +135,19 @@ export function bridgedProtocolTools(
     }));
 }
 
-/** Whether this message needs the bridged list: a tools/list, or a call to a name the connector lacks. */
-export function needsBridgeList(message: { method?: unknown; params?: unknown }, nativeNames: ReadonlySet<string>): boolean {
-  if (message.method === "tools/list") return true;
-  if (message.method !== "tools/call") return false;
+/** The name of a tools/call for a tool the connector lacks (forwarded to the web app), else null. */
+export function bridgedCallName(message: { method?: unknown; params?: unknown }, nativeNames: ReadonlySet<string>): string | null {
+  if (message.method !== "tools/call") return null;
   const name = (message.params as { name?: unknown } | null | undefined)?.name;
-  return typeof name === "string" && !nativeNames.has(name);
+  return typeof name === "string" && /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(name) && !nativeNames.has(name) ? name : null;
+}
+
+/** One forwarded tool for a call (the web app checks the name and arguments). */
+export function bridgeCallTool(name: string, token: string, opts: BridgeClientOptions): ProtocolTool {
+  return {
+    name,
+    description: name,
+    inputSchema: { type: "object" },
+    handler: (args: unknown) => callBridgeTool(token, name, args, opts),
+  };
 }
