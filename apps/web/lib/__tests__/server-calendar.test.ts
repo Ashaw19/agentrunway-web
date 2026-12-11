@@ -368,6 +368,10 @@ describe("REGRESSION — a timestamp column is never range-filtered with a bare 
       bounds: ["claimedBefore", "since", "state.started_at"],
       why: "runMailSync passes instants: now minus 15 minutes toISOString(), and atlanticDayStart(today).toISOString(); listUnapplied bounds by mail_sync_state.started_at, a timestamptz read back from the database",
     },
+    "apps/web/lib/mail/morning-list.ts": {
+      bounds: ["startedAt", "since"],
+      why: "startedAt is mail_sync_state.started_at (a timestamptz read back); since is listSince(): new Date(...).toISOString(), the earlier of 24 hours ago and assistant_list_done_at",
+    },
     "apps/web/lib/deals/read-documents.ts": {
       bounds: ["sinceIso"],
       why: "runDocumentReading passes atlanticDayStart(atlanticISODate(now)).toISOString() for the daily cap",

@@ -33,6 +33,16 @@ import { markMemoryStale } from "@agent-runway/core/lib/client-memory-stale";
 import type { OpportunityLossReason } from "@agent-runway/core/lib/opportunity-loss-reasons";
 import { activityRow, clientRow, pipelineDealRow, transactionRow } from "@agent-runway/core/lib/write-rows";
 import type { ImportCandidate } from "@agent-runway/core/lib/contact-match";
+import type { MorningEmailEntry, MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
+import { runUndoSequence, undoSequence } from "@agent-runway/core/lib/morning-list-undo";
+import {
+  receiptAnswerBody,
+  toMorningList,
+  toNoExpenseReason,
+  undoPostResult,
+  type NoExpenseReason,
+  type ReceiptDecision,
+} from "../lib/morning-list-view";
 
 /** How Import from Contacts files new clients (filterable, removable in one go). */
 export const IMPORT_TAG = "iPhone import";
@@ -612,6 +622,45 @@ interface DataStore {
    * `withTimeout` like other fetches.
    */
   fetchBriefing: () => Promise<void>;
+  /**
+   * The email assistant's morning list ("What I did since yesterday") from
+   * GET /api/assistant/morning-list, shown on the briefing screen. Kept in the
+   * offline copy like `briefings`; null until the first read.
+   */
+  morningList: MorningList | null;
+  /** Reads the morning list with Bearer auth. Offline, signed out or on a failure the last list stays. */
+  fetchMorningList: () => Promise<void>;
+  /**
+   * Answers a receipt question (POST /api/assistant/receipt-answer). On
+   * success, or a 404 (answered elsewhere), the list is read again. A 409
+   * (the bill may already be in Agent Runway) returns needsConfirm and the
+   * route's reason, nothing saved: the screen asks, then calls again with
+   * `confirm`. `noExpenseReason` says why a business answer made no expense.
+   * `error` is the route's text, or null when there is none (the screen shows
+   * its own).
+   */
+  answerMorningReceipt: (
+    q: MorningQuestion,
+    decision: ReceiptDecision,
+    always: boolean,
+    picked: string | null,
+    confirm?: boolean,
+  ) => Promise<
+    | { ok: true; expenseMade: boolean; noExpenseReason: NoExpenseReason | null }
+    | { ok: false; needsConfirm: true; reason: string }
+    | { ok: false; error: string | null }
+  >;
+  /** Dismisses a flag (POST /api/assistant/flags/dismiss); a flag already gone counts as dismissed. */
+  dismissMorningFlag: (flagId: string) => Promise<{ ok: boolean; error: string | null }>;
+  /**
+   * Undoes one email's changes in the list's order (core's runUndoSequence,
+   * POST /api/ai-activity/undo each), stopping at the first refusal; the list
+   * is read again either way. `message` is null on success or when the
+   * refusal carried no text.
+   */
+  undoMorningEmail: (entry: MorningEmailEntry) => Promise<{ ok: boolean; message: string | null }>;
+  /** Andrew pressed Done (POST /api/assistant/morning-list/done); the list is read again. */
+  markMorningListDone: () => Promise<{ ok: boolean; error: string | null }>;
   smartListCounts: () => SmartListCounts;
   overdueFollowupClients: () => Client[];
   uncontactedLeadClients: () => Client[];
@@ -654,6 +703,8 @@ interface DataStore {
 //   count offline) and the dashboard's extras: `schedule`, `tripsLoggedToday`,
 //   `recentActivityDates`, `scoreCompare`. Without the bump, a cached copy
 //   would restore with no activity dates and the streak would read 0.
+// 2026-12-10: `morningList` added without a bump: a copy saved before it
+//   restores null, which shows nothing until the next read fills it.
 const CACHE_VERSION = 10;
 const CACHE_KEY = "data_store_cache";
 const CACHE_VERSION_KEY = "data_store_cache_version";
@@ -965,6 +1016,7 @@ function saveCache(state: Partial<DataStore>) {
         receipts: state.receipts,
         briefings: state.briefings,
         briefingsFetchedAt: state.briefingsFetchedAt,
+        morningList: state.morningList,
         outreachQueue: state.outreachQueue,
         schedule: state.schedule,
         tripsLoggedToday: state.tripsLoggedToday,
@@ -995,6 +1047,43 @@ function extrasFromCache(c: Partial<DataStore>) {
     recentActivityDates: (c.recentActivityDates as string[] | undefined) ?? [],
     scoreCompare: (c.scoreCompare as ScoreCompare | null | undefined) ?? null,
   };
+}
+
+function apiUrl(): string {
+  return process.env.EXPO_PUBLIC_API_URL ?? "https://agentrunway.ca";
+}
+
+/** The `error` text of a route's JSON reply, or null when it has none. */
+function errorText(body: unknown): string | null {
+  const e = (body as { error?: unknown } | null)?.error;
+  return typeof e === "string" && e.trim() ? e : null;
+}
+
+/**
+ * POSTs JSON to one of the assistant's routes with the Bearer token. Null when
+ * signed out or the request never landed (no connection, a timeout).
+ */
+async function postAssistant(
+  path: string,
+  body: unknown,
+): Promise<{ ok: boolean; status: number; body: unknown } | null> {
+  try {
+    const { data: sess } = await supabase.auth.getSession();
+    const token = sess.session?.access_token;
+    if (!token) return null;
+    const res = await withTimeout(
+      fetch(`${apiUrl()}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      }),
+      FETCH_TIMEOUT_MS,
+    );
+    return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };
+  } catch (err) {
+    console.warn(`${path} failed:`, err instanceof Error ? err.message : "unknown");
+    return null;
+  }
 }
 
 export const useDataStore = create<DataStore>((set, get) => {
@@ -1074,6 +1163,7 @@ export const useDataStore = create<DataStore>((set, get) => {
     receipts: (cached.receipts as ReceiptExpense[]) ?? [],
     briefings: (cached.briefings as BriefingItem[]) ?? [],
     briefingsFetchedAt: (cached.briefingsFetchedAt as number | null) ?? null,
+    morningList: (cached.morningList as MorningList | null | undefined) ?? null,
     clientActivities: {},
     _clientActivitiesFetchedAt: {},
     loading: false,
@@ -1096,6 +1186,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         receipts: (c.receipts as ReceiptExpense[]) ?? [],
         briefings: (c.briefings as BriefingItem[]) ?? [],
         briefingsFetchedAt: (c.briefingsFetchedAt as number | null) ?? null,
+        morningList: (c.morningList as MorningList | null | undefined) ?? null,
         nextTask: (c.tasks as ContactTask[] | undefined)?.[0] ?? null,
         ...extrasFromCache(c),
       });
@@ -1262,6 +1353,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       // await it, the main UI doesn't block on Today's Focus.
       // (audit red flag #3)
       void get().fetchBriefing();
+      void get().fetchMorningList();
       // The dashboard's extras and today's Next up are background reads
       // too: neither depends on the other, so both start now.
       void get().fetchDashboardExtras();
@@ -1367,6 +1459,97 @@ export const useDataStore = create<DataStore>((set, get) => {
         // cached briefing (or local fallback) keeps the UI useful.
         console.warn("fetchBriefing error:", err);
       }
+    },
+
+    fetchMorningList: async () => {
+      try {
+        if (!useOfflineQueueStore.getState().isOnline) return;
+        const { data: sess } = await supabase.auth.getSession();
+        if (!sess.session?.access_token) return;
+        const res = await withTimeout(
+          fetch(`${apiUrl()}/api/assistant/morning-list`, {
+            method: "GET",
+            headers: { Authorization: `Bearer ${sess.session.access_token}` },
+          }),
+          FETCH_TIMEOUT_MS,
+        );
+        // Background read: a refusal keeps the last list, no toast.
+        if (!res.ok) return;
+        const list = toMorningList(await res.json());
+        if (!list) return;
+        set({ morningList: list });
+        saveCache(get());
+      } catch (err) {
+        if (isExpectedAuthBootstrapError(err)) return;
+        console.warn("fetchMorningList error:", err instanceof Error ? err.message : "unknown");
+      }
+    },
+
+    answerMorningReceipt: async (q, decision, always, picked, confirm = false) => {
+      const sent = await postAssistant("/api/assistant/receipt-answer", receiptAnswerBody(q, decision, always, picked, confirm));
+      if (!sent) return { ok: false, error: null };
+      if (sent.ok) {
+        await get().fetchMorningList();
+        const body = sent.body as { expenseMade?: unknown; noExpenseReason?: unknown } | null;
+        return { ok: true, expenseMade: Boolean(body?.expenseMade), noExpenseReason: toNoExpenseReason(body?.noExpenseReason) };
+      }
+      // It may already be in Agent Runway: nothing saved, the screen asks first.
+      const ask = sent.body as { needsConfirm?: unknown; reason?: unknown } | null;
+      if (sent.status === 409 && ask?.needsConfirm === true && typeof ask.reason === "string") {
+        return { ok: false, needsConfirm: true, reason: ask.reason };
+      }
+      // Answered elsewhere (the web, or a vendor rule): the list moves on.
+      if (sent.status === 404) await get().fetchMorningList();
+      return { ok: false, error: errorText(sent.body) };
+    },
+
+    dismissMorningFlag: async (flagId) => {
+      const sent = await postAssistant("/api/assistant/flags/dismiss", { flagId });
+      if (!sent) return { ok: false, error: null };
+      // A 404 is a flag already gone: dismissed all the same.
+      if (sent.ok || sent.status === 404) {
+        await get().fetchMorningList();
+        return { ok: true, error: null };
+      }
+      return { ok: false, error: errorText(sent.body) };
+    },
+
+    undoMorningEmail: async (entry) => {
+      let token: string | undefined;
+      try {
+        token = (await supabase.auth.getSession()).data.session?.access_token;
+      } catch {
+        token = undefined;
+      }
+      if (!token) return { ok: false, message: null };
+      const result = await runUndoSequence(undoSequence(entry), async (toolCallId) => {
+        let res: Response;
+        try {
+          res = await withTimeout(
+            fetch(`${apiUrl()}/api/ai-activity/undo`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ toolCallId }),
+            }),
+            FETCH_TIMEOUT_MS,
+          );
+        } catch {
+          // The screen shows its own line for a request that never landed.
+          return { ok: false, status: "failed", message: "" };
+        }
+        return undoPostResult(res.ok, await res.json().catch(() => null));
+      });
+      // Some parts may have been undone before a refusal: read the list either way.
+      await get().fetchMorningList();
+      return { ok: result.ok, message: result.ok ? null : result.message || null };
+    },
+
+    markMorningListDone: async () => {
+      const sent = await postAssistant("/api/assistant/morning-list/done", {});
+      if (!sent) return { ok: false, error: null };
+      if (!sent.ok) return { ok: false, error: errorText(sent.body) };
+      await get().fetchMorningList();
+      return { ok: true, error: null };
     },
 
     fetchClients: async () => {

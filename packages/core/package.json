@@ -35,6 +35,8 @@
     "./lib/ai-activity": "./lib/ai-activity.ts",
     "./lib/ai-activity-load": "./lib/ai-activity-load.ts",
     "./lib/ai-undo": "./lib/ai-undo.ts",
+    "./lib/morning-list-types": "./lib/morning-list-types.ts",
+    "./lib/morning-list-undo": "./lib/morning-list-undo.ts",
     "./lib/expense-items": "./lib/expense-items.ts",
     "./lib/receipt-sections": "./lib/receipt-sections.ts",
     "./lib/suggestion-dismissals": "./lib/suggestion-dismissals.ts",

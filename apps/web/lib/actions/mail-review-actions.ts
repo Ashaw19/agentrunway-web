@@ -3,11 +3,13 @@
 /**
  * Mail review: a read-only list of what Agent Runway made of recent mail.
  * Runs on the signed-in user's own client, so RLS limits every read to their
- * rows. The only write is dismissing a flag (status only, which RLS allows). Ids inside each understanding (client, work
+ * rows. The only write is dismissing a flag (status, plus clearing its phone alert, via lib/mail/flag-dismiss.ts). Ids inside each understanding (client, work
  * contact, deal) are turned into names with one batched read per table.
  */
 
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { dismissFlagForUser } from "@/lib/mail/flag-dismiss";
 import type { ActionResult } from "@/lib/actions/deal-file-actions";
 import {
   normaliseUnderstanding,
@@ -200,8 +202,9 @@ export async function dismissFlag(id: string): Promise<ActionResult> {
     const supabase = await createClient();
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return { ok: false, error: "Sign in to continue." };
-    const { error } = await supabase.from("assistant_flags").update({ status: "dismissed" }).eq("id", id);
-    if (error) return { ok: false, error: "Could not mark that done. Try again." };
+    // The shared writer also removes the flag's phone alert; it is scoped by the signed-in user's id.
+    const found = await dismissFlagForUser(createAdminClient(), user.id, id);
+    if (!found) return { ok: false, error: "Could not mark that done. Try again." };
     return { ok: true };
   } catch {
     return { ok: false, error: "Could not mark that done. Try again." };

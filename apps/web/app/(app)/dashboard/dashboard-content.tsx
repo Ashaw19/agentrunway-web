@@ -227,6 +227,7 @@ import {
 import { ClosingDayPrompt } from "./closing-day-prompt";
 import type { CommunicationProfile, BusinessIdentity } from "@/lib/types/database";
 import { atlanticYear, localISODate } from "@agent-runway/core/lib/local-date";
+import { MorningListCard } from "@/components/assistant/morning-list-card";
 
 /** Open checklist item with its client's name (dashboard/page.tsx joins clients(name)). */
 type TaskWithClient = ContactTask & { clients?: { name: string } | null };
@@ -2820,13 +2821,15 @@ export function DashboardContent({
         </div>
       )}
 
-      {/* ── Today: statements, the Daily Briefing and the Checklist ──
+      {/* ── Today: statements, the email assistant's list, the Daily Briefing and the Checklist ──
           Pinned above the score, so a saved card order can't push it down. Each
-          part is left out when it has nothing to say (todayZoneLayout), so an
-          empty day is one line, never a blank box. */}
-      {(todayAlerts || todayLayout.showBriefingLine || todayLayout.cards.length > 0) && (
-        <section aria-label="Today" className="space-y-3">
+          part is left out when it has nothing to say (todayZoneLayout; the
+          morning list renders nothing when it is empty), so an empty day is one
+          line, never a blank box. The morning list is compact here: its
+          questions and first 5 emails, with "Show all" to /assistant. */}
+      <section aria-label="Today" className="space-y-3">
           {todayAlerts}
+          <MorningListCard compact />
           {todayLayout.showBriefingLine && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2.5">
               <p className="flex items-center gap-2 text-xs text-slate-600">
@@ -2856,8 +2859,7 @@ export function DashboardContent({
               ))}
             </div>
           )}
-        </section>
-      )}
+      </section>
 
       {settings && shouldPromptNextYearGoal(incomeGoals) && (
         <NextYearGoalPrompt year={goalCurrentYear + 1} onOpen={() => setViewYear("next")} />
