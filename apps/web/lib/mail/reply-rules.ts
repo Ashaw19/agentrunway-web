@@ -48,11 +48,19 @@ function atlanticInstant(iso: string, h: number, min: number, s: number, ms: num
   return new Date(wall + behind(guess));
 }
 
-/** When an alert may pop: 5 minutes from now, but never overnight (07:30 Atlantic instead). */
+/**
+ * When an alert may pop: 5 minutes from now, but never overnight (07:30
+ * Atlantic instead). From 20:55 on, 5 minutes later is already 21:00 or
+ * after, so that waits for the next morning too.
+ */
 export function alertAt(now: Date): Date {
   const h = atlanticWallClock(now).getUTCHours();
-  if (h >= 7 && h < 21) return new Date(now.getTime() + 5 * MINUTE_MS);
   const today = atlanticISODate(now);
+  if (h >= 7 && h < 21) {
+    const soon = new Date(now.getTime() + 5 * MINUTE_MS);
+    if (atlanticWallClock(soon).getUTCHours() < 21) return soon;
+    return atlanticInstant(addDaysISO(today, 1), 7, 30, 0, 0);
+  }
   return atlanticInstant(h >= 21 ? addDaysISO(today, 1) : today, 7, 30, 0, 0);
 }
 
@@ -99,11 +107,18 @@ export function replyAlertTitle(name: string): string {
   return `Reply drafted for ${name}`;
 }
 
+/** A reply alert for an email with no draft in Outlook (drafting failed). */
+export function replyNeededTitle(name: string): string {
+  return `Reply needed: ${name}`;
+}
+
 export function unansweredTitle(name: string): string {
   return `Still waiting on a reply: ${name}`;
 }
 
+/** The amount is left out when it is 0 or not a number, so no "$0.00". */
 export function receiptQuestionTitle(vendor: string, total: number): string {
+  if (!Number.isFinite(total) || total === 0) return `Business or personal? ${vendor}`;
   const amount = total.toLocaleString("en-CA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return `Business or personal? ${vendor} $${amount}`;
 }

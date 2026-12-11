@@ -20,8 +20,9 @@
  *
  * Always writes heartbeat cron:mail-sync (routine-heartbeats, 00191): "error"
  * when a token failed or the run had errors and stored and understood nothing
- * (mailSyncOutcome), or when documents failed to read and none was read;
- * else "ok", with the counts as the note.
+ * (mailSyncOutcome), or when documents failed to read and none was read, or
+ * when drafts and alerts had errors and made no draft, alert or clear
+ * (draftsAlertsAllFailed); else "ok", with the counts as the note.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -38,7 +39,7 @@ import { sendConditionAlerts } from "@/lib/deals/condition-alerts";
 import { createAlert, deleteAlert } from "@/lib/microsoft/alert-calendar";
 import { createReplyDraft, findDraftInConversation } from "@/lib/microsoft/mail-client";
 import { runDraftsAndAlerts } from "@/lib/mail/drafts-alerts";
-import { draftsAlertsNote } from "@/lib/mail/drafts-alerts-note";
+import { draftsAlertsAllFailed, draftsAlertsNote } from "@/lib/mail/drafts-alerts-note";
 import { mailSyncOutcome, runMailSync, supabaseMailSyncDb, type MailSyncConnection } from "@/lib/mail/sync";
 
 export const runtime = "nodejs";
@@ -93,9 +94,9 @@ export async function POST(req: NextRequest) {
       { deadlineMs },
     );
 
-    // After the mail run, with what is left of the budget. A failure in either
+    // After the mail run, with what is left of the budget. A failure in any
     // step goes in the note; the outcome turns "error" only when documents
-    // failed to read and none was read.
+    // failed to read and none was read, or drafts and alerts all failed.
     const tokenForUser = async (userId: string): Promise<string | null> => {
       const { data, error } = await db
         .from("email_connections")
@@ -135,6 +136,7 @@ export async function POST(req: NextRequest) {
     }
 
     let draftsNote: string;
+    let draftsAllFailed = false;
     try {
       const da = await runDraftsAndAlerts(
         {
@@ -146,6 +148,7 @@ export async function POST(req: NextRequest) {
         { deadlineMs },
       );
       draftsNote = draftsAlertsNote(da);
+      draftsAllFailed = draftsAlertsAllFailed(da);
     } catch (err) {
       console.error("[mail-sync] drafts and alerts failed:", err instanceof Error ? err.message : "unknown");
       draftsNote = draftsAlertsNote(null);
@@ -160,7 +163,7 @@ export async function POST(req: NextRequest) {
       docsNote +
       alertsNote +
       draftsNote;
-    const outcome = docsAllFailed ? "error" : mailSyncOutcome(result);
+    const outcome = docsAllFailed || draftsAllFailed ? "error" : mailSyncOutcome(result);
     await writeHeartbeat(ROUTINE_ID, outcome, note, db);
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {

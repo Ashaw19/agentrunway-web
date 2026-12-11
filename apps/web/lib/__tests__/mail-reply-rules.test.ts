@@ -7,6 +7,7 @@ import {
   needsDraft,
   receiptQuestionTitle,
   replyAlertTitle,
+  replyNeededTitle,
   unansweredDue,
   unansweredTitle,
 } from "@/lib/mail/reply-rules";
@@ -38,6 +39,18 @@ describe("alertAt", () => {
   });
   it("waits for 07:30 next day after 21:00", () => {
     expect(alertAt(new Date("2026-12-11T02:30:00Z")).toISOString()).toBe("2026-12-11T11:30:00.000Z"); // 22:30 AST -> 07:30 AST
+  });
+  it("waits for 07:30 next day when now + 5 minutes lands at or after 21:00", () => {
+    // 20:57 AST Mon 14 Dec = 00:57Z 15 Dec -> 21:02 would be in quiet hours -> 07:30 AST 15 Dec = 11:30Z
+    expect(alertAt(new Date("2026-12-15T00:57:00Z")).toISOString()).toBe("2026-12-15T11:30:00.000Z");
+    // 20:55 AST -> exactly 21:00 -> next morning
+    expect(alertAt(new Date("2026-12-15T00:55:00Z")).toISOString()).toBe("2026-12-15T11:30:00.000Z");
+    // 20:54 AST -> 20:59, still in the day
+    expect(alertAt(new Date("2026-12-15T00:54:00Z")).toISOString()).toBe("2026-12-15T00:59:00.000Z");
+  });
+  it("clamps across the Atlantic day boundary in summer (ADT) too", () => {
+    // 20:58 ADT Thu 9 Jul 2026 = 23:58Z -> 07:30 ADT Fri 10 Jul = 10:30Z
+    expect(alertAt(new Date("2026-07-09T23:58:00Z")).toISOString()).toBe("2026-07-10T10:30:00.000Z");
   });
   it("waits for 07:30 same day before 07:00", () => {
     expect(alertAt(new Date("2026-12-10T09:00:00Z")).toISOString()).toBe("2026-12-10T11:30:00.000Z"); // 05:00 AST
@@ -83,5 +96,13 @@ describe("names and titles", () => {
     expect(unansweredTitle("Pat")).toBe("Still waiting on a reply: Pat");
     expect(receiptQuestionTitle("Acme", 1234.5)).toBe("Business or personal? Acme $1,234.50");
     expect(receiptQuestionTitle("Acme", 9)).toBe("Business or personal? Acme $9.00");
+  });
+  it("reply needed when there is no draft", () => {
+    expect(replyNeededTitle("Pat")).toBe("Reply needed: Pat");
+  });
+  it("receipt title leaves the amount out when it is 0 or not a number", () => {
+    expect(receiptQuestionTitle("Acme", 0)).toBe("Business or personal? Acme");
+    expect(receiptQuestionTitle("Acme", Number.NaN)).toBe("Business or personal? Acme");
+    expect(receiptQuestionTitle("Acme", Number.POSITIVE_INFINITY)).toBe("Business or personal? Acme");
   });
 });

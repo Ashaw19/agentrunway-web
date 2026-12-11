@@ -318,7 +318,7 @@ describe("runDraftsAndAlerts: drafts and reply alerts", () => {
     expect(s.msg()).toMatchObject({ draft_state: "failed", draft_attempts: 3 });
     expect(third.alerts).toBe(1);
     const a = alertArg(s);
-    expect(a.title).toBe("Reply drafted for Pat Example");
+    expect(a.title).toBe("Reply needed: Pat Example");
     expect(a.draftWebLink).toBeUndefined();
 
     s.advance(5 * MIN);
@@ -337,6 +337,55 @@ describe("runDraftsAndAlerts: drafts and reply alerts", () => {
     await s.run();
     expect(s.graph.createReplyDraft).toHaveBeenCalledTimes(1);
     expect(s.msg()).toMatchObject({ draft_state: "created", draft_graph_id: "draft-x" });
+  });
+
+  it("an email whose draft already failed gets a Reply needed alert with no draft link", async () => {
+    const s = setup({ mail_messages: [mail({ draft_state: "failed", draft_attempts: 3 })] });
+    const out = await s.run();
+    expect(out).toEqual({ drafts: 0, alerts: 1, cleared: 0, errors: 0 });
+    expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
+    const a = alertArg(s);
+    expect(a.title).toBe("Reply needed: Pat Example");
+    expect(a.draftWebLink).toBeUndefined();
+    expect(a.title).not.toContain("drafted");
+  });
+
+  it("an email with a created draft keeps Reply drafted for, with the link", async () => {
+    const s = setup({ mail_messages: [mail({ draft_state: "created", draft_graph_id: "d9", draft_web_link: "https://outlook.example.test/d9", draft_attempts: 1 })] });
+    await s.run();
+    expect(alertArg(s).title).toBe("Reply drafted for Pat Example");
+    expect(alertArg(s).draftWebLink).toBe("https://outlook.example.test/d9");
+  });
+
+  it("a 429 from createReplyDraft is not a counted attempt: back to none, attempts unchanged, never failed", async () => {
+    const s = setup({ mail_messages: [mail()] });
+    const throttled = Object.assign(new Error("Outlook draft create failed: 429"), { status: 429 });
+    s.graph.createReplyDraft.mockRejectedValueOnce(throttled).mockRejectedValueOnce(throttled)
+      .mockRejectedValueOnce(throttled).mockRejectedValueOnce(throttled);
+    for (let i = 0; i < 4; i++) {
+      const out = await s.run();
+      expect(out.drafts).toBe(0);
+      expect(out.errors).toBe(1);
+      expect(s.msg()).toMatchObject({ draft_state: "none", draft_attempts: 0 });
+      expect(s.alerts()).toHaveLength(0);
+      s.advance(5 * MIN);
+    }
+    const out = await s.run();
+    expect(out.drafts).toBe(1);
+    expect(s.graph.createReplyDraft).toHaveBeenCalledTimes(5);
+    expect(s.msg()).toMatchObject({ draft_state: "created", draft_attempts: 1 });
+    expect(alertArg(s).title).toBe("Reply drafted for Pat Example");
+  });
+
+  it("a 429 on a stale claim puts it back to requesting with its attempts, so the next run still looks in Drafts", async () => {
+    const s = setup({ mail_messages: [mail({ draft_state: "requesting", draft_attempts: 2 })] });
+    s.graph.createReplyDraft.mockRejectedValueOnce(Object.assign(new Error("x"), { status: 429 }));
+    await s.run();
+    expect(s.msg()).toMatchObject({ draft_state: "requesting", draft_attempts: 2 });
+    s.advance(5 * MIN);
+    await s.run();
+    expect(s.graph.findDraftInConversation).toHaveBeenCalledTimes(2);
+    expect(s.msg()).toMatchObject({ draft_state: "created", draft_attempts: 3 });
   });
 
   it("drafts at most 10 per run, oldest first", async () => {
@@ -506,6 +555,44 @@ describe("runDraftsAndAlerts: alert creation", () => {
     expect(s.graph.createReplyDraft).toHaveBeenCalledTimes(1);
   });
 
+  it("a 429 from createAlert is not a counted attempt: the row stays pending and never fails", async () => {
+    const s = setup({ mail_messages: [mail()] });
+    const throttled = Object.assign(new Error("Outlook alert create failed: 429"), { status: 429 });
+    s.graph.createAlert.mockRejectedValueOnce(throttled).mockRejectedValueOnce(throttled)
+      .mockRejectedValueOnce(throttled).mockRejectedValueOnce(throttled);
+    for (let i = 0; i < 4; i++) {
+      const out = await s.run();
+      expect(out.alerts).toBe(0);
+      expect(out.errors).toBe(1);
+      expect(s.alerts()).toHaveLength(1);
+      expect(s.alerts()[0]).toMatchObject({ status: "pending", attempts: 0 });
+      s.advance(5 * MIN);
+    }
+    const out = await s.run();
+    expect(out.alerts).toBe(1);
+    expect(s.graph.createAlert).toHaveBeenCalledTimes(5);
+    expect(s.alerts()[0]).toMatchObject({ status: "sent", attempts: 1 });
+  });
+
+  it("a 429 after counted failures leaves the count where it was", async () => {
+    const s = setup({ mail_messages: [mail()] });
+    s.graph.createAlert
+      .mockRejectedValueOnce(Object.assign(new Error("x"), { status: 500 }))
+      .mockRejectedValueOnce(Object.assign(new Error("x"), { status: 500 }))
+      .mockRejectedValueOnce(Object.assign(new Error("x"), { status: 429 }));
+    await s.run();
+    s.advance(5 * MIN);
+    await s.run();
+    expect(s.alerts()[0]).toMatchObject({ status: "pending", attempts: 2 });
+    s.advance(5 * MIN);
+    await s.run();
+    expect(s.alerts()[0]).toMatchObject({ status: "pending", attempts: 2 });
+    s.advance(5 * MIN);
+    const out = await s.run();
+    expect(out.alerts).toBe(1);
+    expect(s.alerts()[0]).toMatchObject({ status: "sent", attempts: 3 });
+  });
+
   it("a retry after a 500 succeeds and stores the event", async () => {
     const s = setup({ mail_messages: [mail()] });
     s.graph.createAlert.mockRejectedValueOnce(Object.assign(new Error("x"), { status: 500 }));
@@ -517,12 +604,12 @@ describe("runDraftsAndAlerts: alert creation", () => {
     expect(s.alerts()[0]!.event_id).toMatch(/^event-/);
   });
 
-  it("quiet hours: 20:59 Atlantic pops in 5 minutes", async () => {
-    // 14 Dec 20:59 AST = 15 Dec 00:59 UTC.
+  it("quiet hours: 20:59 Atlantic would pop at 21:04, so it waits for 07:30 the next morning", async () => {
+    // 14 Dec 20:59 AST = 15 Dec 00:59 UTC; 07:30 AST 15 Dec = 11:30 UTC.
     const s = setup({ mail_messages: [mail({ received_at: "2026-12-15T00:30:00.000Z" })] }, "2026-12-15T00:59:00.000Z");
     await s.run();
     const want = alertAt(new Date("2026-12-15T00:59:00.000Z"));
-    expect(want.toISOString()).toBe("2026-12-15T01:04:00.000Z");
+    expect(want.toISOString()).toBe("2026-12-15T11:30:00.000Z");
     expect(alertArg(s).at.toISOString()).toBe(want.toISOString());
     expect(s.alerts()[0]!.alert_at).toBe(want.toISOString());
   });
@@ -712,8 +799,11 @@ describe("runDraftsAndAlerts: unanswered", () => {
 
 describe("runDraftsAndAlerts: flags and receipt questions", () => {
   const flag = (over: Row = {}) => ({
-    id: "f1", user_id: USER, kind: "discrepancy", status: "open", title: "Closing date differs from the deal", created_at: "2026-12-12T15:00:00.000Z", ...over,
+    id: "f1", user_id: USER, kind: "discrepancy", mail_message_id: "mf", status: "open", title: "Closing date differs from the deal", created_at: "2026-12-12T15:00:00.000Z", ...over,
   });
+  /** The new inbox mail the flags came from (no reply owed, so no draft). */
+  const flagMail = (over: Row = {}) =>
+    mail({ id: "mf", graph_id: "gf", conversation_id: "conv-f", understanding: u({ replyOwed: false }), ...over });
   const receipt = (over: Row = {}) => ({
     id: "r1", user_id: USER, mail_message_id: "mx", vendor: "Staples", total: 45.2, decision: "ask", created_at: "2026-12-12T16:00:00.000Z", ...over,
   });
@@ -723,7 +813,7 @@ describe("runDraftsAndAlerts: flags and receipt questions", () => {
   });
 
   it("alerts each new open flag once, titled with the flag title", async () => {
-    const s = setup({ assistant_flags: [flag(), flag({ id: "f2", kind: "condition_email", title: "A condition email came in" })] });
+    const s = setup({ mail_messages: [flagMail()], assistant_flags: [flag(), flag({ id: "f2", kind: "condition_email", title: "A condition email came in" })] });
     const out = await s.run();
     expect(out.alerts).toBe(2);
     const a = alertArg(s);
@@ -738,6 +828,7 @@ describe("runDraftsAndAlerts: flags and receipt questions", () => {
 
   it("a flag created before ALERTS_START never alerts; dismissed flags and other kinds neither", async () => {
     const s = setup({
+      mail_messages: [flagMail()],
       assistant_flags: [
         flag({ created_at: "2026-12-10T23:59:00.000Z" }),
         flag({ id: "f2", status: "dismissed" }),
@@ -763,9 +854,39 @@ describe("runDraftsAndAlerts: flags and receipt questions", () => {
 
   it("at most 20 flag and receipt alerts per run", async () => {
     const flags = Array.from({ length: 25 }, (_, i) => flag({ id: `f${i}`, created_at: new Date(Date.parse("2026-12-12T00:00:00.000Z") + i * MIN).toISOString() }));
-    const s = setup({ assistant_flags: flags });
+    const s = setup({ mail_messages: [flagMail()], assistant_flags: flags });
     const out = await s.run();
     expect(out.alerts).toBe(20);
+  });
+
+  it("only flags from mail received since the inbox sync began alert; backfill flags and flags with no email never do", async () => {
+    const s = setup({
+      mail_messages: [
+        flagMail(),
+        // Old mail read by the backfill after ALERTS_START: received before the sync began.
+        flagMail({ id: "m-old", graph_id: "g-old", conversation_id: "conv-old", received_at: "2026-11-20T15:00:00.000Z" }),
+      ],
+      assistant_flags: [
+        flag({ id: "f-old", mail_message_id: "m-old", title: "From old mail" }),
+        flag({ id: "f-none", mail_message_id: null, title: "From no email" }),
+        flag({ id: "f-gone", mail_message_id: "m-missing", title: "From a missing email" }),
+        flag({ id: "f-new", title: "From new mail" }),
+      ],
+    });
+    const out = await s.run();
+    expect(out.alerts).toBe(1);
+    expect(s.graph.createAlert).toHaveBeenCalledTimes(1);
+    expect(alertArg(s).title).toBe("From new mail");
+    expect(s.alerts().map((r) => r.source_id)).toEqual(["f-new"]);
+  });
+
+  it("another user's mail never qualifies a flag", async () => {
+    const s = setup({
+      mail_messages: [flagMail({ user_id: "user-2" })],
+      assistant_flags: [flag()],
+    });
+    const out = await s.run();
+    expect(out.alerts).toBe(0);
   });
 });
 

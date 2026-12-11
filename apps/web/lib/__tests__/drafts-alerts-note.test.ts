@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { draftsAlertsNote } from "../mail/drafts-alerts-note";
+import { draftsAlertsAllFailed, draftsAlertsNote } from "../mail/drafts-alerts-note";
 
 describe("draftsAlertsNote", () => {
   it("always shows drafts and alerts", () => {
@@ -20,5 +22,31 @@ describe("draftsAlertsNote", () => {
   });
   it("notes a thrown failure", () => {
     expect(draftsAlertsNote(null)).toBe(", drafts and alerts failed");
+  });
+});
+
+describe("draftsAlertsAllFailed", () => {
+  it("is true when there were errors and nothing was drafted, alerted or cleared", () => {
+    expect(draftsAlertsAllFailed({ drafts: 0, alerts: 0, cleared: 0, errors: 1 })).toBe(true);
+    expect(draftsAlertsAllFailed({ drafts: 0, alerts: 0, cleared: 0, errors: 5 })).toBe(true);
+  });
+  it("is false when anything got done, even with errors", () => {
+    expect(draftsAlertsAllFailed({ drafts: 1, alerts: 0, cleared: 0, errors: 3 })).toBe(false);
+    expect(draftsAlertsAllFailed({ drafts: 0, alerts: 1, cleared: 0, errors: 3 })).toBe(false);
+    expect(draftsAlertsAllFailed({ drafts: 0, alerts: 0, cleared: 1, errors: 3 })).toBe(false);
+  });
+  it("is false for a quiet run with no errors", () => {
+    expect(draftsAlertsAllFailed({ drafts: 0, alerts: 0, cleared: 0, errors: 0 })).toBe(false);
+  });
+  it("is false when the step threw (the note says so; like document reading, a throw alone is not an error outcome)", () => {
+    expect(draftsAlertsAllFailed(null)).toBe(false);
+  });
+});
+
+describe("the mail-sync route uses it", () => {
+  it("turns the heartbeat to error when the drafts and alerts runner all failed", () => {
+    const src = readFileSync(join(__dirname, "../../app/api/cron/mail-sync/route.ts"), "utf8");
+    expect(src).toMatch(/draftsAlertsAllFailed\(/);
+    expect(src).toMatch(/docsAllFailed \|\| draftsAllFailed \? "error"/);
   });
 });

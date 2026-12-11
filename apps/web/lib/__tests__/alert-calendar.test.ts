@@ -50,6 +50,10 @@ describe("buildAlertEvent", () => {
     expect(ev.reminderMinutesBeforeStart).toBe(5);
     expect(ev.showAs).toBe("busy");
   });
+  it("is private, so a shared calendar shows only busy", () => {
+    expect(ev.sensitivity).toBe("private");
+    expect(buildAlertEvent({ at: new Date("2026-12-14T13:00:00Z"), title: "t", what: "w" }).sensitivity).toBe("private");
+  });
   it("is labelled Agent Runway", () => {
     expect(ALERT_CATEGORY).toBe("Agent Runway");
     expect(ev.categories).toEqual(["Agent Runway"]);
@@ -100,6 +104,7 @@ describe("createAlert", () => {
     expect(String(fetchMock.mock.calls[0][0])).toBe("https://graph.microsoft.com/v1.0/me/events");
     expect(fetchMock.mock.calls[0][1].method).toBe("POST");
     expect(JSON.parse(fetchMock.mock.calls[0][1].body).categories).toEqual(["Agent Runway"]);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).sensitivity).toBe("private");
     expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
   });
   it("throws with Graph's status on failure", async () => {

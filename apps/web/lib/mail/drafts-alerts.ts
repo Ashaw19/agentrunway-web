@@ -8,16 +8,21 @@
  *     replied_at and clears that email's reply and unanswered alerts (a sent
  *     event is deleted; a pending row is cleared without a Graph call).
  *  2. Drafts: an email that owes a reply gets one Outlook draft (never sent),
- *     then a reply alert. The row is claimed ('requesting') before Graph is
- *     asked, so two runs can't both draft, and a claim left by a run that died
- *     looks in Drafts before creating another.
+ *     then a reply alert ("Reply needed", with no link, when drafting
+ *     failed). The row is claimed ('requesting') before Graph is asked, so
+ *     two runs can't both draft, and a claim left by a run that died looks in
+ *     Drafts before creating another.
  *  3. Unanswered: two business days on with no reply, one more alert (making
  *     the draft first if it is missing). Such an email gets no reply alert.
  *  4. Open discrepancy and condition_email flags and 'ask' receipts created
- *     since ALERTS_START get one alert each.
+ *     since ALERTS_START get one alert each; a flag only when it came from
+ *     mail received since the inbox sync began (never from backfilled mail,
+ *     never without an email).
  * An alert row is inserted first (the unique key stops duplicates), then the
  * event is created. At most 30 alerts are created per user per Atlantic day
  * (sent ones, cleared ones included).
+ * A Graph 429 (throttled) is not counted against a draft's or an alert's
+ * three tries; it is tried again on a later run.
  * Logs carry ids and status codes only. The runner never throws.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -27,7 +32,7 @@ import type { AlertInput, createAlert, deleteAlert } from "@/lib/microsoft/alert
 import type { createReplyDraft, findDraftInConversation } from "@/lib/microsoft/mail-client";
 import { normaliseUnderstanding } from "./review-display";
 import {
-  alertAt, displayName, needsDraft, receiptQuestionTitle, replyAlertTitle, unansweredDue, unansweredTitle,
+  alertAt, displayName, needsDraft, receiptQuestionTitle, replyAlertTitle, replyNeededTitle, unansweredDue, unansweredTitle,
 } from "./reply-rules";
 import type { MailUnderstanding } from "./understanding";
 
@@ -119,6 +124,9 @@ function fail(ctx: Ctx, what: string, id: string, err: unknown): void {
   console.warn(LOG, what, id, statusOf(err));
 }
 
+/** Graph throttled the call: try again later without counting it as a try. */
+const throttled = (err: unknown) => (err as { status?: unknown } | null)?.status === 429;
+
 const pastDeadline = (ctx: Ctx) => ctx.deps.now().getTime() > ctx.deadlineMs;
 const key = (kind: AssistantAlertKind, id: string) => `${kind}:${id}`;
 const noDashes = (s: string) => s.replace(/[\u2013\u2014]/g, "-");
@@ -196,7 +204,7 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
   await draftsStep(ctx, worthy.filter((w) => !due(w)), alerts);
   await unansweredStep(ctx, worthy.filter(due), alerts);
   try {
-    await flagsAndReceipts(ctx);
+    await flagsAndReceipts(ctx, startedAt);
   } catch (err) {
     fail(ctx, "flags and receipts failed", ctx.userId, err);
   }
@@ -314,7 +322,7 @@ async function draftsStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, AlertRow
     const name = nameOf(m);
     await raiseAlert(ctx, "reply", m.id, existing, {
       ...draftFields(m, u),
-      title: replyAlertTitle(name),
+      title: m.draft_state === "created" ? replyAlertTitle(name) : replyNeededTitle(name),
       what: `Email from ${name}: ${subjectOf(m)}`,
     });
   }
@@ -344,12 +352,15 @@ async function unansweredStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, Aler
 /**
  * Claim the row, then draft. A claim left by a dead run ('requesting') looks
  * in Drafts first. A Graph refusal (4xx) puts the row back to 'none'; no
- * answer or a 5xx leaves it 'requesting' so the next run looks first. After
- * the third try it is 'failed'. Returns the state now stored, or 'lost' when
- * another run holds the row. Never throws.
+ * answer or a 5xx leaves it 'requesting' so the next run looks first. A 429
+ * puts the row back as it was before the claim (state and attempts), so
+ * throttling never uses up a try. After the third try it is 'failed'.
+ * Returns the state now stored, or 'lost' when another run holds the row.
+ * Never throws.
  */
 async function makeDraft(ctx: Ctx, m: MailRow, text: string): Promise<MailRow["draft_state"] | "lost"> {
   const { admin, graph } = ctx.deps;
+  const before = { draft_state: m.draft_state, draft_attempts: m.draft_attempts };
   const stale = m.draft_state === "requesting";
   const attempts = m.draft_attempts + 1;
   try {
@@ -375,6 +386,7 @@ async function makeDraft(ctx: Ctx, m: MailRow, text: string): Promise<MailRow["d
     }
   } catch (err) {
     fail(ctx, "draft failed", m.id, err);
+    if (throttled(err)) return saveDraft(ctx, m, before);
     const status = (err as { status?: unknown }).status;
     const refused = typeof status === "number" && status >= 400 && status < 500;
     if (attempts >= MAX_DRAFT_ATTEMPTS) return saveDraft(ctx, m, { draft_state: "failed" });
@@ -386,7 +398,7 @@ async function makeDraft(ctx: Ctx, m: MailRow, text: string): Promise<MailRow["d
 async function saveDraft(
   ctx: Ctx,
   m: MailRow,
-  patch: Partial<Pick<MailRow, "draft_state" | "draft_graph_id" | "draft_web_link">> & { draft_state: MailRow["draft_state"] },
+  patch: Partial<Pick<MailRow, "draft_state" | "draft_graph_id" | "draft_web_link" | "draft_attempts">> & { draft_state: MailRow["draft_state"] },
 ): Promise<MailRow["draft_state"]> {
   Object.assign(m, patch);
   const { error } = await ctx.deps.admin
@@ -399,9 +411,10 @@ async function saveDraft(
 /**
  * Insert the alert row (or claim a pending one for a retry), then create the
  * event (the row id as Graph's transactionId) and store its id. A 409 means
- * an earlier attempt made it: sent, with no id. Any other Graph error leaves
- * the row pending; the third failure marks it failed. Skipped past the daily
- * cap.
+ * an earlier attempt made it: sent, with no id. A 429 leaves the row pending
+ * with its attempts put back (throttling is not a try). Any other Graph error
+ * leaves the row pending; the third failure marks it failed. Skipped past the
+ * daily cap.
  */
 async function raiseAlert(ctx: Ctx, kind: AssistantAlertKind, sourceId: string, existing: AlertRow | undefined, content: Content): Promise<void> {
   if (ctx.sentToday >= DAILY_ALERT_CAP || pastDeadline(ctx)) return;
@@ -447,6 +460,13 @@ async function raiseAlert(ctx: Ctx, kind: AssistantAlertKind, sourceId: string, 
       return storeSent(ctx, row.id, null);
     }
     fail(ctx, "alert create failed", row.id, err);
+    if (throttled(err)) {
+      const { error } = await admin
+        .from("assistant_alerts").update({ attempts: row.attempts - 1 })
+        .eq("id", row.id).eq("user_id", ctx.userId).eq("status", "pending").eq("attempts", row.attempts);
+      if (error) fail(ctx, "alert attempts restore failed", row.id, dbError("assistant_alerts attempts", error));
+      return;
+    }
     if (row.attempts >= MAX_ALERT_ATTEMPTS) {
       const { error } = await admin
         .from("assistant_alerts").update({ status: "failed" }).eq("id", row.id).eq("user_id", ctx.userId).eq("status", "pending");
@@ -479,14 +499,34 @@ async function storeSent(ctx: Ctx, rowId: string, eventId: string | null): Promi
   ctx.out.alerts++;
 }
 
-async function flagsAndReceipts(ctx: Ctx): Promise<void> {
+/** The ids of this user's mail received since the inbox sync began, from those given. */
+async function newMailIds(ctx: Ctx, ids: string[], startedAt: string): Promise<Set<string>> {
+  const found = new Set<string>();
+  const receivedSince = new Date(startedAt).toISOString();
+  for (const part of chunks([...new Set(ids)])) {
+    const { data, error } = await ctx.deps.admin
+      .from("mail_messages").select("id")
+      .eq("user_id", ctx.userId).in("id", part).gte("received_at", receivedSince);
+    if (error) throw dbError("mail_messages flag mail", error);
+    for (const r of (data ?? []) as Array<{ id: string }>) found.add(r.id);
+  }
+  return found;
+}
+
+async function flagsAndReceipts(ctx: Ctx, startedAt: string): Promise<void> {
   const { admin } = ctx.deps;
   const since = ALERTS_START.toISOString();
-  const { data: flags, error: flagError } = await admin
-    .from("assistant_flags").select("id, title, created_at")
+  // Newest first, so a pile of backfill flags can't crowd new ones out of the limit.
+  const { data: flagRows, error: flagError } = await admin
+    .from("assistant_flags").select("id, title, created_at, mail_message_id")
     .eq("user_id", ctx.userId).eq("status", "open").in("kind", FLAG_KINDS).gte("created_at", since)
-    .order("created_at", { ascending: true }).limit(ROW_LIMIT);
+    .not("mail_message_id", "is", null)
+    .order("created_at", { ascending: false }).limit(ROW_LIMIT);
   if (flagError) throw dbError("assistant_flags", flagError);
+  // Only flags from mail received since the inbox sync began: never backfilled mail.
+  const withMail = (flagRows ?? []) as Array<{ id: string; title: string; created_at: string; mail_message_id: string }>;
+  const fresh = await newMailIds(ctx, withMail.map((f) => f.mail_message_id), startedAt);
+  const flags = withMail.filter((f) => fresh.has(f.mail_message_id));
   const { data: receipts, error: receiptError } = await admin
     .from("mail_receipts").select("id, vendor, total, created_at")
     .eq("user_id", ctx.userId).eq("decision", "ask").gte("created_at", since)
