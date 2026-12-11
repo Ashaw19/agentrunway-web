@@ -97,6 +97,17 @@ export interface PipelineForecastResult {
   buyerWeightedGCI: number;
   /** Referral opportunities (migration 00155). Open referrals only. */
   referralWeightedGCI: number;
+  /**
+   * Full GCI (value × commission) with no odds applied. The Pipeline page
+   * shows these: Andrew (2026-12-11) "The percentage of a deal happening
+   * shouldn't affect the weighted GCI." The weighted figures above stay for
+   * the forecast, cash runway and score.
+   */
+  totalEstimatedGCI: number;
+  dealEstimatedGCI: number;
+  listingEstimatedGCI: number;
+  buyerEstimatedGCI: number;
+  referralEstimatedGCI: number;
   dealCount: number;
   listingCount: number;
   buyerCount: number;
@@ -105,6 +116,8 @@ export interface PipelineForecastResult {
   staleDealCount: number;
   /** WeightedGCI contribution of stale deals — flag for the UI to caveat the total. */
   staleWeightedGCI: number;
+  /** Full GCI (no odds) of the same stale deals. */
+  staleEstimatedGCI: number;
   accuracy: ForecastAccuracyResult;
   funnel: ConversionFunnelResult;
 }
@@ -367,6 +380,13 @@ export function computePipelineForecast(
   const buyerWeightedGCI = buyerItems.reduce((s, i) => s + i.weightedGCI, 0);
   const referralWeightedGCI = referralItems.reduce((s, i) => s + i.weightedGCI, 0);
 
+  const sumEstimated = (list: UnifiedPipelineItem[]) =>
+    list.reduce((s, i) => s + i.estimatedGCI, 0);
+  const dealEstimatedGCI = sumEstimated(dealItems);
+  const listingEstimatedGCI = sumEstimated(listingItems);
+  const buyerEstimatedGCI = sumEstimated(buyerItems);
+  const referralEstimatedGCI = sumEstimated(referralItems);
+
   // Stale deals: deals with no expectedCloseDate or with a date >180 days
   // in the past (the "parked indefinitely" signal). Without this flag the
   // forecast aggregates these at full weight even though they may never
@@ -383,6 +403,7 @@ export function computePipelineForecast(
     return t < cutoff;
   });
   const staleWeightedGCI = staleItems.reduce((s, i) => s + i.weightedGCI, 0);
+  const staleEstimatedGCI = sumEstimated(staleItems);
 
   return {
     items,
@@ -392,12 +413,19 @@ export function computePipelineForecast(
     listingWeightedGCI,
     buyerWeightedGCI,
     referralWeightedGCI,
+    totalEstimatedGCI:
+      dealEstimatedGCI + listingEstimatedGCI + buyerEstimatedGCI + referralEstimatedGCI,
+    dealEstimatedGCI,
+    listingEstimatedGCI,
+    buyerEstimatedGCI,
+    referralEstimatedGCI,
     dealCount: dealItems.length,
     listingCount: listingItems.length,
     buyerCount: buyerItems.length,
     referralCount: referralItems.length,
     staleDealCount: staleItems.length,
     staleWeightedGCI,
+    staleEstimatedGCI,
     accuracy,
     funnel,
   };

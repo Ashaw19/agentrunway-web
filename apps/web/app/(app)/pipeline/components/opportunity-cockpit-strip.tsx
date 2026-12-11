@@ -14,8 +14,8 @@ import { useMemo } from "react";
 import { Briefcase, TrendingUp, Target, TrendingDown } from "lucide-react";
 import { CockpitStrip, CockpitStat } from "@/components/cockpit-ui";
 import {
+  computeOpportunityGci,
   computeOpportunityKpis,
-  effectiveOdds,
   type OpportunityRow,
 } from "@/lib/engines/opportunity-conversion-engine";
 import {
@@ -71,17 +71,15 @@ export function OpportunityCockpitStrip({
       buyer_prospect: 0,
       referral: 0,
     };
-    // Weighted-GCI breakdown by type (open-only, matching engine weightedGci).
+    // Full GCI by type, no odds (Andrew 2026-12-11).
     const gciByType: Record<OpportunityType, number> = {
-      listing_appointment: 0,
-      buyer_prospect: 0,
-      referral: 0,
+      listing_appointment: computeOpportunityGci(rows, "listing_appointment"),
+      buyer_prospect: computeOpportunityGci(rows, "buyer_prospect"),
+      referral: computeOpportunityGci(rows, "referral"),
     };
     for (const r of rows) {
       if (r.status !== "open") continue;
       typeBreakdown[r.opportunity_type] += 1;
-      const gci = (r.estimated_price ?? 0) * (r.estimated_commission_pct ?? 0);
-      if (gci > 0) gciByType[r.opportunity_type] += gci * effectiveOdds(r);
     }
 
     return { kpis90, kpisYtd, typeBreakdown, gciByType };
@@ -111,10 +109,10 @@ export function OpportunityCockpitStrip({
           }
         />
 
-        {/* Weighted Pre-Contract GCI ─────────────────────────────────── */}
+        {/* Pre-Contract GCI (no odds) ───────────────────────────────── */}
         <CockpitStat
-          label="Weighted Pre-Contract GCI"
-          value={fmtCurrency(kpis90.weightedGci)}
+          label="Pre-Contract GCI"
+          value={fmtCurrency(kpis90.openGci)}
           color="#10B981"
           icon={<TrendingUp className="h-3.5 w-3.5" />}
           sub={
