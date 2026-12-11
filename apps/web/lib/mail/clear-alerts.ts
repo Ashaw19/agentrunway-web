@@ -30,7 +30,7 @@ export async function clearAlerts(
     if (error) throw new Error(error.code ?? "refused");
     alerts = (data ?? []) as typeof alerts;
   } catch (err) {
-    console.warn(LOG, "alerts not read for", userId, err instanceof Error ? err.message : "");
+    console.warn(LOG, "alerts not read for", userId, statusOf(err));
     return;
   }
   for (const a of alerts) {
@@ -51,7 +51,16 @@ export async function clearAlerts(
         .eq("status", a.status);
       if (error) throw new Error(error.code ?? "refused");
     } catch (err) {
-      console.warn(LOG, "alert clear failed", a.id, err instanceof Error ? err.message : "");
+      console.warn(LOG, "alert clear failed", a.id, statusOf(err));
     }
   }
+}
+
+/** A status code or error name only: Outlook's error text can echo event content. */
+function statusOf(err: unknown): string {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === "number") return String(status);
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === "string") return code;
+  return err instanceof Error ? err.name : "unknown";
 }
