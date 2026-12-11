@@ -16,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, MailCheck } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { MorningListCard } from "@/components/assistant/morning-list-card";
 import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
 import { docTypeLabel } from "@agent-runway/core/lib/deal-documents/checklist";
 import { workContactRoleLabel } from "@/lib/work-contacts";
@@ -346,6 +347,8 @@ export function AssistantContent({ api = listMailReview, flagApi = FLAGS_API }: 
           and adds the people involved; every change shows in AI activity.
         </p>
       </header>
+
+      <MorningListCard />
 
       <div role="tablist" aria-label="Filter" className="flex gap-1 overflow-x-auto border-b border-border">
         {[{ id: "flags" as Tab, label: flagLabel }, ...TABS].map((t) => (
