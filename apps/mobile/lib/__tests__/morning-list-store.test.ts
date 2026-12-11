@@ -61,7 +61,10 @@ const email = (over: Partial<MorningEmailEntry> = {}): MorningEmailEntry => ({
   who: "Sam Example",
   subject: "Offer accepted",
   receivedAt: "2026-12-10T13:00:00.000Z",
-  lines: ["Logged the deal for Sam Example", "Added Sam Example as a client"],
+  lines: [
+    { text: "Logged the deal for Sam Example", link: { kind: "deals" } },
+    { text: "Added Sam Example as a client", link: { kind: "client", id: "client-1" } },
+  ],
   replyDrafted: true,
   taxRelated: true,
   undoParts: ["mail:g-1:deal:0", "mail:g-1:client:0"],

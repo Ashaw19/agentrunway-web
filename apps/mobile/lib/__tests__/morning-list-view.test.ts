@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import type { MorningEmailEntry, MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
 import {
+  morningLinkRoute,
   answeredTextKey,
   confirmAlertText,
   businessEnabled,
@@ -43,7 +44,7 @@ const email = (over: Partial<MorningEmailEntry> = {}): MorningEmailEntry => ({
   who: "Sam Example",
   subject: "Offer accepted",
   receivedAt: "2026-12-10T13:00:00.000Z",
-  lines: ["Added a note to Sam Example"],
+  lines: [{ text: "Added a note to Sam Example", link: { kind: "client", id: "client-1" } }],
   replyDrafted: false,
   taxRelated: false,
   undoParts: ["mail:g-1:memory:0"],
@@ -74,7 +75,7 @@ describe("toMorningList", () => {
     const body = {
       since: "2026-12-09T14:00:00.000Z",
       questions: [receipt(), { kind: "receipt" }, null],
-      emails: [email(), { graphId: "g-2" }, email({ graphId: "g-3", lines: "x" as unknown as string[] })],
+      emails: [email(), { graphId: "g-2" }, email({ graphId: "g-3", lines: "x" as unknown as MorningEmailEntry["lines"] })],
     };
     const out = toMorningList(body);
     expect(out?.questions).toEqual([receipt()]);
@@ -201,5 +202,49 @@ describe("undoPostResult", () => {
   it("leaves the message empty when the reply has none, so the screen shows its own", () => {
     expect(undoPostResult(false, null)).toEqual({ ok: false, status: "failed", message: "" });
     expect(undoPostResult(true, {})).toEqual({ ok: false, status: "undone", message: "" });
+  });
+});
+
+describe("line links", () => {
+  it("reads each line's link, keeps a bare string line (an older server) without one, and drops a bad link", () => {
+    const body = {
+      since: "2026-12-09T14:00:00.000Z",
+      questions: [],
+      emails: [
+        email({
+          lines: [
+            { text: "a", link: { kind: "deals" } },
+            "b" as unknown as MorningEmailEntry["lines"][number],
+            { text: "c", link: { kind: "client" } } as unknown as MorningEmailEntry["lines"][number],
+            { text: "d", link: { kind: "somewhere" } } as unknown as MorningEmailEntry["lines"][number],
+          ],
+        }),
+      ],
+    };
+    expect(toMorningList(body)?.emails[0]!.lines).toEqual([
+      { text: "a", link: { kind: "deals" } },
+      { text: "b", link: null },
+      { text: "c", link: null },
+      { text: "d", link: null },
+    ]);
+  });
+
+  it("drops an email whose line has no text", () => {
+    const body = { since: "2026-12-09T14:00:00.000Z", questions: [], emails: [email({ lines: [{ link: null }] as unknown as MorningEmailEntry["lines"] })] };
+    expect(toMorningList(body)?.emails).toEqual([]);
+  });
+
+  it("opens a client's profile, the Deals tab or Expenses; people have no phone screen", () => {
+    expect(morningLinkRoute({ kind: "client", id: "c 1" })).toBe("/clients?clientId=c%201");
+    expect(morningLinkRoute({ kind: "pipeline" })).toBe("/deals");
+    expect(morningLinkRoute({ kind: "deals" })).toBe("/deals");
+    expect(morningLinkRoute({ kind: "expenses" })).toBe("/money?view=expenses");
+    expect(morningLinkRoute({ kind: "people" })).toBeNull();
+    expect(morningLinkRoute(null)).toBeNull();
+  });
+
+  it("keeps a contact question", () => {
+    const q = { kind: "contact", id: "wc-1", title: "Let Lee Lawyer (Lawyer) update closing dates?", detail: "lee@law.example. Saved from an email.", categoryKey: null, vendor: null };
+    expect(toMorningList({ since: "2026-12-09T14:00:00.000Z", questions: [q], emails: [] })?.questions).toEqual([q]);
   });
 });

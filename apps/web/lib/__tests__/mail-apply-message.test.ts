@@ -192,7 +192,7 @@ function input(understanding: MailUnderstanding, msg: Partial<ApplyMessageInput[
 }
 
 /** A work contact Andrew entered: the lawyer the test mail comes from (case differs on purpose). */
-const LAWYER = { id: "wc-1", user_id: USER, name: "Lee Lawyer", email: "Pat@Example.TEST", role: "lawyer" };
+const LAWYER = { id: "wc-1", user_id: USER, name: "Lee Lawyer", email: "Pat@Example.TEST", role: "lawyer", confirmed_at: "2026-03-01T12:00:00Z", trust_declined_at: null };
 
 const CLIENT = { id: "client-1", user_id: USER, name: "Pat Example", name_search: "pat example", last_contact_at: null, first_contacted_at: null };
 
@@ -744,15 +744,24 @@ describe("final review fixes", () => {
     expect(db.rows("assistant_flags")).toEqual([]);
   });
 
-  it("L: a work contact the email assistant created itself does not count", async () => {
-    const db = fakeDb({
-      transactions: [tx()],
-      work_contacts: [LAWYER],
-      ai_run_writes: [{ id: "w-old", user_id: USER, tool_call_id: "graph-earlier:people", tool_name: "emailAssistant", table_name: "work_contacts", row_id: "wc-1", action: "insert" }],
-    });
+  it("L: a work contact Andrew has not trusted yet (the assistant saved it) does not count", async () => {
+    const db = fakeDb({ transactions: [tx()], work_contacts: [{ ...LAWYER, confirmed_at: null }] });
     await applyMessage(deps(db), lawyerMail());
     expect(db.rows("transactions")[0]!.date).toBe("2026-03-23");
     expect(db.rows("assistant_flags")).toEqual([expect.objectContaining({ kind: "discrepancy" })]);
+  });
+
+  it("L: a work contact Andrew said No to does not count", async () => {
+    const db = fakeDb({ transactions: [tx()], work_contacts: [{ ...LAWYER, confirmed_at: null, trust_declined_at: "2026-03-02T12:00:00Z" }] });
+    await applyMessage(deps(db), lawyerMail());
+    expect(db.rows("transactions")[0]!.date).toBe("2026-03-23");
+    expect(db.rows("assistant_flags")).toEqual([expect.objectContaining({ kind: "discrepancy" })]);
+  });
+
+  it("L: a transaction coordinator Andrew trusts moves the date", async () => {
+    const db = fakeDb({ transactions: [tx()], work_contacts: [{ ...LAWYER, role: "transaction_coordinator" }] });
+    await applyMessage(deps(db), lawyerMail());
+    expect(db.rows("transactions")[0]!.date).toBe("2026-03-30");
   });
 
   it("L: a stored inspector does not count", async () => {
@@ -785,17 +794,17 @@ describe("final review fixes", () => {
     expect(db.rows("assistant_flags")).toEqual([expect.objectContaining({ kind: "unsure_match", deal_file_id: null })]);
   });
 
-  it("re-review 2: several contacts on the sender's address: one Andrew entered with a trusted role is enough, in any order", async () => {
-    const made = (id: string) => ({ id: `w-${id}`, user_id: USER, tool_call_id: "graph-earlier:people", tool_name: "emailAssistant", table_name: "work_contacts", row_id: id, action: "insert" });
-    const cases: Array<{ contacts: Row[]; ledger: Row[]; moves: boolean }> = [
-      { contacts: [{ ...LAWYER, id: "wc-a" }, { ...LAWYER, id: "wc-b" }], ledger: [made("wc-a")], moves: true },
-      { contacts: [{ ...LAWYER, id: "wc-b" }, { ...LAWYER, id: "wc-a" }], ledger: [made("wc-a")], moves: true },
-      { contacts: [{ ...LAWYER, id: "wc-a", role: "inspector" }, { ...LAWYER, id: "wc-b" }], ledger: [], moves: true },
-      { contacts: [{ ...LAWYER, id: "wc-a" }, { ...LAWYER, id: "wc-b", role: "inspector" }], ledger: [made("wc-a")], moves: false },
-      { contacts: [{ ...LAWYER, id: "wc-a" }, { ...LAWYER, id: "wc-b" }], ledger: [made("wc-a"), made("wc-b")], moves: false },
+  it("re-review 2: several contacts on the sender's address: one Andrew trusts with a trusted role is enough, in any order", async () => {
+    const untrusted = { confirmed_at: null };
+    const cases: Array<{ contacts: Row[]; moves: boolean }> = [
+      { contacts: [{ ...LAWYER, id: "wc-a", ...untrusted }, { ...LAWYER, id: "wc-b" }], moves: true },
+      { contacts: [{ ...LAWYER, id: "wc-b" }, { ...LAWYER, id: "wc-a", ...untrusted }], moves: true },
+      { contacts: [{ ...LAWYER, id: "wc-a", role: "inspector" }, { ...LAWYER, id: "wc-b" }], moves: true },
+      { contacts: [{ ...LAWYER, id: "wc-a", ...untrusted }, { ...LAWYER, id: "wc-b", role: "inspector" }], moves: false },
+      { contacts: [{ ...LAWYER, id: "wc-a", ...untrusted }, { ...LAWYER, id: "wc-b", ...untrusted }], moves: false },
     ];
     for (const c of cases) {
-      const db = fakeDb({ transactions: [tx()], work_contacts: c.contacts, ai_run_writes: c.ledger });
+      const db = fakeDb({ transactions: [tx()], work_contacts: c.contacts });
       await applyMessage(deps(db), lawyerMail());
       expect({ contacts: c.contacts.map((x) => x.id), date: db.rows("transactions")[0]!.date }).toEqual({
         contacts: c.contacts.map((x) => x.id),

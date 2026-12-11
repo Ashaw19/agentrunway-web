@@ -69,6 +69,7 @@ function draftOf(c: WorkContactWithCount): PersonDraft {
     email: c.email ?? "",
     phone: c.phone ?? "",
     notes: c.notes ?? "",
+    trusted: !!c.confirmed_at,
   };
 }
 
@@ -259,7 +260,11 @@ function PersonDialog({
   async function save() {
     setBusy(true);
     setError(null);
-    const res = await api.saveWorkContact({ id: person?.id, ...draft });
+    // Trust is sent only when the box changed (or for someone new), so
+    // opening a person to fix a phone number never answers the morning list's question.
+    const { trusted, ...fields } = draft;
+    const trustChanged = !person || trusted !== !!person.confirmed_at;
+    const res = await api.saveWorkContact({ id: person?.id, ...fields, ...(trustChanged ? { trusted } : {}) });
     if (!res.ok) {
       setError(res.error);
       setBusy(false);
@@ -299,7 +304,13 @@ function PersonDialog({
           <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>
         )}
 
-        <PersonFields value={draft} onChange={setDraft} withNotes disabled={busy} />
+        <PersonFields
+          value={draft}
+          onChange={setDraft}
+          withNotes
+          disabled={busy}
+          trustUnanswered={!!person && !person.confirmed_at && !person.trust_declined_at}
+        />
 
         {person && (
           <section aria-label="Deals" className="space-y-2">

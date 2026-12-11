@@ -16,9 +16,15 @@
  * A note's or follow-up's text is what the assistant wrote for the client
  * record (a short detail, not the email), trimmed to 80 characters. Only
  * writes that landed and are not undone count. Days print in Atlantic time.
+ *
+ * Each line also says where it opens (MorningLink): the client for client,
+ * timeline and memory lines; the pipeline or closed deals for a closing date
+ * or filed documents; the people you work with for people lines; expenses
+ * for receipts; nowhere for a flag (it is a question on the list).
  */
 import type { AIAction } from "@agent-runway/core/lib/ai-activity";
 import type { AiRunWrite } from "@agent-runway/core/types/database";
+import type { MorningLine, MorningLink } from "@agent-runway/core/lib/morning-list-types";
 import { workContactRoleLabel } from "@/lib/work-contacts";
 import { money, shortDay } from "./plain-format";
 
@@ -63,120 +69,152 @@ function afterOf(w: AiRunWrite): Image {
   return (w.after_image ?? {}) as Image;
 }
 
-function clientLines(writes: AiRunWrite[]): string[] {
+function clientOf(w: AiRunWrite, fallback: string | null): MorningLink | null {
+  const id = w.table_name === "clients" ? w.row_id : afterOf(w).client_id;
+  const client = typeof id === "string" && id ? id : fallback;
+  return client ? { kind: "client", id: client } : null;
+}
+
+const line = (text: string, link: MorningLink | null): MorningLine => ({ text, link });
+
+function clientLines(writes: AiRunWrite[], fallback: string | null): MorningLine[] {
   return writes
     .filter((w) => w.table_name === "clients" && w.action === "insert")
     .map((w) => {
       const name = text(afterOf(w).name);
-      return name ? `Added client "${name}"` : "Added a client";
+      return line(name ? `Added client "${name}"` : "Added a client", clientOf(w, fallback));
     });
 }
 
-function timelineLines(writes: AiRunWrite[]): string[] {
-  return writes.some((w) => w.table_name === "contact_activities" && w.action === "insert") ? ["Logged the email on the timeline"] : [];
+function timelineLines(writes: AiRunWrite[], fallback: string | null): MorningLine[] {
+  const w = writes.find((x) => x.table_name === "contact_activities" && x.action === "insert");
+  return w ? [line("Logged the email on the timeline", clientOf(w, fallback))] : [];
 }
 
-function memoryLines(writes: AiRunWrite[]): string[] {
-  const out: string[] = [];
+function memoryLines(writes: AiRunWrite[], fallback: string | null): MorningLine[] {
+  const out: MorningLine[] = [];
   for (const w of writes) {
     if (w.action !== "insert") continue;
     const img = afterOf(w);
     if (w.table_name === "client_notes") {
       const note = text(img.content);
-      out.push(note ? `Noted "${trimmed(note)}"` : "Added a note");
+      out.push(line(note ? `Noted "${trimmed(note)}"` : "Added a note", clientOf(w, fallback)));
     } else if (w.table_name === "contact_tasks") {
       const title = text(img.title);
       const due = shortDay(typeof img.due_date === "string" ? img.due_date : null);
       const what = title ? `Follow-up: ${trimmed(title)}` : "Added a follow-up";
-      out.push(due ? `${what}, due ${due}` : what);
+      out.push(line(due ? `${what}, due ${due}` : what, clientOf(w, fallback)));
     }
   }
   return out;
 }
 
-function dealLines(writes: AiRunWrite[]): string[] {
-  const out: string[] = [];
+const PIPELINE: MorningLink = { kind: "pipeline" };
+const DEALS: MorningLink = { kind: "deals" };
+const PEOPLE: MorningLink = { kind: "people" };
+const EXPENSES: MorningLink = { kind: "expenses" };
+
+function dealLines(writes: AiRunWrite[]): MorningLine[] {
+  const out: MorningLine[] = [];
   for (const w of writes) {
     if (w.action !== "update") continue;
     const column = w.table_name === "pipeline_deals" ? "expected_close_date" : w.table_name === "transactions" ? "date" : null;
     if (!column) continue;
     const day = shortDay(String(afterOf(w)[column] ?? "").slice(0, 10));
-    out.push(day ? `Closing date changed to ${day}` : "Changed the closing date");
+    out.push(line(day ? `Closing date changed to ${day}` : "Changed the closing date", w.table_name === "pipeline_deals" ? PIPELINE : DEALS));
   }
   return out;
 }
 
-function peopleLines(writes: AiRunWrite[], contactNames: ReadonlyMap<string, string>): string[] {
+function peopleLines(writes: AiRunWrite[], contactNames: ReadonlyMap<string, string>): MorningLine[] {
   const names = new Map(contactNames);
   for (const w of writes) {
     const name = w.table_name === "work_contacts" ? text(afterOf(w).name) : null;
     if (name && w.row_id) names.set(w.row_id, name);
   }
   const linked = new Set<string>();
-  const out: string[] = [];
+  const out: MorningLine[] = [];
   for (const w of writes) {
     if (w.table_name !== "deal_parties" || w.action !== "insert") continue;
     const img = afterOf(w);
     const id = typeof img.work_contact_id === "string" ? img.work_contact_id : "";
     linked.add(id);
-    out.push(`Linked ${names.get(id) ?? "someone"} (${workContactRoleLabel(String(img.role ?? ""))})`);
+    out.push(line(`Linked ${names.get(id) ?? "someone"} (${workContactRoleLabel(String(img.role ?? ""))})`, PEOPLE));
   }
   for (const w of writes) {
     if (w.table_name !== "work_contacts" || !w.row_id || linked.has(w.row_id)) continue;
     const img = afterOf(w);
     const name = text(img.name) ?? "someone";
     out.push(
-      w.action === "insert" ? `Added ${name} (${workContactRoleLabel(String(img.role ?? ""))}) to your contacts` : `Updated ${name}'s contact details`,
+      line(
+        w.action === "insert" ? `Added ${name} (${workContactRoleLabel(String(img.role ?? ""))}) to your contacts` : `Updated ${name}'s contact details`,
+        PEOPLE,
+      ),
     );
   }
   return out;
 }
 
-function documentLines(writes: AiRunWrite[]): string[] {
-  const filed = writes.filter((w) => w.table_name === "deal_documents" && w.action === "insert").length;
-  if (filed > 0) return [`Filed ${filed} ${filed === 1 ? "document" : "documents"}`];
-  return writes.some((w) => w.table_name === "deal_files" && w.action === "insert") ? ["Opened a file for the deal"] : [];
+/** The deals list a deal file belongs to, from its image, or null. */
+function dealListOf(writes: AiRunWrite[]): MorningLink | null {
+  const file = writes.find((w) => w.table_name === "deal_files");
+  const img = file ? afterOf(file) : {};
+  if (typeof img.transaction_id === "string" && img.transaction_id) return DEALS;
+  if (typeof img.pipeline_deal_id === "string" && img.pipeline_deal_id) return PIPELINE;
+  return null;
 }
 
-function flagLines(writes: AiRunWrite[]): string[] {
+function documentLines(writes: AiRunWrite[]): MorningLine[] {
+  const filed = writes.filter((w) => w.table_name === "deal_documents" && w.action === "insert").length;
+  if (filed > 0) return [line(`Filed ${filed} ${filed === 1 ? "document" : "documents"}`, dealListOf(writes))];
+  return writes.some((w) => w.table_name === "deal_files" && w.action === "insert") ? [line("Opened a file for the deal", dealListOf(writes))] : [];
+}
+
+function flagLines(writes: AiRunWrite[]): MorningLine[] {
   return writes
     .filter((w) => w.table_name === "assistant_flags" && w.action === "insert")
     .map((w) => {
       const title = text(afterOf(w).title);
-      return title ? `Flagged: "${trimmed(title)}"` : "Flagged something for you";
+      return line(title ? `Flagged: "${trimmed(title)}"` : "Flagged something for you", null);
     });
 }
 
-function expenseLines(writes: AiRunWrite[]): string[] {
+function expenseLines(writes: AiRunWrite[]): MorningLine[] {
   return writes
     .filter((w) => w.table_name === "receipt_expenses" && w.action === "insert")
-    .map((w) => `Expense added: ${vendorAmount(afterOf(w).vendor, afterOf(w).total_amount)}`);
+    .map((w) => line(`Expense added: ${vendorAmount(afterOf(w).vendor, afterOf(w).total_amount)}`, EXPENSES));
 }
 
-function receiptLines(writes: AiRunWrite[]): string[] {
+function receiptLines(writes: AiRunWrite[]): MorningLine[] {
   return writes
     .filter((w) => w.table_name === "mail_receipts" && w.action === "insert")
-    .map((w) => `Receipt from ${vendorAmount(afterOf(w).vendor, afterOf(w).total)} saved`);
+    .map((w) => line(`Receipt from ${vendorAmount(afterOf(w).vendor, afterOf(w).total)} saved`, EXPENSES));
 }
 
 /**
- * One email's lines, in the order of its actions (oldest first). `contactNames`
- * gives the names of work contacts a link names only by id.
+ * One email's lines with where each opens, in the order of its actions
+ * (oldest first). `contactNames` gives the names of work contacts a link
+ * names only by id; `clientId` is the email's client, for a client line whose
+ * write does not carry one.
  */
-export function emailLines(actions: readonly AIAction[], contactNames: ReadonlyMap<string, string>): string[] {
+export function emailLineItems(
+  actions: readonly AIAction[],
+  contactNames: ReadonlyMap<string, string>,
+  clientId: string | null = null,
+): MorningLine[] {
   const expenseStands = actions.some((a) => partOf(a.toolCallId) === "expense" && expenseLines(standing(a)).length > 0);
-  const out: string[] = [];
+  const out: MorningLine[] = [];
   for (const a of actions) {
     const writes = standing(a);
     switch (partOf(a.toolCallId)) {
       case "client":
-        out.push(...clientLines(writes));
+        out.push(...clientLines(writes, clientId));
         break;
       case "timeline":
-        out.push(...timelineLines(writes));
+        out.push(...timelineLines(writes, clientId));
         break;
       case "memory":
-        out.push(...memoryLines(writes));
+        out.push(...memoryLines(writes, clientId));
         break;
       case "deal":
         out.push(...dealLines(writes));
@@ -201,4 +239,9 @@ export function emailLines(actions: readonly AIAction[], contactNames: ReadonlyM
     }
   }
   return out;
+}
+
+/** One email's lines as text only. */
+export function emailLines(actions: readonly AIAction[], contactNames: ReadonlyMap<string, string>): string[] {
+  return emailLineItems(actions, contactNames).map((l) => l.text);
 }

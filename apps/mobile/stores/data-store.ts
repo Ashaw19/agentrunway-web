@@ -653,6 +653,12 @@ interface DataStore {
   /** Dismisses a flag (POST /api/assistant/flags/dismiss); a flag already gone counts as dismissed. */
   dismissMorningFlag: (flagId: string) => Promise<{ ok: boolean; error: string | null }>;
   /**
+   * Yes or No to "Let <person> update closing dates?" (POST
+   * /api/assistant/contacts/trust); the list is read again once it lands, or
+   * when the person is gone.
+   */
+  answerMorningContact: (contactId: string, trust: boolean) => Promise<{ ok: boolean; error: string | null }>;
+  /**
    * Undoes one email's changes in the list's order (core's runUndoSequence,
    * POST /api/ai-activity/undo each), stopping at the first refusal; the list
    * is read again either way. `message` is null on success or when the
@@ -1499,6 +1505,17 @@ export const useDataStore = create<DataStore>((set, get) => {
         return { ok: false, needsConfirm: true, reason: ask.reason };
       }
       // Answered elsewhere (the web, or a vendor rule): the list moves on.
+      if (sent.status === 404) await get().fetchMorningList();
+      return { ok: false, error: errorText(sent.body) };
+    },
+
+    answerMorningContact: async (contactId, trust) => {
+      const sent = await postAssistant("/api/assistant/contacts/trust", { contactId, trust });
+      if (!sent) return { ok: false, error: null };
+      if (sent.ok) {
+        await get().fetchMorningList();
+        return { ok: true, error: null };
+      }
       if (sent.status === 404) await get().fetchMorningList();
       return { ok: false, error: errorText(sent.body) };
     },

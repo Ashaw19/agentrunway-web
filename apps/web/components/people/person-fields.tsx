@@ -2,7 +2,7 @@
 
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { WORK_CONTACT_ROLES } from "@/lib/work-contacts";
+import { WORK_CONTACT_ROLES, isClosingDateRole } from "@/lib/work-contacts";
 import type { WorkContactRole } from "@agent-runway/core/types/database";
 
 export type PersonDraft = {
@@ -12,6 +12,11 @@ export type PersonDraft = {
   email: string;
   phone: string;
   notes: string;
+  /**
+   * Their emails may change a closing date (work_contacts.confirmed_at).
+   * Asked only for a role that could; a person Andrew types in is trusted.
+   */
+  trusted: boolean;
 };
 
 export const EMPTY_PERSON: PersonDraft = {
@@ -21,6 +26,7 @@ export const EMPTY_PERSON: PersonDraft = {
   email: "",
   phone: "",
   notes: "",
+  trusted: true,
 };
 
 export const SELECT_CLASS =
@@ -31,11 +37,14 @@ export function PersonFields({
   onChange,
   withNotes = false,
   disabled,
+  trustUnanswered = false,
 }: {
   value: PersonDraft;
   onChange: (next: PersonDraft) => void;
   withNotes?: boolean;
   disabled?: boolean;
+  /** Saved by the email assistant and not answered yet on the morning list. */
+  trustUnanswered?: boolean;
 }) {
   const set = <K extends keyof PersonDraft>(k: K, v: PersonDraft[K]) => onChange({ ...value, [k]: v });
   return (
@@ -69,6 +78,19 @@ export function PersonFields({
         Phone
         <Input className="mt-1" type="tel" value={value.phone} disabled={disabled} maxLength={60} onChange={(e) => set("phone", e.target.value)} />
       </label>
+      {isClosingDateRole(value.role) && (
+        <label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
+          <input
+            type="checkbox"
+            className="h-4 w-4"
+            checked={value.trusted}
+            disabled={disabled}
+            onChange={(e) => set("trusted", e.target.checked)}
+          />
+          Let their emails update closing dates
+          {trustUnanswered && !value.trusted ? " (not answered yet)" : null}
+        </label>
+      )}
       {withNotes && (
         <label className="text-xs text-muted-foreground sm:col-span-2">
           Notes

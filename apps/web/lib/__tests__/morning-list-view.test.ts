@@ -12,6 +12,8 @@ import {
   receiptAnswerBody,
   orderedQuestions,
   needsCategoryPicker,
+  morningLinkHref,
+  contactTrustToastText,
 } from "@/lib/assistant/morning-list-view";
 
 const q = (over: Partial<MorningQuestion> = {}): MorningQuestion => ({
@@ -122,5 +124,22 @@ describe("orderedQuestions", () => {
     const f = q({ kind: "unsure_match", id: "f1" });
     const r = q({ id: "r2" });
     expect(orderedQuestions([f, r]).map((x) => x.id)).toEqual(["r2", "f1"]);
+  });
+});
+
+describe("morningLinkHref", () => {
+  it("opens the client's profile, the deals tabs, expenses or people", () => {
+    expect(morningLinkHref({ kind: "client", id: "c 1" })).toBe("/crm?client=c%201");
+    expect(morningLinkHref({ kind: "pipeline" })).toBe("/transactions?tab=pipeline");
+    expect(morningLinkHref({ kind: "deals" })).toBe("/transactions");
+    expect(morningLinkHref({ kind: "expenses" })).toBe("/expenses");
+    expect(morningLinkHref({ kind: "people" })).toBe("/people");
+  });
+});
+
+describe("contactTrustToastText", () => {
+  it("says what a Yes and a No mean", () => {
+    expect(contactTrustToastText(true)).toBe("Saved. Closing dates they email about will be updated for you.");
+    expect(contactTrustToastText(false)).toBe("Saved. Their closing-date emails will stay notes for you.");
   });
 });

@@ -390,6 +390,10 @@
     "undoFailed": "Impossible de défaire ce changement. Réessayez.",
     "answerFailed": "Impossible d'enregistrer cette réponse. Réessayez.",
     "dismissFailed": "Impossible d'ignorer cette note. Réessayez.",
-    "doneFailed": "Impossible d'enregistrer. Réessayez."
+    "doneFailed": "Impossible d'enregistrer. Réessayez.",
+    "yes": "Oui",
+    "no": "Non",
+    "contactTrusted": "Enregistré. Les dates de clôture envoyées par courriel par cette personne seront mises à jour pour vous.",
+    "contactDeclined": "Enregistré. Les courriels de cette personne sur les dates de clôture resteront des notes pour vous."
   }
 }

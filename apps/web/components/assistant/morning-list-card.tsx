@@ -28,8 +28,9 @@ import type {
 } from "@agent-runway/core/lib/morning-list-types";
 import { runUndoSequence, undoSequence } from "@agent-runway/core/lib/morning-list-undo";
 import {
-  DONE_TEXT, EMPTY_TEXT, TRUNCATED_TEXT, businessEnabled, cardView, confirmText, needsCategoryPicker,
-  receiptAnswerBody, receiptToastText, sinceLabel, type NoExpenseReason, type ReceiptDecision,
+  DONE_TEXT, EMPTY_TEXT, TRUNCATED_TEXT, businessEnabled, cardView, confirmText, contactTrustToastText,
+  morningLinkHref, needsCategoryPicker, receiptAnswerBody, receiptToastText, sinceLabel,
+  type NoExpenseReason, type ReceiptDecision,
 } from "@/lib/assistant/morning-list-view";
 
 async function postJson(url: string, body: unknown): Promise<Response> {
@@ -131,6 +132,43 @@ function ReceiptQuestion({ q, onChanged }: { q: MorningQuestion; onChanged: () =
   );
 }
 
+function ContactQuestion({ q, onChanged }: { q: MorningQuestion; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+
+  async function answer(trust: boolean) {
+    setBusy(true);
+    try {
+      const res = await postJson("/api/assistant/contacts/trust", { contactId: q.id, trust });
+      if (!res.ok) {
+        toast.error(await errorText(res, "Couldn't save that answer. Try again."));
+        if (res.status === 404) onChanged();
+        return;
+      }
+      toast.success(contactTrustToastText(trust));
+      onChanged();
+    } catch {
+      toast.error("Couldn't save that answer. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <li className="rounded-lg border border-border p-3 space-y-2">
+      <p className="text-sm font-medium">{q.title}</p>
+      {q.detail && <p className="text-xs text-muted-foreground">{q.detail}</p>}
+      <div className="flex flex-wrap items-center gap-3">
+        <Button size="sm" disabled={busy} onClick={() => answer(true)}>
+          Yes
+        </Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => answer(false)}>
+          No
+        </Button>
+      </div>
+    </li>
+  );
+}
+
 function FlagQuestion({ q, onChanged }: { q: MorningQuestion; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
 
@@ -199,7 +237,15 @@ function EmailEntry({ entry, onChanged }: { entry: MorningEmailEntry; onChanged:
       <p className="text-xs text-muted-foreground">{entry.subject}</p>
       <ul className="list-disc pl-5 text-sm space-y-0.5">
         {entry.lines.map((line, i) => (
-          <li key={i}>{line}</li>
+          <li key={i}>
+            {line.link ? (
+              <Link href={morningLinkHref(line.link)} className="underline-offset-4 hover:underline">
+                {line.text}
+              </Link>
+            ) : (
+              line.text
+            )}
+          </li>
         ))}
       </ul>
       {entry.undoParts.length > 0 && (
@@ -279,6 +325,8 @@ export function MorningListCard({ compact = false }: { compact?: boolean }) {
               {questions.map((q) =>
                 q.kind === "receipt" ? (
                   <ReceiptQuestion key={`${q.kind}-${q.id}`} q={q} onChanged={load} />
+                ) : q.kind === "contact" ? (
+                  <ContactQuestion key={`${q.kind}-${q.id}`} q={q} onChanged={load} />
                 ) : (
                   <FlagQuestion key={`${q.kind}-${q.id}`} q={q} onChanged={load} />
                 ),

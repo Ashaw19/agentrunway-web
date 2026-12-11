@@ -6,7 +6,7 @@
  */
 
 import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
-import type { MorningEmailEntry, MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
+import type { MorningEmailEntry, MorningLink, MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
 
 export const EMPTY_TEXT = "Nothing new from your email since yesterday.";
 export const TRUNCATED_TEXT = "Showing the most recent changes.";
@@ -15,6 +15,29 @@ export const DONE_TEXT = "Marked done.";
 export const COMPACT_EMAILS = 5;
 
 export type ReceiptDecision = "business" | "personal";
+
+/** Where a morning-list line opens on the web. */
+export function morningLinkHref(link: MorningLink): string {
+  switch (link.kind) {
+    case "client":
+      return `/crm?client=${encodeURIComponent(link.id)}`;
+    case "pipeline":
+      return "/transactions?tab=pipeline";
+    case "deals":
+      return "/transactions";
+    case "expenses":
+      return "/expenses";
+    case "people":
+      return "/people";
+  }
+}
+
+/** The toast after a Yes or No to trusting someone on closing dates. */
+export function contactTrustToastText(trust: boolean): string {
+  return trust
+    ? "Saved. Closing dates they email about will be updated for you."
+    : "Saved. Their closing-date emails will stay notes for you.";
+}
 /** Why a business answer made no expense (the route's noExpenseReason). */
 export type NoExpenseReason = "duplicate" | "undone" | "no_total";
 

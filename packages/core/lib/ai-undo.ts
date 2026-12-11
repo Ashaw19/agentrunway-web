@@ -44,6 +44,7 @@ import {
   netRowChanges,
   primaryKeyOf,
   rowMatchesImage,
+  withoutUndoIgnored,
   tableLabel,
   TRIGGER_SIDE_EFFECTS,
   type AIAction,
@@ -223,15 +224,15 @@ async function referenceBlocker(
 }
 
 /** The image without AI-written text: what fn_ai_undo_apply compares. */
-function comparable(image: Record<string, unknown> | null): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(image ?? {}).filter(([, v]) => !isRedactedText(v)));
+function comparable(table: string, image: Record<string, unknown> | null): Record<string, unknown> {
+  return withoutUndoIgnored(table, Object.fromEntries(Object.entries(image ?? {}).filter(([, v]) => !isRedactedText(v))));
 }
 
 /** The step that turns this record back. Null when there's nothing to write. */
 export function undoStep(change: RowChange): UndoStep | null {
   const pk = primaryKeyOf(change.table);
   if (change.kind === "created") {
-    return { op: "delete", table: change.table, pk, row_id: change.rowId, expect: comparable(change.after) };
+    return { op: "delete", table: change.table, pk, row_id: change.rowId, expect: comparable(change.table, change.after) };
   }
   if (change.kind === "deleted") {
     return { op: "insert", table: change.table, row: insertableImage(change.table, change.before ?? {}) };
@@ -244,7 +245,7 @@ export function undoStep(change: RowChange): UndoStep | null {
     table: change.table,
     pk,
     row_id: change.rowId,
-    expect: comparable(change.after),
+    expect: comparable(change.table, change.after),
     set: Object.fromEntries(cols.map((c) => [c, before[c] ?? null])),
   };
 }

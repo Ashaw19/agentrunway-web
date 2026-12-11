@@ -5,11 +5,11 @@
  * briefing. Types only, so the phone can share them.
  */
 
-export type MorningQuestionKind = "receipt" | "unsure_match" | "discrepancy" | "condition_email" | "signing_link";
+export type MorningQuestionKind = "receipt" | "contact" | "unsure_match" | "discrepancy" | "condition_email" | "signing_link";
 
 export interface MorningQuestion {
   kind: MorningQuestionKind;
-  /** mail_receipts.id or assistant_flags.id. */
+  /** mail_receipts.id, work_contacts.id (contact: "Let X update closing dates?") or assistant_flags.id. */
   id: string;
   /** "Business or personal? Staples $45.20" or the flag's title. */
   title: string;
@@ -21,6 +21,23 @@ export interface MorningQuestion {
   vendor: string | null;
 }
 
+/**
+ * Where a line opens. Each app maps it to its own screen: a client's profile,
+ * the pipeline deals, the closed deals, expenses, or the people you work with.
+ */
+export type MorningLink =
+  | { kind: "client"; id: string }
+  | { kind: "pipeline" }
+  | { kind: "deals" }
+  | { kind: "expenses" }
+  | { kind: "people" };
+
+export interface MorningLine {
+  text: string;
+  /** Null when there is nowhere better to go than the list itself (a flag). */
+  link: MorningLink | null;
+}
+
 export interface MorningEmailEntry {
   /** The email's Graph message id. */
   graphId: string;
@@ -28,8 +45,8 @@ export interface MorningEmailEntry {
   who: string;
   subject: string;
   receivedAt: string;
-  /** One plain-words line per change still standing, saying what was done (apps/web lib/mail/morning-list-lines.ts). */
-  lines: string[];
+  /** One plain-words line per change still standing, saying what was done, and where it opens (apps/web lib/mail/morning-list-lines.ts). */
+  lines: MorningLine[];
   replyDrafted: boolean;
   /** A deal (transactions) or expense (receipt_expenses) was written. */
   taxRelated: boolean;

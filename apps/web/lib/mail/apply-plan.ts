@@ -10,6 +10,7 @@ import {
   type RaisableFlag,
 } from "./deal-flags";
 import type { MailUnderstanding } from "./understanding";
+import { TRUSTED_WORK_ROLES } from "@/lib/work-contacts";
 
 export type DealSnapshot =
   | { kind: "pipeline"; id: string; expectedCloseDate: string | null; estimatedPrice: number | null }
@@ -59,18 +60,8 @@ const CLOSING_DATE_WRITERS: ReadonlySet<MailUnderstanding["senderRole"]> = new S
   "co_op_agent",
 ]);
 
-/**
- * Stored work contact roles trusted to move a closing date. Brokerage admin
- * and transaction coordinator both count as the brokerage's admin.
- */
-export const TRUSTED_WORK_ROLES: ReadonlySet<string> = new Set([
-  "lawyer",
-  "lender",
-  "mortgage_broker",
-  "brokerage_admin",
-  "transaction_coordinator",
-  "co_op_agent",
-]);
+/** Stored work contact roles trusted to move a closing date (lib/work-contacts.ts). */
+export { TRUSTED_WORK_ROLES };
 
 /** A receipt that names US dollars: never an automatic CAD expense. */
 const USD = /\bUSD\b|\bUS\s*\$|\$\s*US\b|\bU\.S\.|\bUS\s+dollars?\b/i;

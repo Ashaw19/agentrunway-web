@@ -26,6 +26,11 @@ export type WorkContactInput = {
   email?: string | null;
   phone?: string | null;
   notes?: string | null;
+  /**
+   * Their emails may change a closing date. A new person is trusted unless
+   * this is false; an edit changes the answer only when this is given.
+   */
+  trusted?: boolean;
 };
 
 export type WorkContactDeal = {
@@ -116,17 +121,37 @@ export async function saveWorkContact(input: WorkContactInput): Promise<ActionRe
       notes: clean(input.notes, MAX_NOTES),
     };
 
+    const nowIso = new Date().toISOString();
+    let trust: { confirmed_at?: string | null; trust_declined_at?: string | null } = {};
+    if (!input.id) {
+      trust = input.trusted === false
+        ? { confirmed_at: null, trust_declined_at: nowIso }
+        : { confirmed_at: nowIso, trust_declined_at: null };
+    } else if (typeof input.trusted === "boolean") {
+      // Only a changed answer is written, so an untouched box keeps its date.
+      const { data: current, error: readError } = await me.supabase
+        .from("work_contacts")
+        .select("confirmed_at, trust_declined_at")
+        .eq("id", input.id)
+        .eq("user_id", me.userId)
+        .maybeSingle();
+      if (readError) return FAILED("save this person");
+      const row = current as { confirmed_at: string | null; trust_declined_at: string | null } | null;
+      if (row && input.trusted && !row.confirmed_at) trust = { confirmed_at: nowIso, trust_declined_at: null };
+      if (row && !input.trusted && (row.confirmed_at || !row.trust_declined_at)) trust = { confirmed_at: null, trust_declined_at: nowIso };
+    }
+
     const res = input.id
       ? await me.supabase
           .from("work_contacts")
-          .update(fields)
+          .update({ ...fields, ...trust })
           .eq("id", input.id)
           .eq("user_id", me.userId)
           .select("*")
           .maybeSingle()
       : await me.supabase
           .from("work_contacts")
-          .insert({ ...fields, user_id: me.userId })
+          .insert({ ...fields, ...trust, user_id: me.userId })
           .select("*")
           .maybeSingle();
     if (res.error?.code === "23505") {
