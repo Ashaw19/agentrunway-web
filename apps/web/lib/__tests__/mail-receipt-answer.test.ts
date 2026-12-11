@@ -1,6 +1,6 @@
 /** Andrew's answer to a receipt question. Made-up data only; an in-memory fake admin client with storage. */
 import { describe, expect, it, vi } from "vitest";
-import { answerReceipt, ALREADY_ANSWERED, PICK_CATEGORY, RECEIPT_NOT_FOUND, NO_TOTAL } from "../mail/receipt-answer";
+import { answerReceipt, ALREADY_ANSWERED, PICK_CATEGORY, RECEIPT_NOT_FOUND } from "../mail/receipt-answer";
 import { deterministicId } from "../mail/apply-message";
 import { actionUndoBlocker, groupWritesIntoActions } from "@agent-runway/core/lib/ai-activity";
 import type { AiRunWrite } from "@agent-runway/core/types/database";
@@ -9,6 +9,9 @@ type Row = Record<string, unknown>;
 type Err = { code?: string; message: string };
 
 const USER = "user-1";
+/** The clock the answers run at, and a time just after it (a claim made now). */
+const NOW = new Date("2026-03-11T16:00:00.000Z");
+const FRESH = NOW.getTime();
 
 function fakeDb(seed: Record<string, Row[]> = {}) {
   const tables: Record<string, Row[]> = {};
@@ -54,7 +57,8 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
       }
       if (op === "update") {
         const hit = rows(table).filter(match);
-        for (const r of hit) Object.assign(r, patch);
+        // mail_receipts' trigger moves updated_at on every update.
+        for (const r of hit) Object.assign(r, patch, "updated_at" in r ? { updated_at: new Date(FRESH + ++n * 1000).toISOString() } : {});
         return { data: hit.map((r) => ({ ...r })), error: null };
       }
       return { data: rows(table).filter(match).slice(0, max).map((r) => ({ ...r })), error: null };
@@ -163,7 +167,7 @@ describe("answerReceipt", () => {
   it("business with the stored category makes one expense, recorded under part expense and undoable", async () => {
     const db = seed();
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: false });
-    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true, noExpenseReason: null });
 
     const exId = deterministicId("graph-a", "expense", 0);
     expect(db.rows("receipt_expenses")).toHaveLength(1);
@@ -217,23 +221,26 @@ describe("answerReceipt", () => {
     const db = seed();
     db.rows("mail_receipts")[0]!.category_key = null;
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: false, categoryKey: "vehicle_fuel" });
-    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true, noExpenseReason: null });
     expect(db.rows("receipt_expenses")[0]!.category_key).toBe("vehicle_fuel");
     expect(db.rows("mail_receipts")[0]!.category_key).toBe("vehicle_fuel");
   });
 
-  it("business on a receipt with no readable total is refused and changes nothing", async () => {
+  it("business on a receipt with no readable total is answered with no expense, to be added by hand", async () => {
     const db = seed();
     db.rows("mail_receipts")[0]!.total = 0;
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true });
-    expect(res).toEqual({ ok: false, error: NO_TOTAL });
-    expect(db.writes()).toHaveLength(0);
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: false, noExpenseReason: "no_total" });
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew", expense_id: null, category_key: "office_supplies" });
+    expect(db.rows("receipt_expenses")).toHaveLength(0);
+    expect(db.rows("ai_run_writes")).toHaveLength(0);
+    expect(db.rows("vendor_rules")).toEqual([{ user_id: USER, vendor_key: "northwind paper", decision: "business" }]);
   });
 
   it("personal makes no expense", async () => {
     const db = seed();
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "personal", always: false });
-    expect(res).toEqual({ ok: true, settled: 1, expenseMade: false });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: false, noExpenseReason: null });
     expect(db.rows("receipt_expenses")).toHaveLength(0);
     expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "personal", decided_by: "andrew" });
     expect(db.rows("mail_receipts")[0]!.expense_id).toBeNull();
@@ -255,7 +262,7 @@ describe("answerReceipt", () => {
       vendor_rules: [{ user_id: USER, vendor_key: "northwind paper", decision: "personal" }],
     });
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true });
-    expect(res).toEqual({ ok: true, settled: 3, expenseMade: true });
+    expect(res).toEqual({ ok: true, settled: 3, expenseMade: true, noExpenseReason: null });
 
     expect(db.rows("vendor_rules")).toEqual([{ user_id: USER, vendor_key: "northwind paper", decision: "business" }]);
     const by = (id: string) => db.rows("mail_receipts").find((r) => r.id === id)!;
@@ -278,7 +285,7 @@ describe("answerReceipt", () => {
       mail_receipts: [receipt("rcpt-b", "mail-b", { total: 20 }), receipt("rcpt-d", "mail-d", { total: 12, category_key: null })],
     });
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "personal", always: true });
-    expect(res).toEqual({ ok: true, settled: 3, expenseMade: false });
+    expect(res).toEqual({ ok: true, settled: 3, expenseMade: false, noExpenseReason: null });
     expect(db.rows("vendor_rules")).toEqual([{ user_id: USER, vendor_key: "northwind paper", decision: "personal" }]);
     expect(db.rows("mail_receipts").every((r) => r.decision === "personal" && r.decided_by === "andrew")).toBe(true);
     expect(db.rows("receipt_expenses")).toHaveLength(0);
@@ -314,7 +321,7 @@ describe("answerReceipt", () => {
     });
     const t = deps(db);
     const res = await answerReceipt(t.d, { receiptId: "rcpt-a", decision: "personal", always: true });
-    expect(res).toEqual({ ok: true, settled: 2, expenseMade: false });
+    expect(res).toEqual({ ok: true, settled: 2, expenseMade: false, noExpenseReason: null });
     expect(t.deleteAlert).toHaveBeenCalledTimes(1);
     expect(t.deleteAlert).toHaveBeenCalledWith("tok", "ev-1");
     const alert = (id: string) => db.rows("assistant_alerts").find((r) => r.id === id)!;
@@ -335,7 +342,7 @@ describe("answerReceipt", () => {
     const logged = JSON.stringify([...warn.mock.calls, ...err.mock.calls]);
     warn.mockRestore();
     err.mockRestore();
-    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true, noExpenseReason: null });
     expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew" });
     expect(db.rows("receipt_expenses")).toHaveLength(1);
     expect(db.rows("assistant_alerts")[0]!.status).toBe("sent");
@@ -354,7 +361,7 @@ describe("answerReceipt", () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       const res = await answerReceipt(t.d, { receiptId: "rcpt-a", decision: "business", always: false });
       warn.mockRestore();
-      expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
+      expect(res).toEqual({ ok: true, settled: 1, expenseMade: true, noExpenseReason: null });
       expect(t.deleteAlert).not.toHaveBeenCalled();
       expect(db.rows("assistant_alerts")[0]!.status).toBe("sent");
       expect(db.rows("receipt_expenses")).toHaveLength(1);
@@ -376,15 +383,22 @@ describe("answerReceipt", () => {
   it("an existing expense on the same day with the same total is a true duplicate: answered, no second expense", async () => {
     for (const vendor of ["Northwind Paper", "SQ *NWP 0042"]) {
       const db = seed({ receipt_expenses: [{ id: "hand-1", user_id: USER, vendor, expense_date: "2026-03-05", total_amount: 56.5 }] });
+      for (const confirm of [false, true]) {
+        const db2 = seed({ receipt_expenses: [{ id: "hand-1", user_id: USER, vendor, expense_date: "2026-03-05", total_amount: 56.5 }] });
+        // A true duplicate is never asked about: it settles with no expense, confirmed or not.
+        expect(await answerReceipt(deps(db2).d, { receiptId: "rcpt-a", decision: "business", always: false, confirm })).toEqual({
+          ok: true, settled: 1, expenseMade: false, noExpenseReason: "duplicate",
+        });
+      }
       const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: false });
-      expect(res).toEqual({ ok: true, settled: 1, expenseMade: false });
+      expect(res).toEqual({ ok: true, settled: 1, expenseMade: false, noExpenseReason: "duplicate" });
       expect(db.rows("receipt_expenses")).toHaveLength(1);
       expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew", expense_id: null });
       expect(db.rows("ai_run_writes")).toHaveLength(0);
     }
   });
 
-  it("softer signs (a recurring entry, the same vendor and total within 35 days) give way to Andrew's answer", async () => {
+  it("softer signs (a recurring entry, the same vendor and total within 35 days) give way to Andrew's confirmed answer", async () => {
     const soft: Array<Record<string, Row[]>> = [
       { recurring_expenses: [{ id: "r1", user_id: USER, name: "Northwind Paper", amount: 5, is_active: true, end_date: null }] },
       { recurring_expenses: [{ id: "r1", user_id: USER, name: "Office things", amount: 56.5, is_active: true, end_date: null }] },
@@ -397,8 +411,8 @@ describe("answerReceipt", () => {
     for (const s of soft) {
       const db = seed(s);
       const before = db.rows("receipt_expenses").length;
-      const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: false });
-      expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
+      const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: false, confirm: true });
+      expect(res).toEqual({ ok: true, settled: 1, expenseMade: true, noExpenseReason: null });
       expect(db.rows("receipt_expenses")).toHaveLength(before + 1);
       expect(db.rows("mail_receipts").find((r) => r.id === "rcpt-a")).toMatchObject({ expense_id: deterministicId("graph-a", "expense", 0) });
     }
@@ -409,7 +423,7 @@ describe("answerReceipt", () => {
       ai_run_writes: [{ id: "w-1", user_id: USER, tool_call_id: "graph-a:expense", table_name: "receipt_expenses", undone_at: "2026-03-10T00:00:00Z" }],
     });
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: false });
-    expect(res).toEqual({ ok: true, settled: 1, expenseMade: false });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: false, noExpenseReason: "undone" });
     expect(db.rows("receipt_expenses")).toHaveLength(0);
   });
   // ── review fixes ──
@@ -421,7 +435,7 @@ describe("answerReceipt", () => {
       answerReceipt(d, { receiptId: "rcpt-a", decision: "personal", always: false }),
       answerReceipt(d, { receiptId: "rcpt-a", decision: "business", always: false }),
     ]);
-    expect(personal).toEqual({ ok: true, settled: 1, expenseMade: false });
+    expect(personal).toEqual({ ok: true, settled: 1, expenseMade: false, noExpenseReason: null });
     expect(business).toEqual({ ok: false, error: ALREADY_ANSWERED });
     expect(db.rows("receipt_expenses")).toHaveLength(0);
     expect(db.rows("ai_run_writes")).toHaveLength(0);
@@ -435,7 +449,7 @@ describe("answerReceipt", () => {
       answerReceipt(d, { receiptId: "rcpt-a", decision: "business", always: true }),
       answerReceipt(d, { receiptId: "rcpt-a", decision: "personal", always: true }),
     ]);
-    expect(business).toEqual({ ok: true, settled: 1, expenseMade: true });
+    expect(business).toEqual({ ok: true, settled: 1, expenseMade: true, noExpenseReason: null });
     expect(personal).toEqual({ ok: false, error: ALREADY_ANSWERED });
     expect(db.rows("receipt_expenses")).toHaveLength(1);
     expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew" });
@@ -450,15 +464,22 @@ describe("answerReceipt", () => {
     expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "ask", decided_by: "assistant" });
     db.failWhen(() => null);
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true });
-    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true, noExpenseReason: null });
     expect(db.rows("receipt_expenses")).toHaveLength(1);
   });
 
-  it("a vendor rule that fails to save gives the claim back and rethrows", async () => {
+  it("the vendor rule is saved after the answer lands: one that fails to save leaves the answer saved, logged by id", async () => {
     const db = seed();
     db.failWhen((table) => (table === "vendor_rules" ? { code: "42501", message: "denied" } : null));
-    await expect(answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "personal", always: true })).rejects.toThrow(/42501/);
-    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "ask", decided_by: "assistant" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "personal", always: true });
+    const logged = JSON.stringify(warn.mock.calls);
+    warn.mockRestore();
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: false, noExpenseReason: null });
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "personal", decided_by: "andrew" });
+    expect(logged).toContain("rcpt-a");
+    expect(logged).toContain("42501");
+    expect(logged).not.toContain("Northwind");
   });
 
   it("another receipt's database error never fails the answer: it stays a question, the answer saves, alerts clear", async () => {
@@ -479,7 +500,7 @@ describe("answerReceipt", () => {
     const res = await answerReceipt(t.d, { receiptId: "rcpt-a", decision: "business", always: true });
     const logged = JSON.stringify(warn.mock.calls);
     warn.mockRestore();
-    expect(res).toEqual({ ok: true, settled: 2, expenseMade: true });
+    expect(res).toEqual({ ok: true, settled: 2, expenseMade: true, noExpenseReason: null });
     const by = (id: string) => db.rows("mail_receipts").find((r) => r.id === id)!;
     expect(by("rcpt-a")).toMatchObject({ decision: "business", decided_by: "andrew" });
     expect(by("rcpt-b")).toMatchObject({ decision: "ask", decided_by: "vendor_rule" });
@@ -492,7 +513,7 @@ describe("answerReceipt", () => {
     expect(t.deleteAlert).toHaveBeenCalledWith("tok", "ev-a");
   });
 
-  it("receipts settled by always get the full checks: a held one stays a question; the answered one uses only the true-duplicate rule", async () => {
+  it("receipts settled by always get the full checks: a held one stays a question; the answered one, confirmed, uses only the true-duplicate rule", async () => {
     const db = seed({
       mail_messages: [mail("mail-b", "graph-b"), mail("mail-c", "graph-c")],
       mail_receipts: [
@@ -502,8 +523,8 @@ describe("answerReceipt", () => {
       // A recurring entry for the vendor: a softer sign.
       recurring_expenses: [{ id: "r1", user_id: USER, name: "Northwind Paper", amount: 5, is_active: true, end_date: null }],
     });
-    const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true });
-    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
+    const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true, confirm: true });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true, noExpenseReason: null });
     expect(db.rows("receipt_expenses").map((r) => r.id)).toEqual([deterministicId("graph-a", "expense", 0)]);
     const by = (id: string) => db.rows("mail_receipts").find((r) => r.id === id)!;
     expect(by("rcpt-b")).toMatchObject({ decision: "ask", decided_by: "vendor_rule", expense_id: null });
@@ -514,5 +535,98 @@ describe("answerReceipt", () => {
     const db = seed();
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "personal", always: false });
     expect(res).toMatchObject({ ok: true, expenseMade: false });
+  });
+  // ── final review: rulings H and I ──
+
+  it("a sign the bill may already be in Agent Runway asks Andrew first: the claim is given back, nothing is written", async () => {
+    const cases: Array<[Record<string, Row[]>, string]> = [
+      [{ recurring_expenses: [{ id: "r1", user_id: USER, name: "Northwind Paper", amount: 5, is_active: true, end_date: null }] }, "You have a recurring expense for this vendor"],
+      [{ recurring_expenses: [{ id: "r1", user_id: USER, name: "Office things", amount: 56.5, is_active: true, end_date: null }] }, "You have a recurring expense for the same amount"],
+      [
+        { receipt_expenses: [{ id: "hand-1", user_id: USER, vendor: "Northwind Paper", expense_date: "2026-02-20", total_amount: 56.5 }] },
+        "An expense from this vendor for the same amount is already in Agent Runway, dated Fri 20 Feb",
+      ],
+      [
+        {
+          mail_messages: [mail("mail-z", "graph-z")],
+          mail_receipts: [receipt("rcpt-z", "mail-z", { decision: "personal", decided_by: "assistant", receipt_date: "2026-03-04", created_at: "2026-03-04T15:00:00.000Z" })],
+        },
+        "A receipt from this vendor for the same amount came in on Wed 4 Mar",
+      ],
+    ];
+    for (const [extra, reason] of cases) {
+      const db = seed(extra);
+      const before = db.rows("receipt_expenses").length;
+      const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true });
+      expect(res).toEqual({ ok: false, needsConfirm: true, reason });
+      expect(reason).not.toMatch(/[–—]/);
+      expect(db.rows("receipt_expenses")).toHaveLength(before);
+      expect(db.rows("mail_receipts").find((r) => r.id === "rcpt-a")).toMatchObject({ decision: "ask", decided_by: "assistant", expense_id: null });
+      expect(db.rows("vendor_rules")).toHaveLength(0);
+      expect(db.rows("ai_run_writes")).toHaveLength(0);
+      // Confirmed, the answer goes through.
+      const again = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true, confirm: true });
+      expect(again).toMatchObject({ ok: true, expenseMade: true, noExpenseReason: null });
+    }
+  });
+
+  it("a claim left more than 2 minutes ago counts as open again; a newer one is still an answer in progress", async () => {
+    const stale = seed();
+    Object.assign(stale.rows("mail_receipts")[0]!, { decided_by: "andrew", updated_at: "2026-03-11T15:57:00.000Z" });
+    const res = await answerReceipt(deps(stale, { now: () => NOW }).d, { receiptId: "rcpt-a", decision: "business", always: false });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true, noExpenseReason: null });
+    expect(stale.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew" });
+
+    const fresh = seed();
+    Object.assign(fresh.rows("mail_receipts")[0]!, { decided_by: "andrew", updated_at: "2026-03-11T15:59:00.000Z" });
+    expect(await answerReceipt(deps(fresh, { now: () => NOW }).d, { receiptId: "rcpt-a", decision: "personal", always: false })).toEqual({
+      ok: false, error: ALREADY_ANSWERED,
+    });
+    expect(fresh.writes()).toHaveLength(0);
+  });
+
+  it("two answers racing for a stale claim: only one wins", async () => {
+    const db = seed();
+    Object.assign(db.rows("mail_receipts")[0]!, { decided_by: "andrew", updated_at: "2026-03-11T15:50:00.000Z" });
+    const { d } = deps(db, { now: () => NOW });
+    const results = await Promise.all([
+      answerReceipt(d, { receiptId: "rcpt-a", decision: "personal", always: false }),
+      answerReceipt(d, { receiptId: "rcpt-a", decision: "business", always: false }),
+    ]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results).toContainEqual({ ok: false, error: ALREADY_ANSWERED });
+  });
+
+  it("a stale claim given back on a held answer becomes the assistant's question again", async () => {
+    const db = seed({ recurring_expenses: [{ id: "r1", user_id: USER, name: "Northwind Paper", amount: 5, is_active: true, end_date: null }] });
+    Object.assign(db.rows("mail_receipts")[0]!, { decided_by: "andrew", updated_at: "2026-03-11T15:50:00.000Z" });
+    const res = await answerReceipt(deps(db, { now: () => NOW }).d, { receiptId: "rcpt-a", decision: "business", always: false });
+    expect(res).toMatchObject({ ok: false, needsConfirm: true });
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "ask", decided_by: "assistant" });
+  });
+
+  it("always: a stale-claimed other is settled, a freshly claimed one is left alone, and at most 25 others are settled", async () => {
+    const db = seed({
+      mail_messages: [mail("mail-s", "graph-s"), mail("mail-f", "graph-f")],
+      mail_receipts: [
+        receipt("rcpt-s", "mail-s", { total: 20, decided_by: "andrew", updated_at: "2026-03-11T15:00:00.000Z" }),
+        receipt("rcpt-f", "mail-f", { total: 21, decided_by: "andrew", updated_at: "2026-03-11T15:59:30.000Z" }),
+      ],
+    });
+    const res = await answerReceipt(deps(db, { now: () => NOW }).d, { receiptId: "rcpt-a", decision: "personal", always: true });
+    expect(res).toMatchObject({ ok: true, settled: 2 });
+    const by = (id: string) => db.rows("mail_receipts").find((r) => r.id === id)!;
+    expect(by("rcpt-s")).toMatchObject({ decision: "personal", decided_by: "andrew" });
+    expect(by("rcpt-f")).toMatchObject({ decision: "ask", decided_by: "andrew" });
+
+    const many: Row[] = [];
+    const mails: Row[] = [];
+    for (let i = 0; i < 30; i++) {
+      mails.push(mail(`mail-m${i}`, `graph-m${i}`));
+      many.push(receipt(`rcpt-m${i}`, `mail-m${i}`, { total: 10 + i }));
+    }
+    const big = seed({ mail_messages: mails, mail_receipts: many });
+    const out = await answerReceipt(deps(big).d, { receiptId: "rcpt-a", decision: "personal", always: true });
+    expect(out).toMatchObject({ ok: true, settled: 26 });
   });
 });

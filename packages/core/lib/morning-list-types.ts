@@ -28,7 +28,7 @@ export interface MorningEmailEntry {
   who: string;
   subject: string;
   receivedAt: string;
-  /** One plain-words line per change still standing (describeAction). */
+  /** One plain-words line per change still standing, saying what was done (apps/web lib/mail/morning-list-lines.ts). */
   lines: string[];
   replyDrafted: boolean;
   /** A deal (transactions) or expense (receipt_expenses) was written. */

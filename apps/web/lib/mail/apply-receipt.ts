@@ -31,6 +31,7 @@ import type { MailAttachmentMeta, MailMessage } from "@agent-runway/core/types/d
 import { vendorKey } from "./apply-plan";
 import { deterministicId, type ApplyReceiptInput } from "./apply-message";
 import { partRecorded, recordAssistantWrites } from "./assistant-writes";
+import { shortDay } from "./plain-format";
 
 type Row = Record<string, unknown>;
 type DbError = { code?: string; message?: string } | null;
@@ -133,30 +134,42 @@ function usableReceiptDate(date: unknown, receivedDay: string): string | null {
 }
 
 /**
- * True when this bill may already be in AR, so a business expense would count
- * it twice. Our own rows (this email's receipt and expense) never count.
- * With holdBackOn "same_bill" only an expense on the same day with the same
- * total counts (from any vendor: a statement line names vendors its own way);
- * the softer signs (a recurring entry, the same vendor and total within 35
- * days) are left out.
+ * Why a bill may already be in AR, in plain words for Andrew ("This may
+ * already be in Agent Runway: <text>. Add it anyway?"). `same_day` is a true
+ * duplicate: an expense on the same day with the same total.
+ */
+export interface HoldReason {
+  kind: "same_day" | "recurring" | "vendor_expense" | "vendor_receipt";
+  text: string;
+}
+
+export const SAME_DAY_TEXT = "An expense for the same amount on the same day is already in Agent Runway";
+
+/**
+ * Why this bill may already be in AR, so a business expense would count it
+ * twice, or null. Our own rows (this email's receipt and expense) never count.
+ * The true duplicate (an expense on the same day with the same total, from any
+ * vendor: a statement line names vendors its own way) is checked first. With
+ * holdBackOn "same_bill" it is the only check; the softer signs (a recurring
+ * entry, the same vendor and total within 35 days) are left out.
  */
 async function mayAlreadyBeInAR(
   admin: SupabaseClient,
   userId: string,
   bill: { key: string; total: number; day: string; messageId: string; receiptId: string; expenseId: string },
   holdBackOn: ReceiptExpenseInput["holdBackOn"] = "any_sign",
-): Promise<boolean> {
+): Promise<HoldReason | null> {
   const near = (day: unknown) => typeof day === "string" && Math.abs(daysBetween(bill.day, day.slice(0, 10))) <= SAME_BILL_DAYS;
 
-  if (holdBackOn === "same_bill") {
-    const { data, error } = await admin
-      .from("receipt_expenses")
-      .select("id, expense_date")
-      .eq("user_id", userId)
-      .eq("total_amount", bill.total);
-    if (error) throw fail("expense duplicate check", error as DbError);
-    return ((data as Row[] | null) ?? []).some((r) => r.id !== bill.expenseId && String(r.expense_date ?? "").slice(0, 10) === bill.day);
-  }
+  const { data: expenses, error: expenseError } = await admin
+    .from("receipt_expenses")
+    .select("id, vendor, expense_date")
+    .eq("user_id", userId)
+    .eq("total_amount", bill.total);
+  if (expenseError) throw fail("expense duplicate check", expenseError as DbError);
+  const others = ((expenses as Row[] | null) ?? []).filter((r) => r.id !== bill.expenseId);
+  if (others.some((r) => String(r.expense_date ?? "").slice(0, 10) === bill.day)) return { kind: "same_day", text: SAME_DAY_TEXT };
+  if (holdBackOn === "same_bill") return null;
 
   const { data: recurring, error: recurringError } = await admin
     .from("recurring_expenses")
@@ -165,18 +178,21 @@ async function mayAlreadyBeInAR(
     .eq("is_active", true);
   if (recurringError) throw fail("recurring check", recurringError as DbError);
   const active = ((recurring as Row[] | null) ?? []).filter((r) => r.end_date == null || String(r.end_date) >= bill.day);
-  if (active.some((r) => vendorKey(String(r.name ?? "")) === bill.key || Math.abs(Number(r.amount) - bill.total) <= 0.010001)) return true;
+  if (active.some((r) => vendorKey(String(r.name ?? "")) === bill.key)) {
+    return { kind: "recurring", text: "You have a recurring expense for this vendor" };
+  }
+  if (active.some((r) => Math.abs(Number(r.amount) - bill.total) <= 0.010001)) {
+    return { kind: "recurring", text: "You have a recurring expense for the same amount" };
+  }
 
-  const { data: expenses, error: expenseError } = await admin
-    .from("receipt_expenses")
-    .select("id, vendor, expense_date")
-    .eq("user_id", userId)
-    .eq("total_amount", bill.total);
-  if (expenseError) throw fail("expense duplicate check", expenseError as DbError);
-  for (const r of (expenses as Row[] | null) ?? []) {
-    if (r.id === bill.expenseId) continue;
-    if (String(r.expense_date ?? "").slice(0, 10) === bill.day) return true;
-    if (vendorKey(String(r.vendor ?? "")) === bill.key && near(r.expense_date)) return true;
+  for (const r of others) {
+    if (vendorKey(String(r.vendor ?? "")) === bill.key && near(r.expense_date)) {
+      const day = shortDay(String(r.expense_date ?? "").slice(0, 10));
+      return {
+        kind: "vendor_expense",
+        text: `An expense from this vendor for the same amount is already in Agent Runway${day ? `, dated ${day}` : ""}`,
+      };
+    }
   }
 
   const { data: receipts, error: receiptError } = await admin
@@ -188,10 +204,15 @@ async function mayAlreadyBeInAR(
   for (const r of (receipts as Row[] | null) ?? []) {
     if (r.id === bill.receiptId || r.mail_message_id === bill.messageId) continue;
     if (r.vendor_key !== bill.key) continue;
-    const day = r.receipt_date ?? (typeof r.created_at === "string" ? atlanticISODate(new Date(Date.parse(r.created_at))) : null);
-    if (near(day)) return true;
+    const created = typeof r.created_at === "string" ? atlanticISODate(new Date(Date.parse(r.created_at))) : null;
+    const day = r.receipt_date ?? created;
+    if (near(day)) {
+      // When it came in: the day its email was read, else its printed date.
+      const shown = shortDay(created ?? String(r.receipt_date));
+      return { kind: "vendor_receipt", text: `A receipt from this vendor for the same amount came in${shown ? ` on ${shown}` : " recently"}` };
+    }
   }
-  return false;
+  return null;
 }
 
 export interface ReceiptExpenseInput {
@@ -234,7 +255,9 @@ export type ReceiptExpenseStatus =
  * alone, and linked back onto mail_receipts.expense_id. Used by applyReceipt
  * and by Andrew's answer to a receipt question (receipt-answer.ts).
  */
-export async function createReceiptExpense(input: ReceiptExpenseInput): Promise<{ status: ReceiptExpenseStatus; expenseId: string }> {
+export async function createReceiptExpense(
+  input: ReceiptExpenseInput,
+): Promise<{ status: ReceiptExpenseStatus; expenseId: string; reason?: HoldReason }> {
   const { admin, userId, message, receipt: mr } = input;
   const expenseId = deterministicId(message.graph_id, "expense", 0);
   const receivedDay = atlanticISODate(new Date(Date.parse(message.received_at)));
@@ -251,7 +274,8 @@ export async function createReceiptExpense(input: ReceiptExpenseInput): Promise<
     const storedDay = usableReceiptDate(mr.receipt_date, receivedDay) ?? receivedDay;
     const storedKey = String(mr.vendor_key);
     const bill = { key: storedKey, total: storedTotal, day: storedDay, messageId: message.id, receiptId: String(mr.id), expenseId };
-    if (await mayAlreadyBeInAR(admin, userId, bill, input.holdBackOn)) return { status: "held", expenseId };
+    const reason = await mayAlreadyBeInAR(admin, userId, bill, input.holdBackOn);
+    if (reason) return { status: "held", expenseId, reason };
 
     const path = await storeAttachment(input, expenseId);
     const row = receiptExpenseRow({
@@ -319,7 +343,7 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
     !mr &&
     decision === "business" &&
     total !== null &&
-    (await mayAlreadyBeInAR(admin, userId, { key, total, day, messageId: message.id, receiptId, expenseId }))
+    (await mayAlreadyBeInAR(admin, userId, { key, total, day, messageId: message.id, receiptId, expenseId })) !== null
   ) {
     decision = "ask";
   }

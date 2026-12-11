@@ -35,7 +35,14 @@ import { activityRow, clientRow, pipelineDealRow, transactionRow } from "@agent-
 import type { ImportCandidate } from "@agent-runway/core/lib/contact-match";
 import type { MorningEmailEntry, MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
 import { runUndoSequence, undoSequence } from "@agent-runway/core/lib/morning-list-undo";
-import { receiptAnswerBody, toMorningList, undoPostResult, type ReceiptDecision } from "../lib/morning-list-view";
+import {
+  receiptAnswerBody,
+  toMorningList,
+  toNoExpenseReason,
+  undoPostResult,
+  type NoExpenseReason,
+  type ReceiptDecision,
+} from "../lib/morning-list-view";
 
 /** How Import from Contacts files new clients (filterable, removable in one go). */
 export const IMPORT_TAG = "iPhone import";
@@ -625,15 +632,24 @@ interface DataStore {
   fetchMorningList: () => Promise<void>;
   /**
    * Answers a receipt question (POST /api/assistant/receipt-answer). On
-   * success, or a 404 (answered elsewhere), the list is read again. `error`
-   * is the route's text, or null when there is none (the screen shows its own).
+   * success, or a 404 (answered elsewhere), the list is read again. A 409
+   * (the bill may already be in Agent Runway) returns needsConfirm and the
+   * route's reason, nothing saved: the screen asks, then calls again with
+   * `confirm`. `noExpenseReason` says why a business answer made no expense.
+   * `error` is the route's text, or null when there is none (the screen shows
+   * its own).
    */
   answerMorningReceipt: (
     q: MorningQuestion,
     decision: ReceiptDecision,
     always: boolean,
     picked: string | null,
-  ) => Promise<{ ok: true; expenseMade: boolean } | { ok: false; error: string | null }>;
+    confirm?: boolean,
+  ) => Promise<
+    | { ok: true; expenseMade: boolean; noExpenseReason: NoExpenseReason | null }
+    | { ok: false; needsConfirm: true; reason: string }
+    | { ok: false; error: string | null }
+  >;
   /** Dismisses a flag (POST /api/assistant/flags/dismiss); a flag already gone counts as dismissed. */
   dismissMorningFlag: (flagId: string) => Promise<{ ok: boolean; error: string | null }>;
   /**
@@ -1469,12 +1485,18 @@ export const useDataStore = create<DataStore>((set, get) => {
       }
     },
 
-    answerMorningReceipt: async (q, decision, always, picked) => {
-      const sent = await postAssistant("/api/assistant/receipt-answer", receiptAnswerBody(q, decision, always, picked));
+    answerMorningReceipt: async (q, decision, always, picked, confirm = false) => {
+      const sent = await postAssistant("/api/assistant/receipt-answer", receiptAnswerBody(q, decision, always, picked, confirm));
       if (!sent) return { ok: false, error: null };
       if (sent.ok) {
         await get().fetchMorningList();
-        return { ok: true, expenseMade: Boolean((sent.body as { expenseMade?: unknown } | null)?.expenseMade) };
+        const body = sent.body as { expenseMade?: unknown; noExpenseReason?: unknown } | null;
+        return { ok: true, expenseMade: Boolean(body?.expenseMade), noExpenseReason: toNoExpenseReason(body?.noExpenseReason) };
+      }
+      // It may already be in Agent Runway: nothing saved, the screen asks first.
+      const ask = sent.body as { needsConfirm?: unknown; reason?: unknown } | null;
+      if (sent.status === 409 && ask?.needsConfirm === true && typeof ask.reason === "string") {
+        return { ok: false, needsConfirm: true, reason: ask.reason };
       }
       // Answered elsewhere (the web, or a vendor rule): the list moves on.
       if (sent.status === 404) await get().fetchMorningList();

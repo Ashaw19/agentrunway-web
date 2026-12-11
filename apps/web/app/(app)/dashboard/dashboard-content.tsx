@@ -2821,13 +2821,15 @@ export function DashboardContent({
         </div>
       )}
 
-      {/* ── Today: statements, the Daily Briefing and the Checklist ──
+      {/* ── Today: statements, the email assistant's list, the Daily Briefing and the Checklist ──
           Pinned above the score, so a saved card order can't push it down. Each
-          part is left out when it has nothing to say (todayZoneLayout), so an
-          empty day is one line, never a blank box. */}
+          part is left out when it has nothing to say (todayZoneLayout; the
+          morning list renders nothing when it is empty), so an empty day is one
+          line, never a blank box. The morning list is compact here: its
+          questions and first 5 emails, with "Show all" to /assistant. */}
       <section aria-label="Today" className="space-y-3">
-          <MorningListCard />
           {todayAlerts}
+          <MorningListCard compact />
           {todayLayout.showBriefingLine && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2.5">
               <p className="flex items-center gap-2 text-xs text-slate-600">

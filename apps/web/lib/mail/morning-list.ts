@@ -6,19 +6,24 @@
  * emails themselves. Never reads or returns an email's body.
  *
  * The changes cover 24 hours or since Andrew last pressed Done
- * (user_settings.assistant_list_done_at), whichever starts earlier. Questions
+ * (user_settings.assistant_list_done_at), whichever starts earlier, and
+ * never more than 7 days back. Each line says what was done (morning-list-
+ * lines.ts, from the ledger's own writes). Questions
  * stay until answered or dismissed, whenever they were raised. Every query
  * is scoped to the user: the caller passes the admin client.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { actionUndoBlocker, describeAction, groupWritesIntoActions, toolLabel, type AIAction } from "@agent-runway/core/lib/ai-activity";
-import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
+import { actionUndoBlocker, groupWritesIntoActions, type AIAction } from "@agent-runway/core/lib/ai-activity";
 import type { MorningEmailEntry, MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
 import type { AiRunWrite, DraftState } from "@agent-runway/core/types/database";
 import { assistantToolCallId, type AssistantWritePart } from "./assistant-writes";
 import { displayName, receiptQuestionTitle } from "./reply-rules";
+import { emailLines, shortDay } from "./morning-list-lines";
+import { isOpenReceipt } from "./receipt-claim";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** The list never reaches back further than this, however long ago Done was pressed. */
+const MAX_WINDOW_MS = 7 * DAY_MS;
 /** The API returns at most 1,000 rows per request (max_rows). */
 const WRITE_LIMIT = 1000;
 const PAGE_SIZE = 1000;
@@ -46,15 +51,6 @@ const TAX_TABLES: ReadonlySet<string> = new Set(["transactions", "receipt_expens
 const FLAG_KINDS = ["unsure_match", "discrepancy", "condition_email", "signing_link"] as const;
 
 const HASHED = /^m:[0-9a-f]{40}:[a-z]+$/;
-
-/** describeAction's "Email assistant: " prefix, dropped from each line. */
-const LABEL_PREFIX = `${toolLabel("emailAssistant")}: `;
-
-/** "Pat Example" from "Email assistant: Pat Example"; the bare label when no name is on record. */
-function lineFor(action: AIAction): string {
-  const text = describeAction(action);
-  return text.startsWith(LABEL_PREFIX) ? text.slice(LABEL_PREFIX.length) : text;
-}
 
 /** The email assistant part a tool_call_id was recorded under, or null. */
 export function assistantPartOf(toolCallId: string): AssistantWritePart | null {
@@ -119,12 +115,7 @@ async function inboxSyncStart(admin: SupabaseClient, userId: string): Promise<st
 
 /** "Fri 11 Dec" for a date-only receipt date, Atlantic; null when there is none. */
 function receiptDay(date: string | null): string | null {
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  // Noon UTC is the same calendar day in Atlantic time.
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: APP_TIME_ZONE, weekday: "short", day: "numeric", month: "short" })
-    .formatToParts(new Date(`${date}T12:00:00.000Z`));
-  const get = (t: string) => (parts.find((p) => p.type === t)?.value ?? "").replace(/\./g, "");
-  return `${get("weekday")} ${get("day")} ${get("month")}`;
+  return date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? shortDay(date) : null;
 }
 
 async function listSince(admin: SupabaseClient, userId: string, now: Date): Promise<string> {
@@ -142,22 +133,34 @@ async function listSince(admin: SupabaseClient, userId: string, now: Date): Prom
   } catch {
     doneAt = null;
   }
-  return new Date(doneAt !== null && doneAt < dayAgo ? doneAt : dayAgo).toISOString();
+  const start = doneAt !== null && doneAt < dayAgo ? doneAt : dayAgo;
+  return new Date(Math.max(start, now.getTime() - MAX_WINDOW_MS)).toISOString();
 }
 
-async function receiptQuestions(admin: SupabaseClient, userId: string): Promise<MorningQuestion[]> {
+async function receiptQuestions(admin: SupabaseClient, userId: string, now: Date): Promise<MorningQuestion[]> {
   // Held receipts stay until answered, however old: the list is the only place to answer them.
-  const rows = rowsOf<{ id: string; vendor: string; total: number | string; receipt_date: string | null; category_key: string | null }>(
+  // One being answered right now (a fresh claim) is left out; a claim left behind shows again.
+  type ReceiptRow = {
+    id: string;
+    vendor: string;
+    total: number | string;
+    receipt_date: string | null;
+    category_key: string | null;
+    decision: string;
+    decided_by: string;
+    updated_at?: string | null;
+  };
+  const rows = rowsOf<ReceiptRow>(
     await admin
       .from("mail_receipts")
-      .select("id, vendor, total, receipt_date, category_key, created_at")
+      .select("id, vendor, total, receipt_date, category_key, decision, decided_by, updated_at, created_at")
       .eq("user_id", userId)
       .eq("decision", "ask")
       .order("created_at", { ascending: false })
       .limit(QUESTION_LIMIT),
     "receipts",
   );
-  return rows.map((r) => ({
+  return rows.filter((r) => isOpenReceipt(r, now)).map((r) => ({
     kind: "receipt" as const,
     id: r.id,
     title: receiptQuestionTitle(r.vendor, Number(r.total)),
@@ -260,53 +263,104 @@ async function windowActions(
   return { actions, truncated: recent.length >= WRITE_LIMIT };
 }
 
-/** The emails the actions belong to, by Graph id. */
+type MailRef = { id: string; graph_id: string };
+
+/**
+ * The emails the actions belong to, by Graph id, and each action's Graph id.
+ * A plain tool_call_id names its email. A hashed one (long Graph ids) is
+ * matched through one map of every candidate's hashed ids, built once: the
+ * candidates are the mail the assistant acted on in the window (newest first,
+ * ids only, at most one read's worth; `truncated` when that read was full)
+ * and the emails of receipts whose answer was recorded since. Only the
+ * matched emails are then read in full.
+ */
 async function emailsFor(
   admin: SupabaseClient,
   userId: string,
   since: string,
   actions: readonly AIAction[],
-): Promise<Map<string, MailRow>> {
-  const byGraph = new Map<string, MailRow>();
-  const keep = (rows: MailRow[]) => {
-    for (const m of rows) byGraph.set(m.graph_id, m);
-  };
-  const plain = [...new Set(actions.filter((a) => !HASHED.test(a.toolCallId)).map((a) => graphIdForToolCall(a.toolCallId, [])))].filter(
-    (g): g is string => !!g,
-  );
-  for (const chunk of chunks(plain)) {
-    keep(rowsOf<MailRow>(await admin.from("mail_messages").select(MAIL_COLUMNS).eq("user_id", userId).in("graph_id", chunk), "email"));
+): Promise<{ mails: Map<string, MailRow>; graphOf: Map<string, string>; truncated: boolean }> {
+  const graphOf = new Map<string, string>();
+  for (const a of actions) {
+    if (HASHED.test(a.toolCallId)) continue;
+    const g = graphIdForToolCall(a.toolCallId, []);
+    if (g) graphOf.set(a.toolCallId, g);
   }
-  const hashed = () => actions.filter((a) => HASHED.test(a.toolCallId) && graphIdForToolCall(a.toolCallId, byGraph.keys()) === null);
-  if (hashed().length === 0) return byGraph;
 
-  // Long ids: the window's emails, by arrival and by when the assistant acted.
-  for (const column of ["received_at", "applied_at"]) {
-    keep(
-      rowsOf<MailRow>(
-        await admin.from("mail_messages").select(MAIL_COLUMNS).eq("user_id", userId).gte(column, since).limit(WRITE_LIMIT),
-        "email",
-      ),
+  let truncated = false;
+  const hashed = actions.filter((a) => HASHED.test(a.toolCallId));
+  if (hashed.length > 0) {
+    const candidates = new Set<string>();
+    // The mail the assistant acted on in the window, newest first.
+    const applied = rowsOf<MailRef>(
+      await admin
+        .from("mail_messages")
+        .select("id, graph_id")
+        .eq("user_id", userId)
+        .gte("applied_at", since)
+        .order("applied_at", { ascending: false })
+        .limit(WRITE_LIMIT),
+      "email",
     );
-  }
-  // An older email's receipt answered since: found through its receipt.
-  const left = hashed();
-  const expenseIds = left.filter((a) => assistantPartOf(a.toolCallId) === "expense").flatMap((a) => a.writes.map((w) => w.row_id));
-  const receiptIds = left.filter((a) => assistantPartOf(a.toolCallId) === "receipt").flatMap((a) => a.writes.map((w) => w.row_id));
-  const messageIds = new Set<string>();
-  for (const [column, values] of [["expense_id", expenseIds], ["id", receiptIds]] as const) {
-    for (const chunk of chunks(values.filter((v): v is string => !!v))) {
-      const rows = rowsOf<{ mail_message_id: string }>(
-        await admin.from("mail_receipts").select("mail_message_id").eq("user_id", userId).in(column, chunk),
-        "receipts",
-      );
-      for (const r of rows) messageIds.add(r.mail_message_id);
+    if (applied.length >= WRITE_LIMIT) truncated = true;
+    for (const m of applied) candidates.add(m.graph_id);
+
+    // An older email's receipt answered since: found through its receipt.
+    const expenseIds = hashed.filter((a) => assistantPartOf(a.toolCallId) === "expense").flatMap((a) => a.writes.map((w) => w.row_id));
+    const receiptIds = hashed.filter((a) => assistantPartOf(a.toolCallId) === "receipt").flatMap((a) => a.writes.map((w) => w.row_id));
+    const messageIds = new Set<string>();
+    for (const [column, values] of [["expense_id", expenseIds], ["id", receiptIds]] as const) {
+      for (const chunk of chunks(values.filter((v): v is string => !!v))) {
+        const rows = rowsOf<{ mail_message_id: string }>(
+          await admin.from("mail_receipts").select("mail_message_id").eq("user_id", userId).in(column, chunk),
+          "receipts",
+        );
+        for (const r of rows) messageIds.add(r.mail_message_id);
+      }
+    }
+    for (const chunk of chunks([...messageIds])) {
+      const rows = rowsOf<MailRef>(await admin.from("mail_messages").select("id, graph_id").eq("user_id", userId).in("id", chunk), "email");
+      for (const m of rows) candidates.add(m.graph_id);
+    }
+
+    // One map from hashed id to Graph id, for the parts the actions use.
+    const parts = new Set(hashed.map((a) => assistantPartOf(a.toolCallId)).filter((p): p is AssistantWritePart => p !== null));
+    const byHash = new Map<string, string>();
+    for (const g of candidates) for (const part of parts) byHash.set(assistantToolCallId(g, part), g);
+    for (const a of hashed) {
+      const g = byHash.get(a.toolCallId);
+      if (g) graphOf.set(a.toolCallId, g);
     }
   }
-  for (const chunk of chunks([...messageIds])) {
-    keep(rowsOf<MailRow>(await admin.from("mail_messages").select(MAIL_COLUMNS).eq("user_id", userId).in("id", chunk), "email"));
+
+  const mails = new Map<string, MailRow>();
+  for (const chunk of chunks([...new Set(graphOf.values())])) {
+    const rows = rowsOf<MailRow>(await admin.from("mail_messages").select(MAIL_COLUMNS).eq("user_id", userId).in("graph_id", chunk), "email");
+    for (const m of rows) mails.set(m.graph_id, m);
   }
-  return byGraph;
+  return { mails, graphOf, truncated };
+}
+
+/** Names of the work contacts the actions link by id only. */
+async function contactNamesFor(admin: SupabaseClient, userId: string, actions: readonly AIAction[]): Promise<Map<string, string>> {
+  const ids = new Set<string>();
+  for (const a of actions) {
+    if (assistantPartOf(a.toolCallId) !== "people") continue;
+    const own = new Set(a.writes.filter((w) => w.table_name === "work_contacts").map((w) => w.row_id));
+    for (const w of pendingOk(a)) {
+      const id = w.table_name === "deal_parties" ? w.after_image?.work_contact_id : null;
+      if (typeof id === "string" && id && !own.has(id)) ids.add(id);
+    }
+  }
+  const names = new Map<string, string>();
+  for (const chunk of chunks([...ids])) {
+    const rows = rowsOf<{ id: string; name: string | null }>(
+      await admin.from("work_contacts").select("id, name").eq("user_id", userId).in("id", chunk),
+      "work contacts",
+    );
+    for (const c of rows) if (c.name?.trim()) names.set(c.id, c.name.trim());
+  }
+  return names;
 }
 
 function pendingOk(action: AIAction): AiRunWrite[] {
@@ -333,15 +387,15 @@ function clientIdOf(actions: readonly AIAction[], mail: MailRow): string | null 
 export async function buildMorningList(admin: SupabaseClient, userId: string, now: Date): Promise<MorningList> {
   const [since, startedAt] = await Promise.all([listSince(admin, userId, now), inboxSyncStart(admin, userId)]);
   const [receipts, flags, { actions, truncated }] = await Promise.all([
-    receiptQuestions(admin, userId),
+    receiptQuestions(admin, userId, now),
     flagQuestions(admin, userId, startedAt),
     windowActions(admin, userId, since),
   ]);
-  const mails = await emailsFor(admin, userId, since, actions);
+  const { mails, graphOf, truncated: tooManyEmails } = await emailsFor(admin, userId, since, actions);
 
   const groups = new Map<string, { mail: MailRow; actions: AIAction[] }>();
   for (const a of actions) {
-    const graphId = graphIdForToolCall(a.toolCallId, mails.keys());
+    const graphId = graphOf.get(a.toolCallId);
     const mail = graphId ? mails.get(graphId) : undefined;
     if (!graphId || !mail) continue;
     // New mail only, the flags' rule: the deal backfill's writes on older mail never show.
@@ -363,6 +417,8 @@ export async function buildMorningList(admin: SupabaseClient, userId: string, no
     for (const c of rows) if (c.name?.trim()) names.set(c.id, c.name.trim());
   }
 
+  const contactNames = await contactNamesFor(admin, userId, [...groups.values()].flatMap((g) => g.actions));
+
   const emails: MorningEmailEntry[] = [];
   for (const [graphId, { mail, actions: list }] of groups) {
     const ordered = [...list].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
@@ -373,7 +429,7 @@ export async function buildMorningList(admin: SupabaseClient, userId: string, no
       who: (clientId && names.get(clientId)) || displayName(mail.from_name, mail.from_address),
       subject: mail.subject?.trim() || "no subject",
       receivedAt: mail.received_at,
-      lines: ordered.map(lineFor),
+      lines: emailLines(ordered, contactNames),
       replyDrafted: mail.draft_state === "created",
       taxRelated: ordered.some((a) => pendingOk(a).some((w) => TAX_TABLES.has(w.table_name))),
       undoParts: UNDO_ORDER.flatMap((part) => {
@@ -384,5 +440,5 @@ export async function buildMorningList(admin: SupabaseClient, userId: string, no
   }
   emails.sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt) || (a.graphId < b.graphId ? -1 : 1));
 
-  return { since, questions: [...receipts, ...flags], emails, ...(truncated ? { truncated: true } : {}) };
+  return { since, questions: [...receipts, ...flags], emails, ...(truncated || tooManyEmails ? { truncated: true } : {}) };
 }

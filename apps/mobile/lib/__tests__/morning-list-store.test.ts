@@ -179,13 +179,13 @@ describe("fetchMorningList", () => {
 describe("answerMorningReceipt", () => {
   it("posts the answer with the picked category, then reads the list again", async () => {
     route({
-      "/api/assistant/receipt-answer": reply(200, { ok: true, settled: 1, expenseMade: true }),
+      "/api/assistant/receipt-answer": reply(200, { ok: true, settled: 1, expenseMade: true, noExpenseReason: null }),
       "/api/assistant/morning-list": reply(200, EMPTY),
     });
 
     const result = await store().answerMorningReceipt(receipt(), "business", true, "office_supplies");
 
-    expect(result).toEqual({ ok: true, expenseMade: true });
+    expect(result).toEqual({ ok: true, expenseMade: true, noExpenseReason: null });
     expect(calls()[0]).toEqual({
       path: "/api/assistant/receipt-answer",
       method: "POST",
@@ -196,16 +196,36 @@ describe("answerMorningReceipt", () => {
     expect(store().morningList).toEqual(EMPTY);
   });
 
-  it("says when no expense was made", async () => {
+  it("says when no expense was made, and why", async () => {
     route({
-      "/api/assistant/receipt-answer": reply(200, { ok: true, settled: 1, expenseMade: false }),
+      "/api/assistant/receipt-answer": reply(200, { ok: true, settled: 1, expenseMade: false, noExpenseReason: "no_total" }),
       "/api/assistant/morning-list": reply(200, EMPTY),
     });
     expect(await store().answerMorningReceipt(receipt({ categoryKey: "meals_client" }), "business", false, null)).toEqual({
       ok: true,
       expenseMade: false,
+      noExpenseReason: "no_total",
     });
     expect(calls()[0].body).toEqual({ receiptId: RECEIPT_ID, decision: "business", always: false });
+  });
+
+  it("passes on a 409's reason without reading the list, and sends confirm when asked to", async () => {
+    useDataStore.setState({ morningList: LIST });
+    const reason = "You have a recurring expense for this vendor";
+    route({
+      "/api/assistant/receipt-answer": [
+        reply(409, { ok: false, needsConfirm: true, reason }),
+        reply(200, { ok: true, settled: 1, expenseMade: true, noExpenseReason: null }),
+      ],
+      "/api/assistant/morning-list": reply(200, EMPTY),
+    });
+    const q = receipt({ categoryKey: "office_supplies" });
+    expect(await store().answerMorningReceipt(q, "business", true, null)).toEqual({ ok: false, needsConfirm: true, reason });
+    expect(calls().map((c) => c.path)).toEqual(["/api/assistant/receipt-answer"]);
+    expect(store().morningList).toEqual(LIST);
+
+    expect(await store().answerMorningReceipt(q, "business", true, null, true)).toMatchObject({ ok: true, expenseMade: true });
+    expect(calls()[1].body).toEqual({ receiptId: RECEIPT_ID, decision: "business", always: true, confirm: true });
   });
 
   it("returns the route's error on a 400 and leaves the list as it was", async () => {
@@ -294,6 +314,20 @@ describe("undoMorningEmail", () => {
     expect(undo.map((c) => c.body)).toEqual([{ toolCallId: "mail:g-1:deal:0" }, { toolCallId: "mail:g-1:client:0" }]);
     expect(undo.every((c) => c.method === "POST" && c.auth === "Bearer tok-1")).toBe(true);
     expect(store().morningList).toEqual(EMPTY);
+  });
+
+  it("after some parts, says how far it got and why it stopped", async () => {
+    route({
+      "/api/ai-activity/undo": [
+        reply(200, { ok: true, status: "undone", message: "Undone." }),
+        reply(409, { ok: false, status: "refused", message: "Nothing was undone: the client changed since." }),
+      ],
+      "/api/assistant/morning-list": reply(200, LIST),
+    });
+    expect(await store().undoMorningEmail(email())).toEqual({
+      ok: false,
+      message: "Undid 1 of 2 changes from this email. Stopped: the client changed since.",
+    });
   });
 
   it("stops at the first refusal, returns its message, and still reads the list again", async () => {

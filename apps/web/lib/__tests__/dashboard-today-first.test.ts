@@ -50,6 +50,12 @@ describe("the page's order", () => {
     expect(code).not.toContain('truncate" title={task.title}');
   });
 
+  it("puts the email assistant's list after the statements, compact (questions, 5 emails, Show all)", () => {
+    const today = code.slice(at('aria-label="Today"'));
+    expect(today.indexOf("{todayAlerts}")).toBeGreaterThan(-1);
+    expect(today.indexOf("<MorningListCard compact />")).toBeGreaterThan(today.indexOf("{todayAlerts}"));
+  });
+
   it("does not keep a Today card in the sortable list", () => {
     expect(code).toContain("resolveDashboardLayout(dashboardLayout)");
     expect(code).toMatch(/cardRenders\[id\]/);

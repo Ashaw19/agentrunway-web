@@ -8,7 +8,9 @@
  * markMorningListDone), each reading the list again once it lands; order,
  * enablement and wording keys are lib/morning-list-view.ts. A button stays
  * disabled while its request is out; a failure shows the route's own text,
- * else the screen's line.
+ * else the screen's line. A receipt answer the route holds back (the bill may
+ * already be in Agent Runway) asks first: Cancel or Add anyway, which sends
+ * it again confirmed.
  */
 
 import { useState } from "react";
@@ -86,13 +88,18 @@ function ReceiptQuestion({ q, c }: { q: MorningQuestion; c: Colors }) {
   const [showCategories, setShowCategories] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const send = async (decision: ReceiptDecision) => {
+  const send = async (decision: ReceiptDecision, confirm = false) => {
     setBusy(true);
     try {
-      const result = await answer(q, decision, always, picked || null);
+      const result = await answer(q, decision, always, picked || null, confirm);
       const toast = useToastStore.getState();
-      if (result.ok) toast.show(t(answeredTextKey(decision, result.expenseMade)), "success");
-      else toast.show(result.error ?? t("morningList.answerFailed"), "error");
+      if (result.ok) toast.show(t(answeredTextKey(decision, result.noExpenseReason)), "success");
+      else if ("needsConfirm" in result) {
+        Alert.alert(t("morningList.mayBeInAR", { reason: result.reason }), undefined, [
+          { text: t("morningList.cancel"), style: "cancel" },
+          { text: t("morningList.addAnyway"), onPress: () => void send(decision, true) },
+        ]);
+      } else toast.show(result.error ?? t("morningList.answerFailed"), "error");
     } finally {
       setBusy(false);
     }
@@ -227,7 +234,8 @@ export function MorningListSection() {
     setDoneBusy(true);
     try {
       const result = await markDone();
-      if (!result.ok) useToastStore.getState().show(result.error ?? t("morningList.doneFailed"), "error");
+      if (result.ok) useToastStore.getState().show(t("morningList.markedDone"), "success");
+      else useToastStore.getState().show(result.error ?? t("morningList.doneFailed"), "error");
     } finally {
       setDoneBusy(false);
     }

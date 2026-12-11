@@ -23,8 +23,9 @@ const I18N_MOBILE = path.resolve(HERE, "../../../../packages/i18n/mobile");
 const KEYS = [
   "title", "needsAnswer", "business", "personal", "always", "dismiss", "whatIDid",
   "replyDrafted", "taxRelated", "undo", "undoConfirm", "cancel", "done", "empty",
-  "truncated", "answered", "answeredNoExpense", "undoFailed", "answerFailed",
-  "dismissFailed", "doneFailed",
+  "truncated", "answered", "answeredDuplicate", "answeredUndone", "answeredNoTotal",
+  "undoFailed", "answerFailed", "dismissFailed", "doneFailed", "markedDone",
+  "mayBeInAR", "addAnyway",
 ] as const;
 
 const ADVICE_FR = /\b(?:devriez|devrait|devez|doit|doivent|recommand\w*|conseill\w*)\b/i;
@@ -56,6 +57,22 @@ describe("morningList strings", () => {
       expect(String(fr[key]).toLowerCase(), `fr-CA morningList.${key}`).not.toBe(String(en[key]).toLowerCase());
       expect(String(fr[key]), `fr-CA morningList.${key}`).not.toMatch(ADVICE_FR);
     }
+  });
+
+  it("words the answers, the confirm and Done as decided", () => {
+    const en = morningList("en") ?? {};
+    const fr = morningList("fr-CA") ?? {};
+    expect(en.answeredDuplicate).toBe("Answered. No expense added: it matches one already in Agent Runway.");
+    expect(en.answeredUndone).toBe("Answered. No expense added: you undid it earlier.");
+    expect(en.answeredNoTotal).toBe("Answered. Add the expense by hand: Agent Runway couldn't read the total.");
+    expect(en.mayBeInAR).toBe("This may already be in Agent Runway: {{reason}}. Add it anyway?");
+    expect(fr.mayBeInAR).toContain("{{reason}}");
+    expect(en.addAnyway).toBe("Add anyway");
+    expect(en.markedDone).toBe("Marked done.");
+    expect(fr.addAnyway).toBe("Ajouter quand même");
+    // The confirm's way back, and the undo, in fr-CA.
+    expect(fr.cancel).toBe("Retour");
+    expect(fr.undo).toBe("Défaire");
   });
 
   it("leaves the other eight languages alone", () => {

@@ -3,10 +3,17 @@
 /**
  * "What I did since yesterday": what the email assistant did since Andrew last
  * pressed Done, with the questions it needs answered first. Thin: the wording,
- * ordering and enablement live in lib/assistant/morning-list-view.ts.
+ * ordering, enablement and what shows where live in
+ * lib/assistant/morning-list-view.ts.
+ *
+ * `compact` (the dashboard): every question and the first 5 emails, a "Show
+ * all" link to /assistant when there are more, and nothing at all while
+ * loading or when the list is empty. Otherwise (the assistant page) the whole
+ * list and its empty state.
  */
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,8 +28,8 @@ import type {
 } from "@agent-runway/core/lib/morning-list-types";
 import { runUndoSequence, undoSequence } from "@agent-runway/core/lib/morning-list-undo";
 import {
-  EMPTY_TEXT, TRUNCATED_TEXT, businessEnabled, isListEmpty, needsCategoryPicker,
-  orderedQuestions, receiptAnswerBody, receiptToastText, sinceLabel, type ReceiptDecision,
+  DONE_TEXT, EMPTY_TEXT, TRUNCATED_TEXT, businessEnabled, cardView, confirmText, needsCategoryPicker,
+  receiptAnswerBody, receiptToastText, sinceLabel, type NoExpenseReason, type ReceiptDecision,
 } from "@/lib/assistant/morning-list-view";
 
 async function postJson(url: string, body: unknown): Promise<Response> {
@@ -53,14 +60,22 @@ function ReceiptQuestion({ q, onChanged }: { q: MorningQuestion; onChanged: () =
   async function answer(decision: ReceiptDecision) {
     setBusy(true);
     try {
-      const res = await postJson("/api/assistant/receipt-answer", receiptAnswerBody(q, decision, always, picked));
+      let res = await postJson("/api/assistant/receipt-answer", receiptAnswerBody(q, decision, always, picked));
+      if (res.status === 409) {
+        // It may already be in Agent Runway: ask, then send it again confirmed.
+        const data = (await res.json().catch(() => ({}))) as { needsConfirm?: boolean; reason?: string };
+        if (data.needsConfirm && typeof data.reason === "string") {
+          if (!window.confirm(confirmText(data.reason))) return;
+          res = await postJson("/api/assistant/receipt-answer", receiptAnswerBody(q, decision, always, picked, true));
+        }
+      }
       if (!res.ok) {
         toast.error(await errorText(res, "Couldn't save that answer. Try again."));
         if (res.status === 404) onChanged();
         return;
       }
-      const data = (await res.json()) as { expenseMade?: boolean };
-      toast.success(receiptToastText(decision, Boolean(data.expenseMade)));
+      const data = (await res.json()) as { noExpenseReason?: NoExpenseReason | null };
+      toast.success(receiptToastText(decision, data.noExpenseReason ?? null));
       onChanged();
     } catch {
       toast.error("Couldn't save that answer. Try again.");
@@ -196,7 +211,7 @@ function EmailEntry({ entry, onChanged }: { entry: MorningEmailEntry; onChanged:
   );
 }
 
-export function MorningListCard() {
+export function MorningListCard({ compact = false }: { compact?: boolean }) {
   const [list, setList] = useState<MorningList | null>(null);
   const [failed, setFailed] = useState(false);
   const [doneBusy, setDoneBusy] = useState(false);
@@ -224,6 +239,7 @@ export function MorningListCard() {
         toast.error(await errorText(res, "Couldn't save that. Try again."));
         return;
       }
+      toast.success(DONE_TEXT);
       await load();
     } catch {
       toast.error("Couldn't save that. Try again.");
@@ -233,7 +249,8 @@ export function MorningListCard() {
   }
 
   if (!list) {
-    return failed ? null : (
+    // The dashboard keeps quiet until there is something to show.
+    return failed || compact ? null : (
       <Card aria-busy="true">
         <CardContent className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
@@ -243,7 +260,9 @@ export function MorningListCard() {
     );
   }
 
-  const questions = orderedQuestions(list.questions);
+  const view = cardView(list, compact);
+  if (view.hidden) return null;
+  const { questions, emails } = view;
 
   return (
     <Card aria-label="What I did since yesterday">
@@ -252,7 +271,7 @@ export function MorningListCard() {
         <CardDescription>{sinceLabel(list.since)}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {isListEmpty(list) && <p className="text-sm text-muted-foreground">{EMPTY_TEXT}</p>}
+        {view.empty && <p className="text-sm text-muted-foreground">{EMPTY_TEXT}</p>}
         {questions.length > 0 && (
           <section className="space-y-2">
             <h3 className="text-sm font-semibold">Needs your answer</h3>
@@ -267,14 +286,19 @@ export function MorningListCard() {
             </ul>
           </section>
         )}
-        {list.emails.length > 0 && (
+        {emails.length > 0 && (
           <section className="space-y-2">
             <h3 className="text-sm font-semibold">What I did</h3>
             <ul className="space-y-2">
-              {list.emails.map((e) => (
+              {emails.map((e) => (
                 <EmailEntry key={e.graphId} entry={e} onChanged={load} />
               ))}
             </ul>
+            {view.showAll && (
+              <Link href="/assistant" className="inline-block text-sm font-medium text-primary underline-offset-4 hover:underline">
+                Show all
+              </Link>
+            )}
           </section>
         )}
         {list.truncated && <p className="text-xs text-muted-foreground">{TRUNCATED_TEXT}</p>}

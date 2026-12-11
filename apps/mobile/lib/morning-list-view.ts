@@ -16,6 +16,8 @@ import type {
 import type { UndoPostResult } from "@agent-runway/core/lib/morning-list-undo";
 
 export type ReceiptDecision = "business" | "personal";
+/** Why a business answer made no expense (the route's noExpenseReason). */
+export type NoExpenseReason = "duplicate" | "undone" | "no_total";
 
 const QUESTION_KINDS: readonly MorningQuestionKind[] = [
   "receipt", "unsure_match", "discrepancy", "condition_email", "signing_link",
@@ -98,25 +100,37 @@ export interface ReceiptAnswerBody {
   decision: ReceiptDecision;
   always: boolean;
   categoryKey?: string;
+  confirm?: boolean;
 }
 
+/** The request body; `confirm` once Andrew said "Add anyway". */
 export function receiptAnswerBody(
   q: MorningQuestion,
   decision: ReceiptDecision,
   always: boolean,
   picked: string | null,
+  confirm = false,
 ): ReceiptAnswerBody {
   const body: ReceiptAnswerBody = { receiptId: q.id, decision, always };
   if (decision === "business" && needsCategoryPicker(q) && picked) body.categoryKey = picked;
+  if (confirm) body.confirm = true;
   return body;
+}
+
+/** The route's noExpenseReason, or null for anything else. */
+export function toNoExpenseReason(value: unknown): NoExpenseReason | null {
+  return value === "duplicate" || value === "undone" || value === "no_total" ? value : null;
 }
 
 /** The profile.json key for the line shown once a receipt is answered. */
 export function answeredTextKey(
   decision: ReceiptDecision,
-  expenseMade: boolean,
-): "morningList.answered" | "morningList.answeredNoExpense" {
-  return decision === "business" && !expenseMade ? "morningList.answeredNoExpense" : "morningList.answered";
+  noExpenseReason: NoExpenseReason | null,
+): "morningList.answered" | "morningList.answeredDuplicate" | "morningList.answeredUndone" | "morningList.answeredNoTotal" {
+  if (decision !== "business" || noExpenseReason === null) return "morningList.answered";
+  if (noExpenseReason === "undone") return "morningList.answeredUndone";
+  if (noExpenseReason === "no_total") return "morningList.answeredNoTotal";
+  return "morningList.answeredDuplicate";
 }
 
 /**

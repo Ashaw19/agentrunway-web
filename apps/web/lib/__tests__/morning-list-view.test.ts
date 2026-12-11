@@ -1,6 +1,10 @@
 import { describe, it, expect } from "vitest";
-import type { MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
+import type { MorningEmailEntry, MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
 import {
+  COMPACT_EMAILS,
+  DONE_TEXT,
+  cardView,
+  confirmText,
   sinceLabel,
   isListEmpty,
   businessEnabled,
@@ -51,18 +55,65 @@ describe("receiptAnswerBody", () => {
     expect(receiptAnswerBody(q(), "personal", true, null)).toEqual({
       receiptId: "r1", decision: "personal", always: true,
     });
+    expect(receiptAnswerBody(q({ categoryKey: "fuel" }), "business", true, null, true)).toEqual({
+      receiptId: "r1", decision: "business", always: true, confirm: true,
+    });
   });
 });
 
 describe("receiptToastText", () => {
-  it("explains a business answer that added no expense", () => {
-    expect(receiptToastText("business", false)).toBe(
-      "Answered. No expense added: it matches one already in Agent Runway.",
-    );
+  it("says why a business answer added no expense", () => {
+    expect(receiptToastText("business", "duplicate")).toBe("Answered. No expense added: it matches one already in Agent Runway.");
+    expect(receiptToastText("business", "undone")).toBe("Answered. No expense added: you undid it earlier.");
+    expect(receiptToastText("business", "no_total")).toBe("Answered. Add the expense by hand: Agent Runway couldn't read the total.");
   });
   it("is plain otherwise", () => {
-    expect(receiptToastText("business", true)).toBe("Answered.");
-    expect(receiptToastText("personal", false)).toBe("Answered.");
+    expect(receiptToastText("business", null)).toBe("Answered.");
+    expect(receiptToastText("personal", null)).toBe("Answered.");
+  });
+  it("has no dashes", () => {
+    for (const r of ["duplicate", "undone", "no_total", null] as const) expect(receiptToastText("business", r)).not.toMatch(/[–—]/);
+  });
+});
+
+describe("confirmText and Done", () => {
+  it("asks before adding a bill that may already be in Agent Runway", () => {
+    expect(confirmText("You have a recurring expense for this vendor")).toBe(
+      "This may already be in Agent Runway: You have a recurring expense for this vendor. Add it anyway?",
+    );
+  });
+  it("says Done was saved", () => expect(DONE_TEXT).toBe("Marked done."));
+});
+
+describe("cardView", () => {
+  const email = (i: number): MorningEmailEntry => ({
+    graphId: `g${i}`, who: "Pat", subject: "Hi", receivedAt: "2026-12-10T14:30:00Z", lines: [], replyDrafted: false, taxRelated: false, undoParts: [],
+  });
+  const list = (emails: number, questions = 0): MorningList => ({
+    since: "2026-12-10T14:30:00Z",
+    questions: Array.from({ length: questions }, (_, i) => q({ id: `r${i}` })),
+    emails: Array.from({ length: emails }, (_, i) => email(i)),
+  });
+
+  it("on the dashboard: every question, the first 5 emails, and Show all when there are more", () => {
+    const v = cardView(list(7, 8), true);
+    expect(COMPACT_EMAILS).toBe(5);
+    expect(v.hidden).toBe(false);
+    expect(v.questions).toHaveLength(8);
+    expect(v.emails.map((e) => e.graphId)).toEqual(["g0", "g1", "g2", "g3", "g4"]);
+    expect(v.showAll).toBe(true);
+    expect(cardView(list(5), true).showAll).toBe(false);
+  });
+
+  it("on the dashboard: nothing at all when there is nothing to show", () => {
+    expect(cardView(list(0, 0), true).hidden).toBe(true);
+  });
+
+  it("on the assistant page: the whole list, and the empty state", () => {
+    const v = cardView(list(7), false);
+    expect(v.emails).toHaveLength(7);
+    expect(v.showAll).toBe(false);
+    expect(cardView(list(0), false)).toMatchObject({ hidden: false, empty: true });
   });
 });
 

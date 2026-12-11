@@ -31,13 +31,14 @@ const MAX_ROWS = 1000;
 function fakeDb(seed: Record<string, Row[]>) {
   const tables: Record<string, Row[]> = {};
   for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
-  const queries: Array<{ table: string; eqs: Record<string, unknown> }> = [];
+  const queries: Array<{ table: string; eqs: Record<string, unknown>; columns: string; gtes: string[] }> = [];
   const inSizes: Array<{ table: string; column: string; size: number }> = [];
 
   function from(table: string) {
     const rows = tables[table] ?? [];
     const eqs: Record<string, unknown> = {};
-    queries.push({ table, eqs });
+    const query = { table, eqs, columns: "*", gtes: [] as string[] };
+    queries.push(query);
     const tests: Array<(r: Row) => boolean> = [];
     const order: Array<{ k: string; asc: boolean }> = [];
     let start = 0;
@@ -56,10 +57,10 @@ function fakeDb(seed: Record<string, Row[]>) {
       return { data: hit.slice(start, start + Math.min(max, MAX_ROWS)).map((r) => ({ ...r })), error: null };
     };
     const q: Record<string, unknown> = {
-      select: () => q,
+      select: (columns?: string) => ((query.columns = columns ?? "*"), q),
       eq: (k: string, v: unknown) => ((eqs[k] = v), tests.push((r) => r[k] === v), q),
       in: (k: string, vs: unknown[]) => (inSizes.push({ table, column: k, size: vs.length }), tests.push((r) => vs.includes(r[k])), q),
-      gte: (k: string, v: unknown) => (tests.push((r) => r[k] != null && cmp(r[k], v) >= 0), q),
+      gte: (k: string, v: unknown) => (query.gtes.push(k), tests.push((r) => r[k] != null && cmp(r[k], v) >= 0), q),
       not: (k: string, o: string, v: unknown) => {
         if (o !== "is") throw new Error(`fake: not.${o}`);
         return tests.push((r) => (r[k] ?? null) !== v), q;
@@ -126,19 +127,21 @@ function seed(settings: Row[] = []): Record<string, Row[]> {
       // Email A: a new client and everything hung on it.
       w({ tool_call_id: "graph-a:client", table_name: "clients", row_id: "client-a", after_image: { id: "client-a", name: "Pat Example" }, created_at: "2026-12-11T10:00:00.000Z" }),
       w({ tool_call_id: "graph-a:timeline", table_name: "contact_activities", row_id: "act-a", after_image: { id: "act-a", client_id: "client-a", type: "email" }, created_at: "2026-12-11T10:00:01.000Z" }),
-      w({ tool_call_id: "graph-a:memory", table_name: "client_notes", row_id: "note-a", after_image: { id: "note-a", client_id: "client-a" }, created_at: "2026-12-11T10:00:02.000Z" }),
+      w({ tool_call_id: "graph-a:memory", table_name: "client_notes", row_id: "note-a", after_image: { id: "note-a", client_id: "client-a", content: "Prefers calls after 5" }, created_at: "2026-12-11T10:00:02.000Z" }),
       w({
         tool_call_id: "graph-a:deal", table_name: "transactions", row_id: "tx-a", action: "update",
         before_image: { id: "tx-a", address: "12 Elm St", date: "2026-12-20" },
         after_image: { id: "tx-a", address: "12 Elm St", date: "2026-12-22" },
         created_at: "2026-12-11T10:00:03.000Z",
       }),
-      w({ tool_call_id: "graph-a:people", table_name: "work_contacts", row_id: "wc-a", after_image: { id: "wc-a", name: "Lee Lawyer" }, created_at: "2026-12-11T10:00:04.000Z" }),
-      w({ tool_call_id: "graph-a:flags", table_name: "assistant_flags", row_id: "flag-a", after_image: { id: "flag-a" }, irreversible_reason: "a flag is cleared with Done", created_at: "2026-12-11T10:00:06.000Z" }),
+      w({ tool_call_id: "graph-a:people", table_name: "work_contacts", row_id: "wc-a", after_image: { id: "wc-a", name: "Lee Lawyer", role: "lawyer" }, created_at: "2026-12-11T10:00:04.000Z" }),
+      w({ tool_call_id: "graph-a:people", seq: 1, table_name: "deal_parties", row_id: "dp-a", after_image: { id: "dp-a", work_contact_id: "wc-a", role: "lawyer" }, created_at: "2026-12-11T10:00:04.000Z" }),
+      w({ tool_call_id: "graph-a:people", seq: 2, table_name: "deal_parties", row_id: "dp-a2", after_image: { id: "dp-a2", work_contact_id: "wc-known", role: "lender" }, created_at: "2026-12-11T10:00:04.000Z" }),
+      w({ tool_call_id: "graph-a:flags", table_name: "assistant_flags", row_id: "flag-a", after_image: { id: "flag-a", title: "Not sure this is Pat Example" }, irreversible_reason: "a flag is cleared with Done", created_at: "2026-12-11T10:00:06.000Z" }),
       w({ tool_call_id: "graph-a:documents", table_name: "deal_files", row_id: "df-a", after_image: { id: "df-a", address: "12 Elm St" }, irreversible_reason: "a deal file is kept for the record", created_at: "2026-12-11T10:00:05.000Z" }),
       // Email B: a long Graph id, so hashed tool_call_ids. A receipt and its expense.
       w({ tool_call_id: LONG_TCID("receipt"), table_name: "mail_receipts", row_id: "r-b", after_image: { id: "r-b", vendor: "Staples" }, irreversible_reason: "receipt record", created_at: "2026-12-11T11:01:00.000Z" }),
-      w({ tool_call_id: LONG_TCID("expense"), table_name: "receipt_expenses", row_id: "exp-b", after_image: { id: "exp-b", vendor: "Staples" }, created_at: "2026-12-11T11:01:01.000Z" }),
+      w({ tool_call_id: LONG_TCID("expense"), table_name: "receipt_expenses", row_id: "exp-b", after_image: { id: "exp-b", vendor: "Staples", total_amount: 45.2 }, created_at: "2026-12-11T11:01:01.000Z" }),
       // Email C: its timeline was undone, its note still stands.
       w({ tool_call_id: "graph-c:timeline", table_name: "contact_activities", row_id: "act-c", after_image: { id: "act-c", client_id: "client-c" }, undone_at: "2026-12-11T12:00:00.000Z", created_at: "2026-12-11T08:01:00.000Z" }),
       w({ tool_call_id: "graph-c:memory", table_name: "contact_tasks", row_id: "task-c", after_image: { id: "task-c", title: "Call back" }, created_at: "2026-12-11T08:01:01.000Z" }),
@@ -154,13 +157,17 @@ function seed(settings: Row[] = []): Record<string, Row[]> {
     ],
     mail_messages: [
       mail({ id: "mm-a", graph_id: "graph-a", received_at: "2026-12-11T09:55:00.000Z", from_name: "Pat Sender", subject: "Offer on 12 Elm", draft_state: "created" }),
-      mail({ graph_id: LONG, received_at: "2026-12-11T11:00:00.000Z", from_address: "billing@staples.example", subject: "Your receipt" }),
+      mail({ graph_id: LONG, received_at: "2026-12-11T11:00:00.000Z", applied_at: "2026-12-11T11:01:30.000Z", from_address: "billing@staples.example", subject: "Your receipt" }),
       mail({ id: "mm-c", graph_id: "graph-c", received_at: "2026-12-11T08:00:00.000Z", from_name: "Chris Sender", subject: "Next week", understanding: { contact: { matchedClientId: "client-c" } } }),
       mail({ graph_id: "graph-e", received_at: "2026-12-11T07:00:00.000Z", from_name: "Erin Sender" }),
       mail({ graph_id: "graph-f", received_at: "2026-12-11T10:29:00.000Z", from_name: "Fay Sender" }),
       mail({ id: "mm-old", graph_id: "graph-old", received_at: "2026-12-09T09:00:00.000Z", from_name: "Olive Sender", subject: "Old one" }),
       mail({ id: "mm-backfill", graph_id: "graph-backfill", received_at: "2026-10-01T12:00:00.000Z", from_name: "Bea Backfill" }),
       mail({ user_id: OTHER, graph_id: "graph-x", received_at: "2026-12-11T10:45:00.000Z", from_name: "Xavier" }),
+    ],
+    work_contacts: [
+      { id: "wc-known", user_id: USER, name: "Lou Lender" },
+      { id: "wc-other", user_id: OTHER, name: "Not Theirs" },
     ],
     clients: [
       { id: "client-a", user_id: USER, name: "Pat Example" },
@@ -237,6 +244,17 @@ describe("buildMorningList", () => {
     ]);
   });
 
+  it("hides a receipt Andrew is answering right now, and shows one whose answer was left more than 2 minutes ago", async () => {
+    const s = seed();
+    s.mail_receipts!.push(
+      { id: "r-5", user_id: USER, decision: "ask", decided_by: "andrew", vendor: "Busy Vendor", vendor_key: "busy vendor", total: 5, receipt_date: null, category_key: null, quote: "Total $5", mail_message_id: "mm-5", created_at: "2026-12-11T12:00:00.000Z", updated_at: "2026-12-11T12:59:30.000Z" },
+      { id: "r-6", user_id: USER, decision: "ask", decided_by: "andrew", vendor: "Stuck Vendor", vendor_key: "stuck vendor", total: 6, receipt_date: null, category_key: null, quote: "Total $6", mail_message_id: "mm-6", created_at: "2026-12-11T12:00:01.000Z", updated_at: "2026-12-11T12:50:00.000Z" },
+    );
+    const ids = (await buildMorningList(fakeDb(s).admin, USER, NOW)).questions.map((q) => q.id);
+    expect(ids).not.toContain("r-5");
+    expect(ids).toContain("r-6");
+  });
+
   it("keeps out flags from backfilled mail or with no email, and every flag when the inbox sync never started", async () => {
     const ids = (await buildMorningList(fakeDb(seed()).admin, USER, NOW)).questions.map((q) => q.id);
     expect(ids).not.toContain("f-7");
@@ -261,14 +279,22 @@ describe("buildMorningList", () => {
     const list = await buildMorningList(fakeDb(seed()).admin, USER, NOW);
     const [b, a, c] = list.emails;
     expect(a).toMatchObject({ who: "Pat Example", subject: "Offer on 12 Elm", receivedAt: "2026-12-11T09:55:00.000Z", replyDrafted: true, taxRelated: true });
-    // Oldest first; with no name on record the label stays rather than an empty line.
-    expect(a!.lines).toEqual(["Pat Example", "Email assistant", "Email assistant", "12 Elm St", "Lee Lawyer", "12 Elm St", "Email assistant"]);
-    for (const line of a!.lines) expect(line.startsWith("Email assistant:")).toBe(false);
+    // Oldest first, each saying what was done.
+    expect(a!.lines).toEqual([
+      'Added client "Pat Example"',
+      "Logged the email on the timeline",
+      'Noted "Prefers calls after 5"',
+      "Closing date changed to Tue 22 Dec",
+      "Linked Lee Lawyer (Lawyer)",
+      "Linked Lou Lender (Lender)",
+      "Opened a file for the deal",
+      'Flagged: "Not sure this is Pat Example"',
+    ]);
     expect(b).toMatchObject({ who: "billing", subject: "Your receipt", replyDrafted: false, taxRelated: true });
-    expect(b!.lines).toEqual(["Staples", "Staples"]);
+    expect(b!.lines).toEqual(["Expense added: Staples $45.20"]);
     // The undone timeline is gone; the client comes from the understanding.
     expect(c).toMatchObject({ who: "Chris Example", replyDrafted: false, taxRelated: false });
-    expect(c!.lines).toEqual(["Call back"]);
+    expect(c!.lines).toEqual(["Follow-up: Call back"]);
   });
 
   it("offers undo for the undoable parts in order expense, memory, timeline, deal, people, client", async () => {
@@ -346,10 +372,34 @@ describe("buildMorningList", () => {
     const db = fakeDb(seed());
     await buildMorningList(db.admin, USER, NOW);
     const tables = new Set(db.queries.map((q) => q.table));
-    for (const t of ["user_settings", "mail_sync_state", "ai_run_writes", "mail_messages", "clients", "mail_receipts", "assistant_flags"]) {
+    for (const t of ["user_settings", "mail_sync_state", "ai_run_writes", "mail_messages", "clients", "mail_receipts", "assistant_flags", "work_contacts"]) {
       expect(tables.has(t)).toBe(true);
     }
     for (const q of db.queries) expect(q.eqs.user_id, q.table).toBe(USER);
+  });
+
+  it("never reaches back more than 7 days, however long ago Done was pressed", async () => {
+    const s = seed([{ user_id: USER, assistant_list_done_at: "2026-11-20T13:00:00.000Z" }]);
+    expect((await buildMorningList(fakeDb(s).admin, USER, NOW)).since).toBe("2026-12-04T13:00:00.000Z");
+  });
+
+  it("finds long ids among acted-on mail read newest first without the understanding, then reads only the matches in full", async () => {
+    const db = fakeDb(seed());
+    const list = await buildMorningList(db.admin, USER, NOW);
+    expect(list.emails.map((e) => e.graphId)).toContain(LONG);
+    const scans = db.queries.filter((q) => q.table === "mail_messages" && q.gtes.length > 0);
+    expect(scans.some((q) => q.gtes.includes("applied_at"))).toBe(true);
+    // No wide read by date carries the understanding.
+    for (const q of scans) expect(q.columns).not.toContain("understanding");
+  });
+
+  it("says the list may be cut short when acted-on mail fills the read", async () => {
+    const s = seed();
+    for (let i = 0; i < 1000; i++) {
+      s.mail_messages!.push(mail({ id: `mm-busy-${i}`, graph_id: `graph-busy-${i}`, received_at: "2026-12-11T06:00:00.000Z", applied_at: "2026-12-11T12:30:00.000Z" }));
+    }
+    const list = await buildMorningList(fakeDb(s).admin, USER, NOW);
+    expect(list.truncated).toBe(true);
   });
 
   it("returns an empty list when there is nothing", async () => {

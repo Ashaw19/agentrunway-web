@@ -138,10 +138,23 @@ describe("receiptAnswerBody", () => {
 });
 
 describe("answeredTextKey", () => {
-  it("says no expense was added only for a business answer that made none", () => {
-    expect(answeredTextKey("business", false)).toBe("morningList.answeredNoExpense");
-    expect(answeredTextKey("business", true)).toBe("morningList.answered");
-    expect(answeredTextKey("personal", false)).toBe("morningList.answered");
+  it("says why a business answer added no expense", () => {
+    expect(answeredTextKey("business", "duplicate")).toBe("morningList.answeredDuplicate");
+    expect(answeredTextKey("business", "undone")).toBe("morningList.answeredUndone");
+    expect(answeredTextKey("business", "no_total")).toBe("morningList.answeredNoTotal");
+  });
+  it("is plain otherwise", () => {
+    expect(answeredTextKey("business", null)).toBe("morningList.answered");
+    expect(answeredTextKey("personal", null)).toBe("morningList.answered");
+  });
+});
+
+describe("receiptAnswerBody after Add anyway", () => {
+  it("sends confirm only once Andrew said add it anyway", () => {
+    expect(receiptAnswerBody(receipt({ categoryKey: "fuel" }), "business", true, null, true)).toEqual({
+      receiptId: receipt().id, decision: "business", always: true, confirm: true,
+    });
+    expect(receiptAnswerBody(receipt({ categoryKey: "fuel" }), "business", true, null)).not.toHaveProperty("confirm");
   });
 });
 

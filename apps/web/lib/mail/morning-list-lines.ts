@@ -1,0 +1,210 @@
+/**
+ * The morning list's lines: what the email assistant did with one email, in
+ * plain words, built from its own ledger writes part by part (the table, the
+ * action and the row images), never from the email. Pure.
+ *
+ *   client     Added client "Pat Example"
+ *   timeline   Logged the email on the timeline
+ *   memory     Noted "Prefers calls after 5" / Follow-up: Call back, due Fri 11 Dec
+ *   deal       Closing date changed to Tue 22 Dec
+ *   people     Linked Lee Lawyer (Lawyer) / Added Ida Inspector (Inspector) to your contacts
+ *   documents  Filed 2 documents / Opened a file for the deal
+ *   flags      Flagged: "Not sure this is Pat Example"
+ *   expense    Expense added: Northwind Paper $1,234.50
+ *   receipt    Receipt from Contoso Coffee $4.50 saved for your answer (only when no expense stands)
+ *
+ * A note's or follow-up's text is what the assistant wrote for the client
+ * record (a short detail, not the email), trimmed to 80 characters. Only
+ * writes that landed and are not undone count. Days print in Atlantic time.
+ */
+import type { AIAction } from "@agent-runway/core/lib/ai-activity";
+import type { AiRunWrite } from "@agent-runway/core/types/database";
+import { workContactRoleLabel } from "@/lib/work-contacts";
+import { money, shortDay } from "./plain-format";
+
+export { money, shortDay };
+
+type Image = Record<string, unknown>;
+
+const QUOTE_MAX = 80;
+
+function text(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const t = value.replace(/\s+/g, " ").trim();
+  return t || null;
+}
+
+/** At most 80 characters, cut with an ellipsis. */
+function trimmed(value: string): string {
+  return value.length <= QUOTE_MAX ? value : `${value.slice(0, QUOTE_MAX - 1).trimEnd()}…`;
+}
+
+function amountOf(value: unknown): number | null {
+  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** "Northwind Paper $45.20", or the vendor alone with no readable total. */
+function vendorAmount(vendor: unknown, total: unknown): string {
+  const name = text(vendor) ?? "a vendor";
+  const amount = amountOf(total);
+  return amount === null ? name : `${name} ${money(amount)}`;
+}
+
+function standing(action: AIAction): AiRunWrite[] {
+  return action.writes.filter((w) => w.outcome === "ok" && w.undone_at === null);
+}
+
+function partOf(toolCallId: string): string {
+  return toolCallId.slice(toolCallId.lastIndexOf(":") + 1);
+}
+
+function afterOf(w: AiRunWrite): Image {
+  return (w.after_image ?? {}) as Image;
+}
+
+function clientLines(writes: AiRunWrite[]): string[] {
+  return writes
+    .filter((w) => w.table_name === "clients" && w.action === "insert")
+    .map((w) => {
+      const name = text(afterOf(w).name);
+      return name ? `Added client "${name}"` : "Added a client";
+    });
+}
+
+function timelineLines(writes: AiRunWrite[]): string[] {
+  return writes.some((w) => w.table_name === "contact_activities" && w.action === "insert") ? ["Logged the email on the timeline"] : [];
+}
+
+function memoryLines(writes: AiRunWrite[]): string[] {
+  const out: string[] = [];
+  for (const w of writes) {
+    if (w.action !== "insert") continue;
+    const img = afterOf(w);
+    if (w.table_name === "client_notes") {
+      const note = text(img.content);
+      out.push(note ? `Noted "${trimmed(note)}"` : "Added a note");
+    } else if (w.table_name === "contact_tasks") {
+      const title = text(img.title);
+      const due = shortDay(typeof img.due_date === "string" ? img.due_date : null);
+      const what = title ? `Follow-up: ${trimmed(title)}` : "Added a follow-up";
+      out.push(due ? `${what}, due ${due}` : what);
+    }
+  }
+  return out;
+}
+
+function dealLines(writes: AiRunWrite[]): string[] {
+  const out: string[] = [];
+  for (const w of writes) {
+    if (w.action !== "update") continue;
+    const column = w.table_name === "pipeline_deals" ? "expected_close_date" : w.table_name === "transactions" ? "date" : null;
+    if (!column) continue;
+    const day = shortDay(String(afterOf(w)[column] ?? "").slice(0, 10));
+    out.push(day ? `Closing date changed to ${day}` : "Changed the closing date");
+  }
+  return out;
+}
+
+function peopleLines(writes: AiRunWrite[], contactNames: ReadonlyMap<string, string>): string[] {
+  const names = new Map(contactNames);
+  for (const w of writes) {
+    const name = w.table_name === "work_contacts" ? text(afterOf(w).name) : null;
+    if (name && w.row_id) names.set(w.row_id, name);
+  }
+  const linked = new Set<string>();
+  const out: string[] = [];
+  for (const w of writes) {
+    if (w.table_name !== "deal_parties" || w.action !== "insert") continue;
+    const img = afterOf(w);
+    const id = typeof img.work_contact_id === "string" ? img.work_contact_id : "";
+    linked.add(id);
+    out.push(`Linked ${names.get(id) ?? "someone"} (${workContactRoleLabel(String(img.role ?? ""))})`);
+  }
+  for (const w of writes) {
+    if (w.table_name !== "work_contacts" || !w.row_id || linked.has(w.row_id)) continue;
+    const img = afterOf(w);
+    const name = text(img.name) ?? "someone";
+    out.push(
+      w.action === "insert" ? `Added ${name} (${workContactRoleLabel(String(img.role ?? ""))}) to your contacts` : `Updated ${name}'s contact details`,
+    );
+  }
+  return out;
+}
+
+function documentLines(writes: AiRunWrite[]): string[] {
+  const filed = writes.filter((w) => w.table_name === "deal_documents" && w.action === "insert").length;
+  if (filed > 0) return [`Filed ${filed} ${filed === 1 ? "document" : "documents"}`];
+  return writes.some((w) => w.table_name === "deal_files" && w.action === "insert") ? ["Opened a file for the deal"] : [];
+}
+
+function flagLines(writes: AiRunWrite[]): string[] {
+  return writes
+    .filter((w) => w.table_name === "assistant_flags" && w.action === "insert")
+    .map((w) => {
+      const title = text(afterOf(w).title);
+      return title ? `Flagged: "${trimmed(title)}"` : "Flagged something for you";
+    });
+}
+
+function expenseLines(writes: AiRunWrite[]): string[] {
+  return writes
+    .filter((w) => w.table_name === "receipt_expenses" && w.action === "insert")
+    .map((w) => `Expense added: ${vendorAmount(afterOf(w).vendor, afterOf(w).total_amount)}`);
+}
+
+function receiptLines(writes: AiRunWrite[]): string[] {
+  return writes
+    .filter((w) => w.table_name === "mail_receipts" && w.action === "insert")
+    .map((w) => {
+      const img = afterOf(w);
+      const what = `Receipt from ${vendorAmount(img.vendor, img.total)}`;
+      if (img.decision === "personal") return `${what} marked personal`;
+      if (img.decision === "business") return `${what} marked business`;
+      return `${what} saved for your answer`;
+    });
+}
+
+/**
+ * One email's lines, in the order of its actions (oldest first). `contactNames`
+ * gives the names of work contacts a link names only by id.
+ */
+export function emailLines(actions: readonly AIAction[], contactNames: ReadonlyMap<string, string>): string[] {
+  const expenseStands = actions.some((a) => partOf(a.toolCallId) === "expense" && expenseLines(standing(a)).length > 0);
+  const out: string[] = [];
+  for (const a of actions) {
+    const writes = standing(a);
+    switch (partOf(a.toolCallId)) {
+      case "client":
+        out.push(...clientLines(writes));
+        break;
+      case "timeline":
+        out.push(...timelineLines(writes));
+        break;
+      case "memory":
+        out.push(...memoryLines(writes));
+        break;
+      case "deal":
+        out.push(...dealLines(writes));
+        break;
+      case "people":
+        out.push(...peopleLines(writes, contactNames));
+        break;
+      case "documents":
+        out.push(...documentLines(writes));
+        break;
+      case "flags":
+        out.push(...flagLines(writes));
+        break;
+      case "expense":
+        out.push(...expenseLines(writes));
+        break;
+      case "receipt":
+        if (!expenseStands) out.push(...receiptLines(writes));
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
+}

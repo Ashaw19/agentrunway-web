@@ -96,6 +96,12 @@ describe("POST /api/assistant/morning-list/done", () => {
     expect((await DONE(post("http://localhost/x", {}))).status).toBe(401);
   });
 
+  it("429 when rate limited, and nothing changes", async () => {
+    rate.allowed = false;
+    expect((await DONE(post("http://localhost/x", {}))).status).toBe(429);
+    expect(state.updates).toHaveLength(0);
+  });
+
   it("sets assistant_list_done_at to now for the session user only", async () => {
     const res = await DONE(post("http://localhost/x", { userId: "someone-else" }));
     expect(res.status).toBe(200);
@@ -122,6 +128,12 @@ describe("POST /api/assistant/flags/dismiss", () => {
     state.user = true;
     expect((await DISMISS(post("http://localhost/x", { flagId: "nope" }))).status).toBe(400);
     expect((await DISMISS(post("http://localhost/x", "not json"))).status).toBe(400);
+  });
+
+  it("429 when rate limited, and the flag stays open", async () => {
+    rate.allowed = false;
+    expect((await DISMISS(post("http://localhost/x", { flagId: FLAG }))).status).toBe(429);
+    expect(state.tables.assistant_flags![0]!.status).toBe("open");
   });
 
   it("dismisses the flag and clears its alert", async () => {
