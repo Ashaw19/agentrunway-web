@@ -8,6 +8,8 @@ import {
   Card,
   CardContent,
 } from "@/components/ui/card";
+import { CloseQuarterSelect } from "@/components/close-quarter-select";
+import { closeDateIsExact, expectedCloseText } from "@agent-runway/core/lib/close-quarter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -556,7 +558,7 @@ export function TransactionsPipelineTab({ pipelineDeals, settings, closedTransac
                     </TableCell>
                     <TableCell className="text-sm">
                       {deal.expected_close_date
-                        ? deal.expected_close_date
+                        ? expectedCloseText(deal.expected_close_date, deal.stage, (iso) => iso)
                         : <span className="text-muted-foreground">&mdash;</span>}
                     </TableCell>
                     <TableCell>
@@ -760,12 +762,24 @@ export function TransactionsPipelineTab({ pipelineDeals, settings, closedTransac
                 </Select>
               </div>
               <div className="grid gap-1.5">
-                <Label>Expected Close</Label>
-                <Input
-                  type="date"
-                  value={form.expected_close_date}
-                  onChange={(e) => setField("expected_close_date", e.target.value)}
-                />
+                {closeDateIsExact(form.stage) ? (
+                  <>
+                    <Label>Closing Date</Label>
+                    <Input
+                      type="date"
+                      value={form.expected_close_date}
+                      onChange={(e) => setField("expected_close_date", e.target.value)}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <Label>Expected Close</Label>
+                    <CloseQuarterSelect
+                      value={form.expected_close_date}
+                      onChange={(iso) => setField("expected_close_date", iso)}
+                    />
+                  </>
+                )}
               </div>
             </div>
 

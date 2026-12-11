@@ -82,6 +82,7 @@
  * (withWriteLedger + ledgerFetch, lib/ai/write-ledger.ts), not here.
  */
 
+import { normalizeExpectedClose, quarterLabel } from "@agent-runway/core/lib/close-quarter";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
@@ -813,7 +814,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
         estimatedPrice: z.number().min(0).describe("Expected sale/list price in dollars"),
         commissionPct: z.number().min(0).max(10).optional().describe("Commission rate as a percentage (e.g. 2.5 for 2.5%). Defaults to 2.5%"),
         stage: z.enum(PIPELINE_STAGES).default("lead").describe("Initial pipeline stage — defaults to 'lead'"),
-        expectedCloseDate: z.string().optional().describe("Expected close date in YYYY-MM-DD format"),
+        expectedCloseDate: z.string().optional().describe('Before the deal is firm nobody knows the day, so give the quarter, e.g. "Q2 2027" (saved as the quarter\'s last day); once firm, the exact YYYY-MM-DD closing date.'),
         notes: z.string().optional().describe("Any notes about this deal"),
       }),
       needsApproval: true,
@@ -835,7 +836,11 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           };
 
           if (clientId) record.client_id = clientId;
-          if (expectedCloseDate) record.expected_close_date = expectedCloseDate;
+          if (expectedCloseDate) {
+            const close = normalizeExpectedClose(expectedCloseDate);
+            if (!close) return `Couldn't read the expected close "${expectedCloseDate}". Give a quarter like "Q2 2027", or a YYYY-MM-DD date once the deal is firm.`;
+            record.expected_close_date = close;
+          }
 
           const { data, error } = await supabase
             .from("pipeline_deals")
@@ -1108,7 +1113,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
       inputSchema: z.object({
         dealId: z.string().uuid().describe("The deal UUID from searchPipelineDeals"),
         dealDescription: z.string().describe("Brief deal description for confirmation"),
-        closeDate: z.string().describe("New expected close date in YYYY-MM-DD format"),
+        closeDate: z.string().describe('New expected close. Before the deal is firm nobody knows the day, so give the quarter, e.g. "Q2 2027" (saved as the quarter\'s last day); once firm, the exact YYYY-MM-DD closing date.'),
       }),
       needsApproval: true,
       execute: async ({ dealId, dealDescription, closeDate }) => {
@@ -3345,7 +3350,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
         status: z.enum(["scheduled", "active", "sold", "expired", "withdrawn", "lost"]).optional().describe("Updated status"),
         actualListPrice: z.number().optional().describe("Actual list price once listed"),
         actualSalePrice: z.number().optional().describe("Actual sale price once sold"),
-        expectedCloseDate: z.string().optional().describe("Expected close date (YYYY-MM-DD)"),
+        expectedCloseDate: z.string().optional().describe("Expected close: a quarter like \"Q2 2027\" (saved as its last day) or a YYYY-MM-DD date."),
         notes: z.string().optional().describe("Updated notes"),
       }),
       needsApproval: true,
@@ -3357,7 +3362,12 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           if (status) { updates.status = status; changed.push(`status → ${status}`); }
           if (actualListPrice !== undefined) { updates.actual_list_price = actualListPrice; changed.push(`list price → $${actualListPrice.toLocaleString()}`); }
           if (actualSalePrice !== undefined) { updates.actual_sale_price = actualSalePrice; changed.push(`sale price → $${actualSalePrice.toLocaleString()}`); }
-          if (expectedCloseDate) { updates.expected_close_date = expectedCloseDate; changed.push(`close date → ${expectedCloseDate}`); }
+          if (expectedCloseDate) {
+            const close = normalizeExpectedClose(expectedCloseDate);
+            if (!close) return `Couldn't read the expected close "${expectedCloseDate}". Give a quarter like "Q2 2027" or a YYYY-MM-DD date.`;
+            updates.expected_close_date = close;
+            changed.push(`close → ${quarterLabel(close) ?? close}`);
+          }
           if (notes !== undefined) { updates.notes = notes; changed.push("notes updated"); }
 
           if (changed.length === 0) return "No changes specified.";

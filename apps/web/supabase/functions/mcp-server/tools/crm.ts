@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import type { McpTool } from "./index.ts";
 import { atlanticISODate } from "../../_shared/core/lib/local-date.ts";
+import { expectedCloseText } from "../../_shared/core/lib/close-quarter.ts";
 
 /**
  * A timestamptz as the agent's calendar day. Cutting the string at "T" gives
@@ -174,6 +175,7 @@ export function getCrmTools(supabase: SupabaseClient, userId: string): McpTool[]
           stage: d.stage,
           estimated_gci: Math.round((d.estimated_price ?? 0) * (d.estimated_commission_pct ?? 0.025)),
           expected_close_date: d.expected_close_date,
+          expected_close: expectedCloseText(d.expected_close_date, d.stage, (iso) => iso),
         }));
 
         return {

@@ -25,6 +25,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { CloseQuarterSelect } from "@/components/close-quarter-select";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -457,11 +458,10 @@ export function AddOpportunityDialog({
               </div>
             </div>
             <div className="grid gap-1.5">
-              <Label>Expected Close Date</Label>
-              <Input
-                type="date"
+              <Label>Expected Close</Label>
+              <CloseQuarterSelect
                 value={la.expected_close_date}
-                onChange={(e) => setLa({ ...la, expected_close_date: e.target.value })}
+                onChange={(iso) => setLa({ ...la, expected_close_date: iso })}
               />
             </div>
             <div className="grid gap-1.5">
@@ -520,11 +520,10 @@ export function AddOpportunityDialog({
                 />
               </div>
               <div className="grid gap-1.5">
-                <Label>Expected Close Date</Label>
-                <Input
-                  type="date"
+                <Label>Expected Close</Label>
+                <CloseQuarterSelect
                   value={bp.expected_close_date}
-                  onChange={(e) => setBp({ ...bp, expected_close_date: e.target.value })}
+                  onChange={(iso) => setBp({ ...bp, expected_close_date: iso })}
                 />
               </div>
             </div>
@@ -611,11 +610,10 @@ export function AddOpportunityDialog({
                 />
               </div>
               <div className="grid gap-1.5">
-                <Label>Expected Close Date (optional)</Label>
-                <Input
-                  type="date"
+                <Label>Expected Close (optional)</Label>
+                <CloseQuarterSelect
                   value={rf.expected_close_date}
-                  onChange={(e) => setRf({ ...rf, expected_close_date: e.target.value })}
+                  onChange={(iso) => setRf({ ...rf, expected_close_date: iso })}
                 />
               </div>
             </div>

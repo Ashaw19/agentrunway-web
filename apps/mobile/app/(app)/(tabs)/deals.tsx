@@ -67,6 +67,8 @@ import {
   type OpportunityLossReason,
 } from "@agent-runway/core/lib/opportunity-loss-reasons";
 import { DateField, formatDateLabel } from "@/components/ui/DateField";
+import { QuarterField } from "@/components/ui/QuarterField";
+import { closeDateIsExact, expectedCloseText } from "@agent-runway/core/lib/close-quarter";
 import { ClientNameField } from "@/components/ClientNameField";
 
 type Tab = "pipeline" | "closed" | "pending";
@@ -708,10 +710,12 @@ function PipelineCard({ deal, onPress }: { deal: PipelineDeal; onPress: () => vo
               {deal.expected_close_date && (
                 <Text style={{ ...Type.caption, color: c.textDim }}>
                   {t("pipeline.close")}{" "}
-                  {/* date-only column — anchor at local noon or it renders the previous day */}
-                  {new Date(deal.expected_close_date + "T12:00:00").toLocaleDateString(
-                    "en-CA",
-                    { month: "short", day: "numeric" }
+                  {/* quarter until firm; date-only column, anchor at local noon */}
+                  {expectedCloseText(deal.expected_close_date, deal.stage, (iso) =>
+                    new Date(iso + "T12:00:00").toLocaleDateString("en-CA", {
+                      month: "short",
+                      day: "numeric",
+                    }),
                   )}
                 </Text>
               )}
@@ -1183,13 +1187,22 @@ function DealDetailSheet({
             </View>
           </View>
 
-          <DateField
-            label={t("edit.expectedCloseLabel")}
-            value={editExpectedClose}
-            onChange={setEditExpectedClose}
-            clearable
-            pastShortcuts={false}
-          />
+          {closeDateIsExact(editStage) ? (
+            <DateField
+              label={t("edit.closingDateLabel")}
+              value={editExpectedClose}
+              onChange={setEditExpectedClose}
+              clearable
+              pastShortcuts={false}
+            />
+          ) : (
+            <QuarterField
+              label={t("edit.expectedQuarterLabel")}
+              notSureLabel={t("edit.notSureYet")}
+              value={editExpectedClose}
+              onChange={setEditExpectedClose}
+            />
+          )}
           <Input
             label={t("edit.probabilityOverrideLabel")}
             value={editProbOverride}
@@ -1358,15 +1371,16 @@ function DealDetailSheet({
           {deal.expected_close_date && (
             <InfoRow
               label={t("detail.expectedClose")}
-              // date-only column — anchor at local noon or it renders the previous day
-              value={new Date(deal.expected_close_date + "T12:00:00").toLocaleDateString(
-                "en-CA",
-                {
-                  year: "numeric",
-                  month: "short",
-                  day: "numeric",
-                },
-              )}
+              // quarter until firm; date-only column, anchor at local noon
+              value={
+                expectedCloseText(deal.expected_close_date, deal.stage, (iso) =>
+                  new Date(iso + "T12:00:00").toLocaleDateString("en-CA", {
+                    year: "numeric",
+                    month: "short",
+                    day: "numeric",
+                  }),
+                ) ?? ""
+              }
             />
           )}
           {deal.estimated_commission_pct > 0 && (

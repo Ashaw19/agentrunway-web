@@ -12,6 +12,7 @@
  * router.refresh()). Display default uses the engine's `effectiveOdds`.
  */
 
+import { quarterLabel } from "@agent-runway/core/lib/close-quarter";
 import { useState } from "react";
 import { Home, Users, Share2, Loader2, Pencil, Trash2, FolderOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -201,7 +202,7 @@ export function OpportunityCard({
         <div className="flex items-center gap-1.5">
           <span className="text-muted-foreground">Expected close</span>
           <span className="font-medium tabular-nums text-foreground">
-            {formatDate(opportunity.expected_close_date)}
+            {quarterLabel(opportunity.expected_close_date) ?? formatDate(opportunity.expected_close_date)}
           </span>
         </div>
       </div>

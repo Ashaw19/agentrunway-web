@@ -36,6 +36,7 @@
  * imports only.
  */
 
+import { normalizeExpectedClose } from "./close-quarter";
 import type { DbClient } from "./db-client";
 import { markMemoryStale } from "./client-memory-stale";
 import { activityRow, clientRow, contactTaskRow, mileageRow, receiptExpenseRow, transactionRow } from "./write-rows";
@@ -326,7 +327,9 @@ export async function writeDealCloseDate(
   args: UpdatePipelineDealCloseDateArgs,
 ): Promise<WriteOutcome> {
   if (!args.dealId) return fail("Pick the deal first.");
-  if (!isIsoDay(args.closeDate)) return fail("The close date isn't a real date.");
+  // A quarter ("Q2 2027") is saved as its last day (Andrew 2026-12-11).
+  args = { ...args, closeDate: normalizeExpectedClose(args.closeDate) ?? args.closeDate };
+  if (!isIsoDay(args.closeDate)) return fail("The close date isn't a real date or quarter.");
   try {
     const { data, error } = await db
       .from("pipeline_deals")
