@@ -124,6 +124,9 @@ describe("handleRpcMessage — initialize", () => {
     expect(r.instructions).toMatch(/never sends email/);
     expect(r.instructions).toMatch(/never as advice/);
     expect(r.instructions).toMatch(/create_opportunity/);
+    // Undo is not promised for everything.
+    expect(r.instructions).toMatch(/most can be undone/);
+    expect(r.instructions).toMatch(/Never promise an undo/);
     expect(r.capabilities).toEqual({ tools: {} });
   });
 });
