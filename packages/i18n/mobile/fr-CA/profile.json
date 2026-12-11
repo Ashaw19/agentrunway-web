@@ -362,5 +362,28 @@
     "open": "Ouvrir vos réglages",
     "business": "Votre entreprise",
     "app": "Application"
+  },
+  "morningList": {
+    "title": "Ce que j'ai fait depuis hier",
+    "needsAnswer": "En attente de votre réponse",
+    "business": "Affaires",
+    "personal": "Personnel",
+    "always": "Toujours pour ce fournisseur",
+    "dismiss": "Ignorer",
+    "whatIDid": "Ce que j'ai fait",
+    "replyDrafted": "Réponse rédigée",
+    "taxRelated": "Lié aux impôts",
+    "undo": "Annuler",
+    "undoConfirm": "Annuler tout ce qui vient de ce courriel?",
+    "cancel": "Fermer",
+    "done": "Terminé",
+    "empty": "Rien de nouveau dans vos courriels depuis hier.",
+    "truncated": "Affichage des modifications les plus récentes.",
+    "answered": "Réponse enregistrée.",
+    "answeredNoExpense": "Réponse enregistrée. Aucune dépense ajoutée : elle correspond à une dépense déjà dans Agent Runway.",
+    "undoFailed": "Impossible d'annuler. Réessayez.",
+    "answerFailed": "Impossible d'enregistrer cette réponse. Réessayez.",
+    "dismissFailed": "Impossible d'ignorer cette note. Réessayez.",
+    "doneFailed": "Impossible d'enregistrer. Réessayez."
   }
 }

@@ -20,7 +20,6 @@ import {
   ImagePlus,
   Check,
   RotateCcw,
-  ChevronDown,
   X,
   DollarSign,
   TrendingDown,
@@ -55,6 +54,7 @@ import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { EXPENSE_CATEGORY_LABELS } from "@/lib/expense-categories";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { CategoryPicker } from "@/components/money/CategoryPicker";
 
 // ── Config ─────────────────────────────────────────────────────────────────────
 
@@ -1111,114 +1111,6 @@ function ReceiptCard({ receipt }: { receipt: ReceiptExpense }) {
           </Text>
         )}
       </View>
-    </View>
-  );
-}
-
-// ── Category Picker ──────────────────────────────────────────────────────────
-
-function CategoryPicker({
-  category,
-  setCategory,
-  showCategories,
-  setShowCategories,
-}: {
-  category: string;
-  setCategory: (v: string) => void;
-  showCategories: boolean;
-  setShowCategories: (v: boolean) => void;
-}) {
-  const c = useColors();
-
-  return (
-    <View>
-      <Text
-        style={{
-          ...Type.caption,
-          color: c.textMuted,
-          marginBottom: Space.xs,
-          marginLeft: Space.xs,
-        }}
-      >
-        Category
-      </Text>
-      <Pressable
-        onPress={() => setShowCategories(!showCategories)}
-        style={{
-          flexDirection: "row",
-          justifyContent: "space-between",
-          alignItems: "center",
-          paddingHorizontal: Space.lg,
-          paddingVertical: Space.md,
-          borderRadius: Radius.md,
-          backgroundColor: c.card,
-          borderWidth: 1.5,
-          borderColor: showCategories ? c.primary : c.cardBorder,
-          minHeight: 48,
-        }}
-      >
-        <Text
-          style={{
-            ...Type.body,
-            color: category ? c.text : c.textDim,
-          }}
-        >
-          {category
-            ? categoryLabel(category)
-            : "Select category"}
-        </Text>
-        <ChevronDown size={18} color={c.textDim} />
-      </Pressable>
-
-      {showCategories && (
-        <View
-          style={{
-            marginTop: Space.xs,
-            borderRadius: Radius.md,
-            backgroundColor: c.card,
-            borderWidth: 1,
-            borderColor: c.cardBorder,
-            maxHeight: 200,
-            overflow: "hidden",
-          }}
-        >
-          <ScrollView nestedScrollEnabled>
-            {Object.entries(CATEGORIES).map(([key, label]) => (
-              <Pressable
-                key={key}
-                onPress={() => {
-                  setCategory(key);
-                  setShowCategories(false);
-                }}
-                style={({ pressed }) => ({
-                  paddingHorizontal: Space.lg,
-                  paddingVertical: Space.md,
-                  borderBottomWidth: 1,
-                  borderBottomColor: c.divider,
-                  backgroundColor:
-                    category === key
-                      ? c.primaryDim
-                      : pressed
-                        ? c.primaryDim
-                        : "transparent",
-                })}
-              >
-                <Text
-                  style={{
-                    ...Type.body,
-                    color:
-                      category === key
-                        ? c.primaryLight
-                        : c.textSecondary,
-                  }}
-                >
-                  {label}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-      )}
     </View>
   );
 }

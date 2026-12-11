@@ -19,6 +19,7 @@ import { localISODate } from "@agent-runway/core/lib/local-date";
 import { useDataStore } from "@/stores/data-store";
 import type { BriefingItem } from "@/stores/data-store";
 import { BriefingRow } from "@/components/BriefingRow";
+import { MorningListSection } from "@/components/MorningListSection";
 import { supabase } from "@/lib/supabase";
 import { useT } from "@/lib/useT";
 import { NAV } from "@/lib/app-nav";
@@ -357,6 +358,7 @@ export default function BriefingScreen() {
     briefings,
     fetchAll,
     fetchBriefing,
+    fetchMorningList,
     smartListCounts,
     runwayScore,
     ytdGci,
@@ -365,6 +367,12 @@ export default function BriefingScreen() {
   } = useDataStore();
 
   const [refreshing, setRefreshing] = useState(false);
+
+  // The email assistant's list is read fresh each time the briefing opens;
+  // the last copy shows meanwhile (and offline).
+  useEffect(() => {
+    void fetchMorningList();
+  }, [fetchMorningList]);
   // Bumped by pull-to-refresh so the AI card retries if it didn't load.
   const [aiReloadKey, setAiReloadKey] = useState(0);
 
@@ -393,7 +401,7 @@ export default function BriefingScreen() {
     // parallel — the engine fetch is fire-and-forget on cold start but
     // explicit on pull-to-refresh. See audit red flag #3.
     setAiReloadKey((k) => k + 1);
-    await Promise.all([fetchAll(), fetchBriefing()]);
+    await Promise.all([fetchAll(), fetchBriefing(), fetchMorningList()]);
     setRefreshing(false);
   };
 
@@ -601,6 +609,9 @@ export default function BriefingScreen() {
           </View>
         </View>
       )}
+
+      {/* ── What the email assistant did (questions first) ── */}
+      <MorningListSection />
 
       {/* ── Briefing items by severity ── */}
       {briefing.length > 0 ? (
