@@ -1,7 +1,8 @@
 /**
- * Microsoft Graph mail client (read-only): delta sync of Inbox and Sent Items,
+ * Microsoft Graph mail client: delta sync of Inbox and Sent Items,
  * attachment metadata, and mapping to the stored row shape.
- * Agent Runway never sends mail; nothing here calls /send or /sendMail.
+ * The only write is saving a reply as a draft in Outlook. Agent Runway never
+ * sends mail; no function here sends, and a test scans this file to keep it so.
  */
 
 import type { MailFolder, MailMessage } from "@agent-runway/core/types/database";
@@ -151,6 +152,53 @@ export async function getAttachmentBytes(
     throw new Error("Outlook attachment download refused: attachment too large");
   }
   return { bytes, contentType: res.headers.get("content-type") };
+}
+
+const DRAFT_TIMEOUT_MS = 15_000;
+
+function statusError(message: string, status: number): Error & { status: number } {
+  return Object.assign(new Error(message), { status });
+}
+
+/**
+ * Save a reply to one message as a DRAFT in Outlook (Graph createReply puts it
+ * in Drafts; nothing is sent). The error carries the status only, never the
+ * response body, which could echo email content.
+ */
+export async function createReplyDraft(
+  accessToken: string,
+  messageId: string,
+  text: string
+): Promise<{ id: string; webLink: string | null }> {
+  const res = await fetch(`${GRAPH}/me/messages/${encodeURIComponent(messageId)}/createReply`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ comment: text }),
+    signal: AbortSignal.timeout(DRAFT_TIMEOUT_MS),
+  });
+  if (!res.ok) throw statusError(`Outlook draft create failed: ${res.status}`, res.status);
+  const json = (await res.json()) as { id: string; webLink?: string };
+  return { id: json.id, webLink: json.webLink ?? null };
+}
+
+/** Find an existing draft in a conversation (used before re-creating one). */
+export async function findDraftInConversation(
+  accessToken: string,
+  conversationId: string
+): Promise<{ id: string; webLink: string | null } | null> {
+  const filter = `conversationId eq '${conversationId.replace(/'/g, "''")}'`;
+  const url =
+    `${GRAPH}/me/mailFolders/drafts/messages?$filter=${encodeURIComponent(filter)}` +
+    `&$select=id,webLink&$top=1`;
+  const res = await fetch(url, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(DRAFT_TIMEOUT_MS),
+  });
+  if (!res.ok) throw statusError(`Outlook draft lookup failed: ${res.status}`, res.status);
+  const json = (await res.json()) as { value?: Array<{ id: string; webLink?: string }> };
+  const first = json.value?.[0];
+  return first ? { id: first.id, webLink: first.webLink ?? null } : null;
 }
 
 /**

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { deltaPage, listAttachments, searchMessages, getAttachmentBytes, toStoredMessage, type GraphMessage } from "@/lib/microsoft/mail-client";
+import { readFileSync } from "node:fs";
+import { createReplyDraft, findDraftInConversation, deltaPage, listAttachments, searchMessages, getAttachmentBytes, toStoredMessage, type GraphMessage } from "@/lib/microsoft/mail-client";
 
 function mockFetch(body: unknown, status = 200) {
   const fn = vi.fn().mockResolvedValue({
@@ -217,5 +218,78 @@ describe("getAttachmentBytes", () => {
   it("throws with status on a 404", async () => {
     bytesFetch({ status: 404 });
     await expect(getAttachmentBytes("tok", "m", "a")).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe("createReplyDraft", () => {
+  it("POSTs createReply with a comment body and a timeout, and returns id + webLink", async () => {
+    const f = mockFetch({ id: "d1", webLink: "https://outlook/d1" });
+    const out = await createReplyDraft("tok", "m/1", "Thanks, Friday works.");
+    const [url, init] = f.mock.calls[0];
+    expect(String(url)).toBe("https://graph.microsoft.com/v1.0/me/messages/m%2F1/createReply");
+    expect(init.method).toBe("POST");
+    expect(init.headers.Authorization).toBe("Bearer tok");
+    expect(init.headers["Content-Type"]).toBe("application/json");
+    expect(JSON.parse(init.body)).toEqual({ comment: "Thanks, Friday works." });
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(out).toEqual({ id: "d1", webLink: "https://outlook/d1" });
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns a null webLink when Graph omits it", async () => {
+    mockFetch({ id: "d2" });
+    expect(await createReplyDraft("tok", "m", "x")).toEqual({ id: "d2", webLink: null });
+  });
+
+  it("throws with status and no response body text on a 403", async () => {
+    mockFetch({ error: { message: "secret email content" } }, 403);
+    const err = await createReplyDraft("tok", "m", "x").catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.status).toBe(403);
+    expect(err.message).toBe("Outlook draft create failed: 403");
+    expect(err.message).not.toContain("secret");
+  });
+});
+
+describe("findDraftInConversation", () => {
+  it("GETs the drafts folder with an escaped, encoded filter", async () => {
+    const f = mockFetch({ value: [{ id: "d9", webLink: "https://outlook/d9" }] });
+    const out = await findDraftInConversation("tok", "conv'1&x");
+    const [url, init] = f.mock.calls[0];
+    expect(init.method).toBe("GET");
+    expect(init.headers.Authorization).toBe("Bearer tok");
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(String(url)).not.toMatch(/ /);
+    const u = new URL(String(url));
+    expect(u.pathname).toBe("/v1.0/me/mailFolders/drafts/messages");
+    expect(u.searchParams.get("$filter")).toBe("conversationId eq 'conv''1&x'");
+    expect(u.searchParams.get("$select")).toBe("id,webLink");
+    expect(u.searchParams.get("$top")).toBe("1");
+    expect(out).toEqual({ id: "d9", webLink: "https://outlook/d9" });
+  });
+
+  it("returns null for an empty list and null webLink when missing", async () => {
+    mockFetch({ value: [] });
+    expect(await findDraftInConversation("tok", "c")).toBeNull();
+    mockFetch({ value: [{ id: "d" }] });
+    expect(await findDraftInConversation("tok", "c")).toEqual({ id: "d", webLink: null });
+  });
+
+  it("throws a status error without body text", async () => {
+    mockFetch({ error: "secret" }, 500);
+    const err = await findDraftInConversation("tok", "c").catch((e) => e);
+    expect(err.status).toBe(500);
+    expect(err.message).toBe("Outlook draft lookup failed: 500");
+  });
+});
+
+describe("mail-client never sends", () => {
+  it("has no send, sendMail, reply, replyAll or forward endpoint in its code", () => {
+    const src = readFileSync(new URL("../microsoft/mail-client.ts", import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(src).not.toContain("/send");
+    expect(src).not.toContain("sendMail");
+    expect(src).not.toMatch(/\/(reply|replyAll|forward)\b/);
   });
 });
