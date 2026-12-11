@@ -1,0 +1,109 @@
+/**
+ * Pure rules for reply drafts and phone alerts: which mail earns a draft,
+ * when an alert may pop (quiet hours), and when a reply is overdue. No
+ * database, no network.
+ */
+import { addDaysISO, atlanticISODate, atlanticWallClock } from "@agent-runway/core/lib/local-date";
+import type { DraftState } from "@agent-runway/core/types/database";
+import type { MailUnderstanding } from "./understanding";
+
+type Role = MailUnderstanding["senderRole"];
+
+/** Senders worth a drafted reply. Never personal, receipts or e-signature notices. */
+export const DRAFT_ROLES: ReadonlySet<Role> = new Set<Role>([
+  "client",
+  "new_lead",
+  "co_op_agent",
+  "lawyer",
+  "lender",
+  "mortgage_broker",
+  "brokerage_admin",
+  "inspector",
+  "appraiser",
+  "contractor",
+  "other",
+]);
+
+export function needsDraft(m: {
+  folder: string;
+  applied_at: string | null;
+  draft_state: DraftState;
+  understanding: MailUnderstanding | null;
+}): boolean {
+  const u = m.understanding;
+  if (m.folder !== "inbox" || !m.applied_at || m.draft_state !== "none" || !u) return false;
+  if (!u.replyOwed || !DRAFT_ROLES.has(u.senderRole)) return false;
+  return typeof u.draftReply === "string" && u.draftReply.trim().length > 0;
+}
+
+const MINUTE_MS = 60 * 1000;
+
+/** The instant an Atlantic wall-clock time (a calendar day plus h:m:s) happens, daylight saving aware. */
+function atlanticInstant(iso: string, h: number, min: number, s: number, ms: number): Date {
+  const [y, mo, d] = iso.split("-").map(Number);
+  const wall = Date.UTC(y, mo - 1, d, h, min, s, ms);
+  // How far Atlantic is behind UTC at an instant: 3 or 4 hours.
+  const behind = (t: number) => t - atlanticWallClock(new Date(t)).getTime();
+  const guess = wall + behind(wall);
+  return new Date(wall + behind(guess));
+}
+
+/** When an alert may pop: 5 minutes from now, but never overnight (07:30 Atlantic instead). */
+export function alertAt(now: Date): Date {
+  const h = atlanticWallClock(now).getUTCHours();
+  if (h >= 7 && h < 21) return new Date(now.getTime() + 5 * MINUTE_MS);
+  const today = atlanticISODate(now);
+  return atlanticInstant(h >= 21 ? addDaysISO(today, 1) : today, 7, 30, 0, 0);
+}
+
+function isWeekend(iso: string): boolean {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return dow === 0 || dow === 6;
+}
+
+/**
+ * n business days after an instant: Atlantic calendar days, Saturday and
+ * Sunday skipped, same Atlantic wall-clock time. A weekend start counts from
+ * the next Monday. Holidays are not skipped.
+ */
+export function addBusinessDays(iso: string, n: number): Date {
+  const start = new Date(iso);
+  const wall = atlanticWallClock(start);
+  let day = atlanticISODate(start);
+  while (isWeekend(day)) day = addDaysISO(day, 1);
+  let left = n;
+  while (left > 0) {
+    day = addDaysISO(day, 1);
+    if (!isWeekend(day)) left -= 1;
+  }
+  return atlanticInstant(day, wall.getUTCHours(), wall.getUTCMinutes(), wall.getUTCSeconds(), wall.getUTCMilliseconds());
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Two business days have passed with no reply, and the mail is under 14 days old. */
+export function unansweredDue(receivedAt: string, now: Date): boolean {
+  const age = now.getTime() - new Date(receivedAt).getTime();
+  return now.getTime() >= addBusinessDays(receivedAt, 2).getTime() && age < 14 * DAY_MS;
+}
+
+export function displayName(fromName: string | null, fromAddress: string | null): string {
+  const name = fromName?.trim();
+  if (name) return name;
+  const local = fromAddress?.split("@")[0]?.trim();
+  return local || "someone";
+}
+
+export function replyAlertTitle(name: string): string {
+  return `Reply drafted for ${name}`;
+}
+
+export function unansweredTitle(name: string): string {
+  return `Still waiting on a reply: ${name}`;
+}
+
+export function receiptQuestionTitle(vendor: string, total: number): string {
+  const amount = total.toLocaleString("en-CA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `Business or personal? ${vendor} $${amount}`;
+}
