@@ -143,3 +143,19 @@ describe("contactTrustToastText", () => {
     expect(contactTrustToastText(false)).toBe("Saved. Their closing-date emails will stay notes for you.");
   });
 });
+
+describe("already counted", () => {
+  it("toasts that the receipt was filed, not added", async () => {
+    const { receiptToastText, CONFIRM_CHOICES } = await import("@/lib/assistant/morning-list-view");
+    expect(receiptToastText("already_counted", "already_counted")).toBe("Filed with your receipts. No expense added: it's already counted.");
+    expect(CONFIRM_CHOICES).toEqual({ addAnyway: "Add anyway", alreadyCounted: "Already counted", cancel: "Cancel" });
+  });
+
+  it("the filed-receipt wording says why each one is not an expense", async () => {
+    const { countedInText } = await import("@/lib/receipts/filed-receipts");
+    expect(countedInText("recurring", "QuickBooks")).toBe("Counted in your recurring expense QuickBooks");
+    expect(countedInText("recurring", null)).toBe("Counted in your recurring expenses");
+    expect(countedInText("already_in_ar", null)).toBe("Already in Agent Runway");
+    expect(countedInText("not_added", null)).toBe("Not added as an expense: its total couldn't be read");
+  });
+});

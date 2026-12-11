@@ -25,6 +25,13 @@
  * question can be answered again; the expense id is deterministic, so a
  * second try never makes a second expense.
  *
+ * "Already counted" (the bill is in AR already: a recurring expense, a
+ * statement line, an expense typed by hand) settles the receipt as business
+ * with no expense and files it in filed_receipts with its file, linked to the
+ * recurring expense when one certainly matches. A business answer that ends
+ * with no expense (a true duplicate, or no total) files the receipt too, so
+ * every business receipt from email has its file in Agent Runway.
+ *
  * A claim older than 2 minutes counts as open (receipt-claim.ts): an answer
  * that died part way never leaves a question stuck.
  *
@@ -53,7 +60,8 @@ import { isReceiptCategoryKey } from "@agent-runway/core/lib/expense-items";
 import type { MailMessage } from "@agent-runway/core/types/database";
 import type { deleteAlert } from "@/lib/microsoft/alert-calendar";
 import { getAttachmentBytes } from "@/lib/microsoft/mail-client";
-import { createReceiptExpense } from "./apply-receipt";
+import { atlanticISODate } from "@agent-runway/core/lib/local-date";
+import { certainRecurringMatch, createReceiptExpense, fileCountedReceipt, type CountedIn } from "./apply-receipt";
 import { clearAlerts } from "./clear-alerts";
 import { isOpenReceipt } from "./receipt-claim";
 
@@ -80,15 +88,15 @@ export interface AnswerReceiptDeps {
 
 export interface AnswerReceiptInput {
   receiptId: string;
-  decision: "business" | "personal";
+  decision: "business" | "personal" | "already_counted";
   always: boolean;
   categoryKey?: string;
   /** Andrew saw the reason it may already be in AR and said add it anyway. */
   confirm?: boolean;
 }
 
-/** Why a business answer made no expense: a true duplicate, one Andrew undid, or no total to make it from. */
-export type NoExpenseReason = "duplicate" | "undone" | "no_total";
+/** Why a business answer made no expense: a true duplicate, one Andrew undid, no total to make it from, or he said it was already counted. */
+export type NoExpenseReason = "duplicate" | "undone" | "no_total" | "already_counted";
 
 export type AnswerReceiptResult =
   | { ok: true; settled: number; expenseMade: boolean; noExpenseReason: NoExpenseReason | null }
@@ -174,6 +182,68 @@ async function release(ctx: Ctx, row: Row): Promise<void> {
   }
 }
 
+type ReceiptMessage = Pick<MailMessage, "id" | "graph_id" | "received_at" | "attachments">;
+
+/** The receipt's email (user-scoped), for its Graph id and attachment. */
+async function readMessage(ctx: Ctx, row: Row): Promise<ReceiptMessage> {
+  const { data: msg, error } = await ctx.deps.admin
+    .from("mail_messages")
+    .select("id, graph_id, received_at, attachments")
+    .eq("id", String(row.mail_message_id))
+    .eq("user_id", ctx.deps.userId)
+    .maybeSingle();
+  if (error) throw dbError("mail_messages read", error);
+  if (!msg) throw dbError("mail_messages read", null);
+  return msg as ReceiptMessage;
+}
+
+/** Keeps the receipt's file in filed_receipts (no expense). */
+async function fileReceipt(ctx: Ctx, row: Row, msg: ReceiptMessage, countedIn: CountedIn, recurringId: string | null): Promise<void> {
+  await fileCountedReceipt({
+    admin: ctx.deps.admin,
+    userId: ctx.deps.userId,
+    graph: ctx.deps.graph ?? { getAttachmentBytes },
+    accessToken: ctx.token,
+    message: msg,
+    receipt: row,
+    countedIn,
+    recurringExpenseId: recurringId,
+  });
+}
+
+/**
+ * "Already counted": files the claimed receipt (with the recurring expense
+ * that certainly counts it, when one does) and settles it as business with
+ * no expense. Throws after giving the claim back.
+ */
+async function finishCounted(ctx: Ctx, row: Row): Promise<void> {
+  const { admin, userId } = ctx.deps;
+  try {
+    const msg = await readMessage(ctx, row);
+    const total = Number(row.total);
+    const day = typeof row.receipt_date === "string" ? row.receipt_date : atlanticISODate(new Date(Date.parse(msg.received_at)));
+    const recurringId = total > 0 ? await certainRecurringMatch(admin, userId, { vendor: String(row.vendor ?? ""), total, day }) : null;
+    const { error } = await admin
+      .from("mail_receipts")
+      .update({ decision: "business" })
+      .eq("id", String(row.id))
+      .eq("user_id", userId)
+      .eq("decision", "ask")
+      .eq("decided_by", "andrew");
+    if (error) throw dbError("mail_receipts answer", error);
+    // The answer has landed; the file follows. A failure here leaves it to
+    // the receipt catch-up, never a filed row on a receipt still asking.
+    try {
+      await fileReceipt(ctx, row, msg, recurringId ? "recurring" : "already_in_ar", recurringId);
+    } catch (err) {
+      console.warn(LOG, "receipt not filed yet", String(row.id), statusOf(err));
+    }
+  } catch (err) {
+    await release(ctx, row);
+    throw err;
+  }
+}
+
 /**
  * The expense for a claimed business receipt, then the decision on the row.
  *   "answer"     the receipt Andrew answered: a true duplicate settles it with
@@ -201,21 +271,17 @@ async function finishBusiness(ctx: Ctx, row: Row, category: string, mode: "answe
     return { settled: true, ...made };
   };
   try {
-    if (!(Number(row.total) > 0)) return await settle({ expenseMade: false, noExpenseReason: "no_total" });
-    const { data: msg, error } = await admin
-      .from("mail_messages")
-      .select("id, graph_id, received_at, attachments")
-      .eq("id", String(row.mail_message_id))
-      .eq("user_id", userId)
-      .maybeSingle();
-    if (error) throw dbError("mail_messages read", error);
-    if (!msg) throw dbError("mail_messages read", null);
+    const msg = await readMessage(ctx, row);
+    if (!(Number(row.total) > 0)) {
+      await fileReceipt(ctx, row, msg, "not_added", null);
+      return await settle({ expenseMade: false, noExpenseReason: "no_total" });
+    }
     const made = await createReceiptExpense({
       admin,
       userId,
       graph: ctx.deps.graph ?? { getAttachmentBytes },
       accessToken: ctx.token,
-      message: msg as Pick<MailMessage, "id" | "graph_id" | "received_at" | "attachments">,
+      message: msg,
       receipt: { ...row, category_key: category },
       holdBackOn: mode === "confirmed" ? "same_bill" : "any_sign",
     });
@@ -230,6 +296,8 @@ async function finishBusiness(ctx: Ctx, row: Row, category: string, mode: "answe
     }
     if (made.status === "made" || made.status === "exists") return await settle({ expenseMade: true, noExpenseReason: null });
     const why: NoExpenseReason = made.status === "undone" ? "undone" : made.status === "incomplete" ? "no_total" : "duplicate";
+    // Undone is Andrew's own call: nothing is filed for it.
+    if (why !== "undone") await fileReceipt(ctx, row, msg, why === "duplicate" ? "already_in_ar" : "not_added", null);
     return await settle({ expenseMade: false, noExpenseReason: why });
   } catch (err) {
     await release(ctx, row);
@@ -286,14 +354,19 @@ export async function answerReceipt(deps: AnswerReceiptDeps, input: AnswerReceip
   }
 
   const ctx: Ctx = { deps, now, token: lazyToken(deps) };
+  // "Already counted" is a business answer: the vendor's standing rule is business.
+  const ruleDecision: "business" | "personal" = input.decision === "personal" ? "personal" : "business";
   const vendorKey = String(row.vendor_key);
   const settled: string[] = [];
   try {
     // ── the receipt Andrew answered: claim it, or someone else did ──
-    if (!(await claim(ctx, row, input.decision))) return { ok: false, error: ALREADY_ANSWERED };
+    if (!(await claim(ctx, row, input.decision === "personal" ? "personal" : "business"))) return { ok: false, error: ALREADY_ANSWERED };
     let expenseMade = false;
     let noExpenseReason: NoExpenseReason | null = null;
-    if (input.decision === "business") {
+    if (input.decision === "already_counted") {
+      await finishCounted(ctx, row);
+      noExpenseReason = "already_counted";
+    } else if (input.decision === "business") {
       const out = await finishBusiness(ctx, row, category!, input.confirm ? "confirmed" : "answer");
       if (!out.settled) {
         return { ok: false, needsConfirm: true, reason: out.reason ?? "something like it" };
@@ -307,7 +380,7 @@ export async function answerReceipt(deps: AnswerReceiptDeps, input: AnswerReceip
     if (input.always) {
       const { error: ruleError } = await admin
         .from("vendor_rules")
-        .upsert({ user_id: userId, vendor_key: vendorKey, decision: input.decision }, { onConflict: "user_id,vendor_key" });
+        .upsert({ user_id: userId, vendor_key: vendorKey, decision: ruleDecision }, { onConflict: "user_id,vendor_key" });
       if (ruleError) console.warn(LOG, "vendor rule not saved for", String(row.id), statusOf(dbError("vendor_rules upsert", ruleError)));
       try {
         const { data: others, error: othersError } = await admin
@@ -323,7 +396,7 @@ export async function answerReceipt(deps: AnswerReceiptDeps, input: AnswerReceip
         for (const other of (others ?? []) as unknown as Row[]) {
           // An answer under way on it (a fresh claim) is left to finish.
           if (!isOpenReceipt(other, now)) continue;
-          if (await settleOther(ctx, other, input.decision)) settled.push(String(other.id));
+          if (await settleOther(ctx, other, ruleDecision)) settled.push(String(other.id));
         }
       } catch (err) {
         console.warn(LOG, "other receipts not read for", String(row.id), statusOf(err));

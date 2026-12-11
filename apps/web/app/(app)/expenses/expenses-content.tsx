@@ -35,6 +35,7 @@ import {
 } from "@/lib/expenses/category-lines";
 import { KpiCard } from "@/components/kpi-card";
 import { CollapsibleCard, useCollapsedSections } from "@/components/collapsible-card";
+import { FiledReceiptsCard } from "@/components/expenses/filed-receipts-card";
 import {
   EXPENSES_COLLAPSED_BY_DEFAULT,
   EXPENSES_COLLAPSED_COOKIE,
@@ -3029,6 +3030,8 @@ export function ExpensesContent({
           )}
         </CardContent>
       </CollapsibleCard>
+
+      <FiledReceiptsCard />
 
       </>)}
 

@@ -159,6 +159,7 @@ describe("confirmAlertText", () => {
       message: 'morningList.mayBeInAR{"reason":"a recurring expense for this vendor"}',
       cancel: "morningList.cancel",
       confirm: "morningList.addAnyway",
+      counted: "morningList.alreadyCounted",
     });
   });
 });
@@ -246,5 +247,29 @@ describe("line links", () => {
   it("keeps a contact question", () => {
     const q = { kind: "contact", id: "wc-1", title: "Let Lee Lawyer (Lawyer) update closing dates?", detail: "lee@law.example. Saved from an email.", categoryKey: null, vendor: null };
     expect(toMorningList({ since: "2026-12-09T14:00:00.000Z", questions: [q], emails: [] })?.questions).toEqual([q]);
+  });
+});
+
+describe("already counted and filed receipts", () => {
+  it("reads already_counted and picks its strings key", async () => {
+    const { toNoExpenseReason, answeredTextKey } = await import("../morning-list-view");
+    expect(toNoExpenseReason("already_counted")).toBe("already_counted");
+    expect(answeredTextKey("already_counted", "already_counted")).toBe("morningList.answeredCounted");
+  });
+
+  it("reads the filed list, keeping only https file links, and says why each is not an expense", async () => {
+    const { toFiledReceipts, countedInKey } = await import("../filed-receipts-view");
+    const rows = toFiledReceipts({
+      receipts: [
+        { id: "f1", vendor: "Intuit", receiptDate: "2026-12-11", total: 25.3, countedIn: "recurring", recurringName: "QuickBooks", fileUrl: "https://x.test/f1" },
+        { id: "f2", vendor: "Bell", receiptDate: null, total: null, countedIn: "not_added", recurringName: null, fileUrl: "javascript:alert(1)" },
+        { id: "f3", vendor: "Bad", countedIn: "nonsense" },
+      ],
+    });
+    expect(rows.map((r) => r.id)).toEqual(["f1", "f2"]);
+    expect(rows[1]!.fileUrl).toBeNull();
+    expect(countedInKey(rows[0]!)).toEqual({ key: "filedReceipts.countedInNamed", opts: { name: "QuickBooks" } });
+    expect(countedInKey(rows[1]!)).toEqual({ key: "filedReceipts.notAdded" });
+    expect(toFiledReceipts(null)).toEqual([]);
   });
 });

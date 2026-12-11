@@ -2683,6 +2683,10 @@ export interface MailReceipt {
   decision:         MailReceiptDecision;
   decided_by:       MailReceiptDecidedBy;
   expense_id:       string | null;
+  /** Its file is in Agent Runway (an expense's receipt_path, or filed_receipts) (00212). */
+  filed_at?:        string | null;
+  /** Receipt catch-up tries; it gives up at 3 (00212). */
+  file_attempts?:   number;
   created_at:       string;
   updated_at:       string;
 }

@@ -28,7 +28,7 @@ import type {
 } from "@agent-runway/core/lib/morning-list-types";
 import { runUndoSequence, undoSequence } from "@agent-runway/core/lib/morning-list-undo";
 import {
-  DONE_TEXT, EMPTY_TEXT, TRUNCATED_TEXT, businessEnabled, cardView, confirmText, contactTrustToastText,
+  CONFIRM_CHOICES, DONE_TEXT, EMPTY_TEXT, TRUNCATED_TEXT, businessEnabled, cardView, confirmText, contactTrustToastText,
   morningLinkHref, needsCategoryPicker, receiptAnswerBody, receiptToastText, sinceLabel,
   type NoExpenseReason, type ReceiptDecision,
 } from "@/lib/assistant/morning-list-view";
@@ -56,20 +56,23 @@ function ReceiptQuestion({ q, onChanged }: { q: MorningQuestion; onChanged: () =
   const [always, setAlways] = useState(true);
   const [picked, setPicked] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The route's reason when it held a Business answer back: asks Add anyway / Already counted / Cancel. */
+  const [held, setHeld] = useState<string | null>(null);
   const inputId = `always-${q.id}`;
 
-  async function answer(decision: ReceiptDecision) {
+  async function answer(decision: ReceiptDecision, confirm = false) {
     setBusy(true);
     try {
-      let res = await postJson("/api/assistant/receipt-answer", receiptAnswerBody(q, decision, always, picked));
+      const res = await postJson("/api/assistant/receipt-answer", receiptAnswerBody(q, decision, always, picked, confirm));
       if (res.status === 409) {
-        // It may already be in Agent Runway: ask, then send it again confirmed.
+        // It may already be in Agent Runway: ask which it is.
         const data = (await res.json().catch(() => ({}))) as { needsConfirm?: boolean; reason?: string };
         if (data.needsConfirm && typeof data.reason === "string") {
-          if (!window.confirm(confirmText(data.reason))) return;
-          res = await postJson("/api/assistant/receipt-answer", receiptAnswerBody(q, decision, always, picked, true));
+          setHeld(data.reason);
+          return;
         }
       }
+      setHeld(null);
       if (!res.ok) {
         toast.error(await errorText(res, "Couldn't save that answer. Try again."));
         if (res.status === 404) onChanged();
@@ -109,6 +112,22 @@ function ReceiptQuestion({ q, onChanged }: { q: MorningQuestion; onChanged: () =
             ))}
           </SelectContent>
         </Select>
+      )}
+      {held !== null && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 p-2 text-sm dark:bg-amber-950/30">
+          <p>{confirmText(held)}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button size="sm" disabled={busy} onClick={() => answer("already_counted")}>
+              {CONFIRM_CHOICES.alreadyCounted}
+            </Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => answer("business", true)}>
+              {CONFIRM_CHOICES.addAnyway}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setHeld(null)}>
+              {CONFIRM_CHOICES.cancel}
+            </Button>
+          </div>
+        </div>
       )}
       <div className="flex flex-wrap items-center gap-3">
         <Button size="sm" disabled={busy || !businessEnabled(q, picked)} onClick={() => answer("business")}>

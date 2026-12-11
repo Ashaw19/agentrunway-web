@@ -6,7 +6,7 @@
  * morning list (session cookie) and the phone (Bearer token), so it resolves
  * the user with getRequestUser; the user id never comes from the body.
  *
- * Body: { receiptId: uuid, decision: "business" | "personal",
+ * Body: { receiptId: uuid, decision: "business" | "personal" | "already_counted",
  *         always?: boolean (default true), categoryKey?: string,
  *         confirm?: boolean (Andrew said "Add it anyway") }
  * Returns 200 { ok: true, settled, expenseMade, noExpenseReason } (settled:
@@ -43,7 +43,7 @@ export const maxDuration = 60;
 
 const Body = z.object({
   receiptId: z.string().uuid(),
-  decision: z.enum(["business", "personal"]),
+  decision: z.enum(["business", "personal", "already_counted"]),
   always: z.boolean().default(true),
   categoryKey: z.string().min(1).max(100).optional(),
   confirm: z.boolean().optional(),

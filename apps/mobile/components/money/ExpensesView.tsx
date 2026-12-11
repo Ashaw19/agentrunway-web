@@ -33,6 +33,7 @@ import { useDataStore, type ReceiptExpense } from "@/stores/data-store";
 import { useMileageStore } from "@/stores/mileage-store";
 import { atlanticISODate } from "@agent-runway/core/lib/local-date";
 import { supabase } from "@/lib/supabase";
+import { FiledReceiptsSection } from "@/components/money/FiledReceiptsSection";
 import { validateExpenseAmount } from "@agent-runway/core/validation/input-guards";
 import { expenseTaxContext, receiptTotalsToDate } from "@agent-runway/core/engines/expense-totals-engine";
 import { receiptSections, toFilingFrequency, type ReceiptSection } from "@agent-runway/core/lib/receipt-sections";
@@ -940,6 +941,7 @@ export default function ExpensesView({
               )}
             </>
           )}
+          <FiledReceiptsSection />
         </View>
       </ScrollView>
     </SafeAreaView>

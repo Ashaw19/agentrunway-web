@@ -233,7 +233,9 @@ describe("answerReceipt", () => {
     expect(res).toEqual({ ok: true, settled: 1, expenseMade: false, noExpenseReason: "no_total" });
     expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew", expense_id: null, category_key: "office_supplies" });
     expect(db.rows("receipt_expenses")).toHaveLength(0);
-    expect(db.rows("ai_run_writes")).toHaveLength(0);
+    // Kept for the record all the same: filed, not counted, its file stored.
+    expect(db.rows("filed_receipts")).toEqual([expect.objectContaining({ counted_in: "not_added", recurring_expense_id: null })]);
+    expect(db.rows("ai_run_writes").map((w) => w.table_name)).toEqual(["filed_receipts"]);
     expect(db.rows("vendor_rules")).toEqual([{ user_id: USER, vendor_key: "northwind paper", decision: "business" }]);
   });
 
@@ -351,7 +353,7 @@ describe("answerReceipt", () => {
     expect(logged).not.toContain("56.5");
   });
 
-  it("no Outlook token still saves the answer; the sent alert stays, the expense has no attachment", async () => {
+  it("no Outlook token still saves the answer; the sent alert stays, the expense has no file yet (the catch-up gets the attachment later)", async () => {
     for (const tokenForUser of [vi.fn(async () => null), vi.fn(async () => { throw new Error("refresh failed"); })]) {
       const db = seed({
         assistant_alerts: [{ id: "al-1", user_id: USER, kind: "receipt_question", source_id: "rcpt-a", event_id: "ev-1", status: "sent" }],
@@ -365,7 +367,7 @@ describe("answerReceipt", () => {
       expect(t.deleteAlert).not.toHaveBeenCalled();
       expect(db.rows("assistant_alerts")[0]!.status).toBe("sent");
       expect(db.rows("receipt_expenses")).toHaveLength(1);
-      expect(db.rows("receipt_expenses")[0]).not.toHaveProperty("receipt_path");
+      expect(db.rows("receipt_expenses")[0]!.receipt_path ?? null).toBeNull();
     }
   });
 
@@ -394,7 +396,8 @@ describe("answerReceipt", () => {
       expect(res).toEqual({ ok: true, settled: 1, expenseMade: false, noExpenseReason: "duplicate" });
       expect(db.rows("receipt_expenses")).toHaveLength(1);
       expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew", expense_id: null });
-      expect(db.rows("ai_run_writes")).toHaveLength(0);
+      expect(db.rows("filed_receipts")).toEqual([expect.objectContaining({ counted_in: "already_in_ar" })]);
+      expect(db.rows("ai_run_writes").map((w) => w.table_name)).toEqual(["filed_receipts"]);
     }
   });
 
@@ -632,4 +635,35 @@ describe("answerReceipt", () => {
     const out = await answerReceipt(deps(big).d, { receiptId: "rcpt-a", decision: "personal", always: true });
     expect(out).toMatchObject({ ok: true, settled: 26 });
   });
+
+  describe("already counted (2026-12-11)", () => {
+    it("files the receipt with the recurring expense that counts it, makes no expense, and saves the vendor as business", async () => {
+      const db = seed({ recurring_expenses: [{ id: "rec-1", user_id: USER, name: "Northwind Paper monthly", amount: 56.5, is_active: true, start_date: null, end_date: null }] });
+      const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "already_counted", always: true });
+      expect(res).toEqual({ ok: true, settled: 1, expenseMade: false, noExpenseReason: "already_counted" });
+      expect(db.rows("receipt_expenses")).toHaveLength(0);
+      expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew" });
+      expect(db.rows("filed_receipts")).toEqual([expect.objectContaining({ counted_in: "recurring", recurring_expense_id: "rec-1", mail_message_id: "mail-a" })]);
+      expect(db.rows("vendor_rules")).toEqual([{ user_id: USER, vendor_key: "northwind paper", decision: "business" }]);
+    });
+
+    it("with no recurring match it is filed as already in Agent Runway, and needs no category", async () => {
+      const db = seed();
+      db.rows("mail_receipts")[0]!.category_key = null;
+      const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "already_counted", always: false });
+      expect(res).toMatchObject({ ok: true, expenseMade: false, noExpenseReason: "already_counted" });
+      expect(db.rows("filed_receipts")).toEqual([expect.objectContaining({ counted_in: "already_in_ar", recurring_expense_id: null })]);
+      expect(db.rows("vendor_rules")).toEqual([]);
+    });
+
+    it("an answered question can't be answered again as already counted", async () => {
+      const db = seed();
+      db.rows("mail_receipts")[0]!.decision = "business";
+      db.rows("mail_receipts")[0]!.decided_by = "andrew";
+      const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "already_counted", always: false });
+      expect(res).toEqual({ ok: false, error: ALREADY_ANSWERED });
+      expect(db.rows("filed_receipts")).toEqual([]);
+    });
+  });
 });
+

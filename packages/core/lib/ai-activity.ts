@@ -273,6 +273,8 @@ export const UNDO_EXCLUDED: Readonly<Record<string, string>> = {
   // Receipts read from mail (the email assistant).
   mail_receipts: "The email assistant's record of a receipt; answer the receipt question again to change it.",
   vendor_rules: "Your standing business or personal answer for a vendor; answer again to change it.",
+  // Filed receipts (00212): proof kept for a bill another expense already counts.
+  filed_receipts: "A receipt kept for your records; it was never added as an expense.",
 };
 
 /** Why a table can't be undone, or null when it can. */
@@ -563,6 +565,7 @@ const TABLE_LABELS: Readonly<Record<string, [singular: string, plural: string]>>
   pipeline_deals: ["pipeline deal", "pipeline deals"],
   property_showings: ["showing", "showings"],
   receipt_expenses: ["expense", "expenses"],
+  filed_receipts: ["filed receipt", "filed receipts"],
   recurring_expenses: ["recurring expense", "recurring expenses"],
   referrals: ["referral", "referrals"],
   t2125_cca_assets: ["CCA asset", "CCA assets"],
