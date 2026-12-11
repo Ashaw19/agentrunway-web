@@ -12,6 +12,7 @@ vi.mock("ai", async (orig) => ({
   generateObject: (...args: unknown[]) => generateObjectMock(...args),
 }));
 
+import { RECEIPT_CATEGORIES } from "../types/receipt";
 import { MODEL_PRICES, models } from "../ai/provider";
 import {
   buildPrompt,
@@ -74,7 +75,7 @@ function base(over: Partial<MailUnderstandingRaw> = {}): MailUnderstandingRaw {
 }
 
 describe("validateUnderstanding", () => {
-  const fact = { kind: "price" as const, value: "$350,000", quote: "offer of  $350,000" };
+  const fact = { kind: "price" as const, value: "$350,000", quote: "offer of  $350,000", statesChange: false };
 
   it("keeps a fact whose quote is in the body (whitespace and case normalised)", () => {
     const out = validateUnderstanding(base({ facts: [fact] }), "We have AN OFFER OF $350,000 today", candidates, []);
@@ -89,12 +90,12 @@ describe("validateUnderstanding", () => {
   it("drops empty quotes, personal details and receipts without a quote in the body", () => {
     const out = validateUnderstanding(
       base({
-        facts: [{ kind: "other", value: "x", quote: "  " }],
+        facts: [{ kind: "other", value: "x", quote: "  ", statesChange: false }],
         personalDetails: [
           { detail: "Dog named Biscuit", followUpOn: null, quote: "our dog Biscuit" },
           { detail: "Moving to Moncton", followUpOn: null, quote: "moving to Moncton" },
         ],
-        receipt: { vendor: "Shop", total: "$10.00", hst: null, businessOrPersonal: "business", quote: "Total $10.00" },
+        receipt: { vendor: "Shop", total: "$10.00", hst: null, businessOrPersonal: "business", quote: "Total $10.00", receiptDate: null, categoryKey: null },
       }),
       "Say hi to our dog Biscuit.",
       candidates,
@@ -106,7 +107,7 @@ describe("validateUnderstanding", () => {
   });
 
   it("keeps a receipt whose quote is in the body and holds the total and HST", () => {
-    const receipt = { vendor: "Shop", total: "$11.30", hst: "$1.30", businessOrPersonal: "business" as const, quote: "HST $1.30 Total $11.30" };
+    const receipt = { vendor: "Shop", total: "$11.30", hst: "$1.30", businessOrPersonal: "business" as const, quote: "HST $1.30 Total $11.30", receiptDate: null, categoryKey: null };
     const body = "Receipt\nHST $1.30   Total $11.30";
     expect(validateUnderstanding(base({ receipt }), body, candidates, []).receipt).toEqual(receipt);
     const wrongTotal = { ...receipt, total: "$99.00" };
@@ -119,14 +120,14 @@ describe("validateUnderstanding", () => {
     const body = "We have the offer of $350,000 on the table.";
     const keep = (f: MailUnderstandingRaw["facts"][number]) =>
       validateUnderstanding(base({ facts: [f] }), body, candidates, []).facts.length === 1;
-    expect(keep({ kind: "price", value: "$999,000", quote: "the offer of $350,000" })).toBe(false);
-    expect(keep({ kind: "price", value: "$350,000.00", quote: "offer of $350,000" })).toBe(true);
-    expect(keep({ kind: "deposit_amount", value: "none", quote: "offer of $350,000" })).toBe(false);
+    expect(keep({ kind: "price", value: "$999,000", quote: "the offer of $350,000", statesChange: false })).toBe(false);
+    expect(keep({ kind: "price", value: "$350,000.00", quote: "offer of $350,000", statesChange: false })).toBe(true);
+    expect(keep({ kind: "deposit_amount", value: "none", quote: "offer of $350,000", statesChange: false })).toBe(false);
   });
 
   it("matches amounts as whole numbers, not digit substrings", () => {
     const keepIn = (body: string, value: string, quote: string) =>
-      validateUnderstanding(base({ facts: [{ kind: "price", value, quote }] }), body, candidates, []).facts.length === 1;
+      validateUnderstanding(base({ facts: [{ kind: "price", value, quote, statesChange: false }] }), body, candidates, []).facts.length === 1;
     expect(keepIn("an offer of $350,000 today", "$35,000", "offer of $350,000")).toBe(false);
     expect(keepIn("2 bedrooms, offer $350,000", "$235,000", "2 bedrooms, offer $350,000")).toBe(false);
     expect(keepIn("2 bedrooms, offer $350,000", "1", "2 bedrooms, offer $350,000")).toBe(false);
@@ -135,7 +136,7 @@ describe("validateUnderstanding", () => {
 
     const receipt = (total: string, hst: string | null, quote: string) =>
       validateUnderstanding(
-        base({ receipt: { vendor: "Shop", total, hst, businessOrPersonal: "business", quote } }),
+        base({ receipt: { vendor: "Shop", total, hst, businessOrPersonal: "business", quote, receiptDate: null, categoryKey: null } }),
         `Receipt\n${quote}\nThanks`,
         candidates,
         [],
@@ -148,7 +149,7 @@ describe("validateUnderstanding", () => {
 
   it("drops quotes shorter than 8 characters", () => {
     const out = validateUnderstanding(
-      base({ facts: [{ kind: "other", value: "x", quote: "a" }] }),
+      base({ facts: [{ kind: "other", value: "x", quote: "a", statesChange: false }] }),
       "a body with a in it",
       candidates,
       [],
@@ -160,9 +161,9 @@ describe("validateUnderstanding", () => {
     const body = "Closing is set for February 28th, not the 30th. Lunch on March 1, see you then.";
     const quote = "Closing is set for February 28th, not the 30th";
     const facts = [
-      { kind: "closing_date" as const, value: "2026-02-30", quote },
-      { kind: "closing_date" as const, value: "Feb 28", quote },
-      { kind: "possession_date" as const, value: "2026-02-28", quote },
+      { kind: "closing_date" as const, value: "2026-02-30", quote, statesChange: false },
+      { kind: "closing_date" as const, value: "Feb 28", quote, statesChange: false },
+      { kind: "possession_date" as const, value: "2026-02-28", quote, statesChange: false },
     ];
     const out = validateUnderstanding(
       base({
@@ -184,7 +185,7 @@ describe("validateUnderstanding", () => {
     const body =
       "Closing is March 5th. Possession on 2026-03-05 at noon. The condition date is March 15. We close next Friday.";
     const keep = (value: string, quote: string) =>
-      validateUnderstanding(base({ facts: [{ kind: "closing_date", value, quote }] }), body, candidates, []).facts
+      validateUnderstanding(base({ facts: [{ kind: "closing_date", value, quote, statesChange: false }] }), body, candidates, []).facts
         .length === 1;
     expect(keep("2026-03-05", "Closing is March 5th")).toBe(true);
     expect(keep("2026-03-05", "Possession on 2026-03-05 at noon")).toBe(true);
@@ -376,8 +377,8 @@ describe("understandMessage", () => {
       object: base({
         contact: { matchedClientId: "client-1", matchedWorkContactId: "wc-404", newPerson: null },
         facts: [
-          { kind: "price", value: "$350,000", quote: "offer of $350,000" },
-          { kind: "price", value: "$999", quote: "invented" },
+          { kind: "price", value: "$350,000", quote: "offer of $350,000", statesChange: false },
+          { kind: "price", value: "$999", quote: "invented", statesChange: false },
         ],
       }),
     });
@@ -424,5 +425,55 @@ describe("structured output mode", () => {
     const path = await import("node:path");
     const src = fs.readFileSync(path.join(__dirname, "../mail/understanding.ts"), "utf8");
     expect(src).toMatch(/providerOptions:\s*MAIL_STRUCTURED_OUTPUT/);
+  });
+});
+
+describe("stated changes, receipt date and category", () => {
+  const realKey = RECEIPT_CATEGORIES[0]!.key;
+  const body = "The closing date is now moved to March 5. Price stays at $350,000 as agreed. Paid 2026-02-03, total $11.30 HST $1.30.";
+  const closing = { kind: "closing_date" as const, value: "2026-03-05", quote: "now moved to March 5", statesChange: true };
+  const price = { kind: "price" as const, value: "$350,000", quote: "stays at $350,000 as agreed", statesChange: true };
+  const receipt = (over: Record<string, unknown> = {}) => ({
+    vendor: "Shop",
+    total: "$11.30",
+    hst: "$1.30",
+    businessOrPersonal: "business" as const,
+    quote: "total $11.30 HST $1.30",
+    receiptDate: "2026-02-03" as string | null,
+    categoryKey: realKey as string | null,
+    ...over,
+  });
+  const run = (u: Partial<MailUnderstandingRaw>) => validateUnderstanding(base(u), body, candidates, []);
+
+  it("forces statesChange false for any kind but closing_date", () => {
+    const out = run({ facts: [closing, price] });
+    expect(out.facts.find((f) => f.kind === "closing_date")!.statesChange).toBe(true);
+    expect(out.facts.find((f) => f.kind === "price")!.statesChange).toBe(false);
+  });
+
+  it("treats a missing statesChange, receiptDate or categoryKey as false/null", () => {
+    const { statesChange: _s, ...f } = closing;
+    const { receiptDate: _d, categoryKey: _c, ...r } = receipt();
+    const out = run({ facts: [f as never], receipt: r as never });
+    expect(out.facts[0]!.statesChange).toBe(false);
+    expect(out.receipt!.receiptDate).toBeNull();
+    expect(out.receipt!.categoryKey).toBeNull();
+  });
+
+  it("keeps a real receipt date, nulls an impossible one", () => {
+    expect(run({ receipt: receipt() }).receipt!.receiptDate).toBe("2026-02-03");
+    expect(run({ receipt: receipt({ receiptDate: "2026-02-30" }) }).receipt!.receiptDate).toBeNull();
+  });
+
+  it("keeps a real category key, nulls a made-up one", () => {
+    expect(run({ receipt: receipt() }).receipt!.categoryKey).toBe(realKey);
+    expect(run({ receipt: receipt({ categoryKey: "made_up" }) }).receipt!.categoryKey).toBeNull();
+  });
+
+  it("the prompt explains statesChange and lists category ids, without dashes", () => {
+    const { system } = buildPrompt(msg, candidates, directoryNames);
+    expect(system).toContain("statesChange");
+    expect(system).toContain(realKey);
+    expect(system).not.toMatch(/[\u2013\u2014]/);
   });
 });

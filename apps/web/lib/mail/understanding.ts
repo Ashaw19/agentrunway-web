@@ -13,6 +13,7 @@ import { generateObject } from "ai";
 import { z } from "zod";
 import { DOC_TYPES, OTHER_DOC_TYPE } from "@agent-runway/core/lib/deal-documents/checklist";
 import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
+import { RECEIPT_CATEGORIES, isReceiptCategoryKey } from "../types/receipt";
 import { aiCallHeaders, models } from "../ai/provider";
 import type { DealRef } from "./triage";
 
@@ -94,6 +95,11 @@ export const mailUnderstandingSchema = z.object({
       kind: z.enum(FACT_KINDS),
       value: z.string(),
       quote: z.string().describe("Copied word for word from the email"),
+      statesChange: z
+        .boolean()
+        .describe(
+          "True only when this email itself says the value changed; false when it repeats a value or quotes an earlier message",
+        ),
     }),
   ),
   personalDetails: z.array(
@@ -122,6 +128,11 @@ export const mailUnderstandingSchema = z.object({
       hst: z.string().nullable(),
       businessOrPersonal: z.enum(["business", "personal", "unsure"]),
       quote: z.string().describe("Copied word for word from the email"),
+      receiptDate: z.string().nullable().describe("Date on the receipt, YYYY-MM-DD, or null when not shown"),
+      categoryKey: z
+        .string()
+        .nullable()
+        .describe("One of the expense category ids listed in the prompt, or null when none fits"),
     })
     .nullable(),
   replyOwed: z.boolean(),
@@ -173,6 +184,8 @@ function defang(s: string): string {
   return s.replace(MARKER_LIKE, "[marker removed]");
 }
 
+const CATEGORY_LINES = RECEIPT_CATEGORIES.map((c) => `- ${c.key}: ${c.label}`).join("\n");
+
 const DOC_TYPE_LINES = DOC_TYPES.map((t) => `- ${t.id}: ${t.label}`).join("\n");
 
 /**
@@ -192,6 +205,7 @@ Contact and deal:
 Quotes:
 - Every fact, personal detail and receipt needs a quote copied word for word from the email. Do not reword, shorten inside, or fix the spelling of a quote. If you can't quote it, leave it out.
 - A quote for an amount must contain that amount. A receipt quote must contain the total and the HST as printed.
+- statesChange is true only when this email itself says a value changed (for example "the closing date is now March 5"). It is false when the email repeats a value or quotes an earlier message.
 - Give dates as YYYY-MM-DD in Atlantic time when the email gives them. A quote for a date, or for a personal detail with a follow-up date, must contain the day of the month as a number.
 
 Documents:
@@ -201,7 +215,8 @@ ${DOC_TYPE_LINES}
 
 Signing notice: fill it only when the email is an e-signature service saying a document was signed or completed.
 
-Receipt: fill it only for a receipt or bill, with the total and HST as printed.
+Receipt: fill it only for a receipt or bill, with the total and HST as printed. Set receiptDate to the date printed on the receipt (YYYY-MM-DD), or null. Set categoryKey to the best fit from these ids, or null:
+${CATEGORY_LINES}
 
 Reply:
 - replyOwed is true only when the sender is waiting on Andrew.
@@ -424,7 +439,9 @@ export function validateUnderstanding(
           : null,
     },
     deal: { ref: normaliseRef(u.deal.ref, candidates), evidence: u.deal.evidence },
-    facts: u.facts.filter(factOk),
+    facts: u.facts
+      .filter(factOk)
+      .map((f) => ({ ...f, statesChange: f.kind === "closing_date" && f.statesChange === true })),
     personalDetails: u.personalDetails
       .filter((p) => quoted(p.quote))
       .map((p) => ({
@@ -434,7 +451,14 @@ export function validateUnderstanding(
     documents: u.documents
       .filter((d) => attachments.has(d.attachmentName))
       .map((d) => ({ ...d, docType: DOC_TYPE_IDS.has(d.docType) ? d.docType : OTHER_DOC_TYPE })),
-    receipt: u.receipt && receiptOk(u.receipt) ? u.receipt : null,
+    receipt:
+      u.receipt && receiptOk(u.receipt)
+        ? {
+            ...u.receipt,
+            receiptDate: isIsoDate(u.receipt.receiptDate) ? u.receipt.receiptDate : null,
+            categoryKey: isReceiptCategoryKey(u.receipt.categoryKey) ? u.receipt.categoryKey : null,
+          }
+        : null,
     draftReply: u.replyOwed && u.draftReply ? stripDashes(u.draftReply) : null,
   };
 }

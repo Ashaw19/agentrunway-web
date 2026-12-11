@@ -143,6 +143,7 @@ export function normaliseUnderstanding(v: unknown): MailUnderstanding | null {
       kind: (typeof f.kind === "string" ? f.kind : "other") as MailUnderstanding["facts"][number]["kind"],
       value: str(f.value) ?? "",
       quote: str(f.quote) ?? "",
+      statesChange: f.statesChange === true,
     })),
     personalDetails: arr(v.personalDetails).map((p) => ({
       detail: str(p.detail) ?? "",
@@ -166,6 +167,8 @@ export function normaliseUnderstanding(v: unknown): MailUnderstanding | null {
           hst: str(rc.hst),
           businessOrPersonal: bop === "business" || bop === "personal" ? bop : "unsure",
           quote: str(rc.quote) ?? "",
+          receiptDate: str(rc.receiptDate),
+          categoryKey: str(rc.categoryKey),
         }
       : null,
     replyOwed: v.replyOwed === true,

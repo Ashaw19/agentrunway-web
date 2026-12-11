@@ -413,7 +413,7 @@ describe("runDealBackfill", () => {
     const { run } = setup([gm("m1")], {
       u: () => understanding({
         documents: [],
-        facts: [{ kind: "price", value: "$395,000", quote: "price of $395,000" }],
+        facts: [{ kind: "price", value: "$395,000", quote: "price of $395,000", statesChange: false }],
         signingNotice: { documentName: "Amendment", signedBy: ["Sam"] },
       }),
     });
@@ -444,8 +444,8 @@ describe("runDealBackfill", () => {
         senderRole: "co_op_agent",
         documents: [],
         facts: [
-          { kind: "price", value: "$385,000", quote: "offer of $385,000" },
-          { kind: "closing_date", value: "2027-02-01", quote: "closing February 1" },
+          { kind: "price", value: "$385,000", quote: "offer of $385,000", statesChange: false },
+          { kind: "closing_date", value: "2027-02-01", quote: "closing February 1", statesChange: false },
         ],
       }),
     });
@@ -460,7 +460,7 @@ describe("runDealBackfill", () => {
       u: () => understanding({
         senderRole: "lawyer",
         documents: [],
-        facts: [{ kind: "closing_date", value: "2027-01-20", quote: "closing is confirmed for January 20" }],
+        facts: [{ kind: "closing_date", value: "2027-01-20", quote: "closing is confirmed for January 20", statesChange: false }],
       }),
     });
     const r = await run();
