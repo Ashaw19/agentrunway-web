@@ -78,8 +78,8 @@ describe("receiptToastText", () => {
 
 describe("confirmText and Done", () => {
   it("asks before adding a bill that may already be in Agent Runway", () => {
-    expect(confirmText("You have a recurring expense for this vendor")).toBe(
-      "This may already be in Agent Runway: You have a recurring expense for this vendor. Add it anyway?",
+    expect(confirmText("a recurring expense for this vendor")).toBe(
+      "This may already be in Agent Runway: a recurring expense for this vendor. Add it anyway?",
     );
   });
   it("says Done was saved", () => expect(DONE_TEXT).toBe("Marked done."));

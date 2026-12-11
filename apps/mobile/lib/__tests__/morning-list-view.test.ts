@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import type { MorningEmailEntry, MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
 import {
   answeredTextKey,
+  confirmAlertText,
   businessEnabled,
   isListEmpty,
   needsCategoryPicker,
@@ -146,6 +147,18 @@ describe("answeredTextKey", () => {
   it("is plain otherwise", () => {
     expect(answeredTextKey("business", null)).toBe("morningList.answered");
     expect(answeredTextKey("personal", null)).toBe("morningList.answered");
+  });
+});
+
+describe("confirmAlertText", () => {
+  it("puts a short title on the Alert and the sentence, with the reason, in its message", () => {
+    const t = (key: string, opts?: Record<string, unknown>) => `${key}${opts ? JSON.stringify(opts) : ""}`;
+    expect(confirmAlertText("a recurring expense for this vendor", t)).toEqual({
+      title: "morningList.confirmTitle",
+      message: 'morningList.mayBeInAR{"reason":"a recurring expense for this vendor"}',
+      cancel: "morningList.cancel",
+      confirm: "morningList.addAnyway",
+    });
   });
 });
 

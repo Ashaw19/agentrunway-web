@@ -11,7 +11,7 @@
  *   documents  Filed 2 documents / Opened a file for the deal
  *   flags      Flagged: "Not sure this is Pat Example"
  *   expense    Expense added: Northwind Paper $1,234.50
- *   receipt    Receipt from Contoso Coffee $4.50 saved for your answer (only when no expense stands)
+ *   receipt    Receipt from Contoso Coffee $4.50 saved (only when no expense stands; neutral, so an answer never makes it stale)
  *
  * A note's or follow-up's text is what the assistant wrote for the client
  * record (a short detail, not the email), trimmed to 80 characters. Only
@@ -156,13 +156,7 @@ function expenseLines(writes: AiRunWrite[]): string[] {
 function receiptLines(writes: AiRunWrite[]): string[] {
   return writes
     .filter((w) => w.table_name === "mail_receipts" && w.action === "insert")
-    .map((w) => {
-      const img = afterOf(w);
-      const what = `Receipt from ${vendorAmount(img.vendor, img.total)}`;
-      if (img.decision === "personal") return `${what} marked personal`;
-      if (img.decision === "business") return `${what} marked business`;
-      return `${what} saved for your answer`;
-    });
+    .map((w) => `Receipt from ${vendorAmount(afterOf(w).vendor, afterOf(w).total)} saved`);
 }
 
 /**

@@ -25,7 +25,7 @@ const KEYS = [
   "replyDrafted", "taxRelated", "undo", "undoConfirm", "cancel", "done", "empty",
   "truncated", "answered", "answeredDuplicate", "answeredUndone", "answeredNoTotal",
   "undoFailed", "answerFailed", "dismissFailed", "doneFailed", "markedDone",
-  "mayBeInAR", "addAnyway",
+  "mayBeInAR", "addAnyway", "confirmTitle",
 ] as const;
 
 const ADVICE_FR = /\b(?:devriez|devrait|devez|doit|doivent|recommand\w*|conseill\w*)\b/i;
@@ -73,6 +73,11 @@ describe("morningList strings", () => {
     // The confirm's way back, and the undo, in fr-CA.
     expect(fr.cancel).toBe("Retour");
     expect(fr.undo).toBe("Défaire");
+    // fr-CA says défaire wherever the button does.
+    expect(String(fr.undoFailed)).toMatch(/défaire/i);
+    expect(String(fr.answeredUndone)).toMatch(/défait/i);
+    expect(en.confirmTitle).toBe("Add this expense?");
+    expect(fr.confirmTitle).toBe("Ajouter cette dépense?");
   });
 
   it("leaves the other eight languages alone", () => {

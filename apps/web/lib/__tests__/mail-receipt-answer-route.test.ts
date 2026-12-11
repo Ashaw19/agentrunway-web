@@ -80,7 +80,7 @@ describe("POST /api/assistant/receipt-answer", () => {
   });
 
   it("409 with the reason when the bill may already be in Agent Runway; confirm: true is passed on", async () => {
-    const reason = "You have a recurring expense for this vendor";
+    const reason = "a recurring expense for this vendor";
     answerReceipt.mockResolvedValueOnce({ ok: false, needsConfirm: true, reason });
     const res = await post({ receiptId: ID, decision: "business" });
     expect(res.status).toBe(409);

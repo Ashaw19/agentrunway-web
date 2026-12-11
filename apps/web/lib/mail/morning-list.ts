@@ -270,7 +270,9 @@ type MailRef = { id: string; graph_id: string };
  * A plain tool_call_id names its email. A hashed one (long Graph ids) is
  * matched through one map of every candidate's hashed ids, built once: the
  * candidates are the mail the assistant acted on in the window (newest first,
- * ids only, at most one read's worth; `truncated` when that read was full)
+ * ids only, at most one read's worth; `truncated` when that read was full),
+ * the mail it began acting on in the window but never finished (applied_at
+ * null after an attempt: its writes so far still show, read the same way),
  * and the emails of receipts whose answer was recorded since. Only the
  * matched emails are then read in full.
  */
@@ -304,6 +306,21 @@ async function emailsFor(
     );
     if (applied.length >= WRITE_LIMIT) truncated = true;
     for (const m of applied) candidates.add(m.graph_id);
+    // Mail whose apply failed part way: some writes landed, applied_at never set.
+    const halfApplied = rowsOf<MailRef>(
+      await admin
+        .from("mail_messages")
+        .select("id, graph_id")
+        .eq("user_id", userId)
+        .is("applied_at", null)
+        .gt("apply_attempts", 0)
+        .gte("received_at", since)
+        .order("received_at", { ascending: false })
+        .limit(WRITE_LIMIT),
+      "email",
+    );
+    if (halfApplied.length >= WRITE_LIMIT) truncated = true;
+    for (const m of halfApplied) candidates.add(m.graph_id);
 
     // An older email's receipt answered since: found through its receipt.
     const expenseIds = hashed.filter((a) => assistantPartOf(a.toolCallId) === "expense").flatMap((a) => a.writes.map((w) => w.row_id));

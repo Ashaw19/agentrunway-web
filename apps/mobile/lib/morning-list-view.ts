@@ -117,6 +117,22 @@ export function receiptAnswerBody(
   return body;
 }
 
+/**
+ * The Alert asked when the route holds an answer back (409): a short title,
+ * the sentence with the route's reason as its message, and the two buttons.
+ */
+export function confirmAlertText(
+  reason: string,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): { title: string; message: string; cancel: string; confirm: string } {
+  return {
+    title: t("morningList.confirmTitle"),
+    message: t("morningList.mayBeInAR", { reason }),
+    cancel: t("morningList.cancel"),
+    confirm: t("morningList.addAnyway"),
+  };
+}
+
 /** The route's noExpenseReason, or null for anything else. */
 export function toNoExpenseReason(value: unknown): NoExpenseReason | null {
   return value === "duplicate" || value === "undone" || value === "no_total" ? value : null;

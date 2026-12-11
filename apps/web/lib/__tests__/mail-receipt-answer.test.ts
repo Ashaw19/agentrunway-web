@@ -540,18 +540,18 @@ describe("answerReceipt", () => {
 
   it("a sign the bill may already be in Agent Runway asks Andrew first: the claim is given back, nothing is written", async () => {
     const cases: Array<[Record<string, Row[]>, string]> = [
-      [{ recurring_expenses: [{ id: "r1", user_id: USER, name: "Northwind Paper", amount: 5, is_active: true, end_date: null }] }, "You have a recurring expense for this vendor"],
-      [{ recurring_expenses: [{ id: "r1", user_id: USER, name: "Office things", amount: 56.5, is_active: true, end_date: null }] }, "You have a recurring expense for the same amount"],
+      [{ recurring_expenses: [{ id: "r1", user_id: USER, name: "Northwind Paper", amount: 5, is_active: true, end_date: null }] }, "a recurring expense for this vendor"],
+      [{ recurring_expenses: [{ id: "r1", user_id: USER, name: "Office things", amount: 56.5, is_active: true, end_date: null }] }, "a recurring expense for the same amount"],
       [
         { receipt_expenses: [{ id: "hand-1", user_id: USER, vendor: "Northwind Paper", expense_date: "2026-02-20", total_amount: 56.5 }] },
-        "An expense from this vendor for the same amount is already in Agent Runway, dated Fri 20 Feb",
+        "an expense from this vendor for the same amount, dated Fri 20 Feb",
       ],
       [
         {
           mail_messages: [mail("mail-z", "graph-z")],
           mail_receipts: [receipt("rcpt-z", "mail-z", { decision: "personal", decided_by: "assistant", receipt_date: "2026-03-04", created_at: "2026-03-04T15:00:00.000Z" })],
         },
-        "A receipt from this vendor for the same amount came in on Wed 4 Mar",
+        "a receipt from this vendor for the same amount on Wed 4 Mar",
       ],
     ];
     for (const [extra, reason] of cases) {
@@ -560,6 +560,9 @@ describe("answerReceipt", () => {
       const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true });
       expect(res).toEqual({ ok: false, needsConfirm: true, reason });
       expect(reason).not.toMatch(/[–—]/);
+      // Lower case, no full stop: it reads on from "This may already be in Agent Runway: ".
+      expect(reason[0]).toBe(reason[0]!.toLowerCase());
+      expect(reason.endsWith(".")).toBe(false);
       expect(db.rows("receipt_expenses")).toHaveLength(before);
       expect(db.rows("mail_receipts").find((r) => r.id === "rcpt-a")).toMatchObject({ decision: "ask", decided_by: "assistant", expense_id: null });
       expect(db.rows("vendor_rules")).toHaveLength(0);

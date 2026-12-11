@@ -415,6 +415,7 @@
     "answeredNoTotal": "Answered. Add the expense by hand: Agent Runway couldn't read the total.",
     "markedDone": "Marked done.",
     "mayBeInAR": "This may already be in Agent Runway: {{reason}}. Add it anyway?",
+    "confirmTitle": "Add this expense?",
     "addAnyway": "Add anyway",
     "undoFailed": "Couldn't undo that. Try again.",
     "answerFailed": "Couldn't save that answer. Try again.",

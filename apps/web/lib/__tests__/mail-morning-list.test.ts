@@ -61,6 +61,8 @@ function fakeDb(seed: Record<string, Row[]>) {
       eq: (k: string, v: unknown) => ((eqs[k] = v), tests.push((r) => r[k] === v), q),
       in: (k: string, vs: unknown[]) => (inSizes.push({ table, column: k, size: vs.length }), tests.push((r) => vs.includes(r[k])), q),
       gte: (k: string, v: unknown) => (query.gtes.push(k), tests.push((r) => r[k] != null && cmp(r[k], v) >= 0), q),
+      gt: (k: string, v: unknown) => (tests.push((r) => r[k] != null && cmp(r[k], v) > 0), q),
+      is: (k: string, v: unknown) => (tests.push((r) => (r[k] ?? null) === v), q),
       not: (k: string, o: string, v: unknown) => {
         if (o !== "is") throw new Error(`fake: not.${o}`);
         return tests.push((r) => (r[k] ?? null) !== v), q;
@@ -391,6 +393,24 @@ describe("buildMorningList", () => {
     expect(scans.some((q) => q.gtes.includes("applied_at"))).toBe(true);
     // No wide read by date carries the understanding.
     for (const q of scans) expect(q.columns).not.toContain("understanding");
+  });
+
+  it("shows a long-id email whose apply failed part way (not marked applied), with its lines and undo", async () => {
+    const HALF = `AAMk${"H".repeat(140)}=`;
+    const s = seed();
+    s.ai_run_writes!.push(
+      w({ tool_call_id: assistantToolCallId(HALF, "client"), table_name: "clients", row_id: "client-h", after_image: { id: "client-h", name: "Hal Example" }, created_at: "2026-12-11T12:10:00.000Z" }),
+      w({ tool_call_id: assistantToolCallId(HALF, "timeline"), table_name: "contact_activities", row_id: "act-h", after_image: { id: "act-h", client_id: "client-h" }, created_at: "2026-12-11T12:10:01.000Z" }),
+    );
+    s.mail_messages!.push(mail({ id: "mm-half", graph_id: HALF, received_at: "2026-12-11T12:05:00.000Z", applied_at: null, apply_attempts: 2, from_name: "Hal Sender" }));
+    s.clients!.push({ id: "client-h", user_id: USER, name: "Hal Example" });
+    const db = fakeDb(s);
+    const list = await buildMorningList(db.admin, USER, NOW);
+    const entry = list.emails.find((e) => e.graphId === HALF);
+    expect(entry?.lines).toEqual(['Added client "Hal Example"', "Logged the email on the timeline"]);
+    expect(entry?.undoParts).toEqual([assistantToolCallId(HALF, "timeline"), assistantToolCallId(HALF, "client")]);
+    for (const q of db.queries.filter((x) => x.table === "mail_messages" && x.gtes.length > 0)) expect(q.columns).not.toContain("understanding");
+    for (const q of db.queries) expect(q.eqs.user_id, q.table).toBe(USER);
   });
 
   it("says the list may be cut short when acted-on mail fills the read", async () => {

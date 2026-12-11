@@ -157,13 +157,13 @@ describe("emailLines", () => {
     );
     expect(both).toEqual(["Expense added: Northwind Paper $1,234.50"]);
     expect(emailLines(actions(w("g:receipt", "mail_receipts", after({ id: "r2", vendor: "Contoso Coffee", total: "4.5", decision: "ask" }))), none)).toEqual([
-      "Receipt from Contoso Coffee $4.50 saved for your answer",
+      "Receipt from Contoso Coffee $4.50 saved",
     ]);
     expect(emailLines(actions(w("g:receipt", "mail_receipts", after({ id: "r3", vendor: "Contoso Coffee", total: 4.5, decision: "personal" }))), none)).toEqual([
-      "Receipt from Contoso Coffee $4.50 marked personal",
+      "Receipt from Contoso Coffee $4.50 saved",
     ]);
     expect(emailLines(actions(w("g:receipt", "mail_receipts", after({ id: "r4", vendor: "Fabrikam", total: 0, decision: "ask" }))), none)).toEqual([
-      "Receipt from Fabrikam saved for your answer",
+      "Receipt from Fabrikam saved",
     ]);
   });
 

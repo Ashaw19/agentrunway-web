@@ -134,16 +134,17 @@ function usableReceiptDate(date: unknown, receivedDay: string): string | null {
 }
 
 /**
- * Why a bill may already be in AR, in plain words for Andrew ("This may
- * already be in Agent Runway: <text>. Add it anyway?"). `same_day` is a true
- * duplicate: an expense on the same day with the same total.
+ * Why a bill may already be in AR, as a lower-case fragment that reads on
+ * from "This may already be in Agent Runway: " (then ". Add it anyway?").
+ * `same_day` is a true duplicate: an expense on the same day with the same
+ * total.
  */
 export interface HoldReason {
   kind: "same_day" | "recurring" | "vendor_expense" | "vendor_receipt";
   text: string;
 }
 
-export const SAME_DAY_TEXT = "An expense for the same amount on the same day is already in Agent Runway";
+export const SAME_DAY_TEXT = "an expense for the same amount on the same day";
 
 /**
  * Why this bill may already be in AR, so a business expense would count it
@@ -179,10 +180,10 @@ async function mayAlreadyBeInAR(
   if (recurringError) throw fail("recurring check", recurringError as DbError);
   const active = ((recurring as Row[] | null) ?? []).filter((r) => r.end_date == null || String(r.end_date) >= bill.day);
   if (active.some((r) => vendorKey(String(r.name ?? "")) === bill.key)) {
-    return { kind: "recurring", text: "You have a recurring expense for this vendor" };
+    return { kind: "recurring", text: "a recurring expense for this vendor" };
   }
   if (active.some((r) => Math.abs(Number(r.amount) - bill.total) <= 0.010001)) {
-    return { kind: "recurring", text: "You have a recurring expense for the same amount" };
+    return { kind: "recurring", text: "a recurring expense for the same amount" };
   }
 
   for (const r of others) {
@@ -190,7 +191,7 @@ async function mayAlreadyBeInAR(
       const day = shortDay(String(r.expense_date ?? "").slice(0, 10));
       return {
         kind: "vendor_expense",
-        text: `An expense from this vendor for the same amount is already in Agent Runway${day ? `, dated ${day}` : ""}`,
+        text: `an expense from this vendor for the same amount${day ? `, dated ${day}` : ""}`,
       };
     }
   }
@@ -209,7 +210,7 @@ async function mayAlreadyBeInAR(
     if (near(day)) {
       // When it came in: the day its email was read, else its printed date.
       const shown = shortDay(created ?? String(r.receipt_date));
-      return { kind: "vendor_receipt", text: `A receipt from this vendor for the same amount came in${shown ? ` on ${shown}` : " recently"}` };
+      return { kind: "vendor_receipt", text: `a receipt from this vendor for the same amount${shown ? ` on ${shown}` : ""}` };
     }
   }
   return null;

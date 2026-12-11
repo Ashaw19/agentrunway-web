@@ -27,6 +27,7 @@ import { CategoryPicker } from "@/components/money/CategoryPicker";
 import {
   answeredTextKey,
   businessEnabled,
+  confirmAlertText,
   isListEmpty,
   needsCategoryPicker,
   orderedQuestions,
@@ -95,9 +96,10 @@ function ReceiptQuestion({ q, c }: { q: MorningQuestion; c: Colors }) {
       const toast = useToastStore.getState();
       if (result.ok) toast.show(t(answeredTextKey(decision, result.noExpenseReason)), "success");
       else if ("needsConfirm" in result) {
-        Alert.alert(t("morningList.mayBeInAR", { reason: result.reason }), undefined, [
-          { text: t("morningList.cancel"), style: "cancel" },
-          { text: t("morningList.addAnyway"), onPress: () => void send(decision, true) },
+        const ask = confirmAlertText(result.reason, t);
+        Alert.alert(ask.title, ask.message, [
+          { text: ask.cancel, style: "cancel" },
+          { text: ask.confirm, onPress: () => void send(decision, true) },
         ]);
       } else toast.show(result.error ?? t("morningList.answerFailed"), "error");
     } finally {

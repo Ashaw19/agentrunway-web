@@ -296,7 +296,7 @@ export async function answerReceipt(deps: AnswerReceiptDeps, input: AnswerReceip
     if (input.decision === "business") {
       const out = await finishBusiness(ctx, row, category!, input.confirm ? "confirmed" : "answer");
       if (!out.settled) {
-        return { ok: false, needsConfirm: true, reason: out.reason ?? "Something like it is already on record" };
+        return { ok: false, needsConfirm: true, reason: out.reason ?? "something like it" };
       }
       expenseMade = out.expenseMade;
       noExpenseReason = out.noExpenseReason;

@@ -211,7 +211,7 @@ describe("answerMorningReceipt", () => {
 
   it("passes on a 409's reason without reading the list, and sends confirm when asked to", async () => {
     useDataStore.setState({ morningList: LIST });
-    const reason = "You have a recurring expense for this vendor";
+    const reason = "a recurring expense for this vendor";
     route({
       "/api/assistant/receipt-answer": [
         reply(409, { ok: false, needsConfirm: true, reason }),
