@@ -52,7 +52,7 @@ export interface MailSyncConnection {
 
 export type NewMailRow = Omit<
   MailMessage,
-  "id" | "understanding" | "model" | "error" | "understood_at" | "claimed_at" | "created_at"
+  "id" | "understanding" | "model" | "error" | "understood_at" | "claimed_at" | "applied_at" | "apply_error" | "apply_attempts" | "created_at"
 > & { error?: string | null };
 
 export interface MailSyncDb {

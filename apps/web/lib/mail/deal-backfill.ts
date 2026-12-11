@@ -126,7 +126,7 @@ export interface BackfillDeal {
   clientName: string | null;
 }
 
-export type BackfillRow = Omit<MailMessage, "id" | "understanding" | "model" | "error" | "understood_at" | "created_at">;
+export type BackfillRow = Omit<MailMessage, "id" | "understanding" | "model" | "error" | "understood_at" | "applied_at" | "apply_error" | "apply_attempts" | "created_at">;
 
 export interface DealBackfillDb {
   loadDeal(userId: string, ref: DealRef): Promise<BackfillDeal | null>;
