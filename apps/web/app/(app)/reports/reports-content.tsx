@@ -700,7 +700,7 @@ export function ReportsContent({
     <div className="space-y-8">
 
       {/* ── Header ────────────────────────────────────────────────────────────── */}
-      <div className="flex items-start justify-between gap-4 border-b border-border/60 pb-5">
+      <div className="flex flex-col gap-3 border-b border-border/60 pb-5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Reports</h1>
           <p className="text-sm text-muted-foreground">
@@ -708,7 +708,7 @@ export function ReportsContent({
             {currentYear} &middot; {PROVINCE_LABELS[settings.province]}
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {historyItems.length > 0 && (
             <Button size="sm" variant="outline" onClick={() => setHistReportOpen(true)}>
               <History className="mr-1.5 h-3.5 w-3.5" />

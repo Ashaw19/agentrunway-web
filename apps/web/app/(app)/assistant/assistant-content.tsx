@@ -335,7 +335,7 @@ export function AssistantContent({ api = listMailReview, flagApi = FLAGS_API }: 
   const flagLabel = flags ? `Needs your eye (${flags.length})` : "Needs your eye";
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-4 p-4 sm:p-6">
+    <div className="mx-auto w-full max-w-3xl space-y-4 py-2 sm:p-6">
       <header>
         <h1 className="flex items-center gap-2 text-2xl font-semibold">
           <MailCheck className="h-6 w-6 text-sky-400" aria-hidden />

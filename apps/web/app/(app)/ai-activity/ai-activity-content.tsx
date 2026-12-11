@@ -95,7 +95,7 @@ export function AiActivityContent({
   const failed24 = failures.failedRuns + failures.failedWrites;
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 space-y-6">
+    <div className="mx-auto w-full max-w-3xl py-2 sm:px-6 sm:py-6 space-y-6">
       <div>
         <h1 className="text-xl font-bold tracking-tight flex items-center gap-2">
           <Bot className="h-5 w-5 text-primary" aria-hidden />

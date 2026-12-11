@@ -1408,7 +1408,7 @@ export function HistoryContent({ historyItems: initial, transactions, settingsSp
 
   return (
     <div className="space-y-8">
-      <div className="flex items-center justify-between border-b border-border/60 pb-5">
+      <div className="flex flex-col gap-3 border-b border-border/60 pb-5 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">History</h1>
           <p className="text-sm text-muted-foreground">
@@ -1417,7 +1417,7 @@ export function HistoryContent({ historyItems: initial, transactions, settingsSp
         </div>
 
         {/* ── Action buttons ─────────────────────────────────────── */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
 
           {/* Generate Production Report */}
           {settings && (

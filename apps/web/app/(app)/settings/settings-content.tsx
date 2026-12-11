@@ -146,6 +146,12 @@ function useSaved() {
   return { saved, flash };
 }
 
+// A trigger whose options are long sentences: full width on a phone and cut
+// short there, instead of pushing the page sideways (the value box adds no
+// width of its own to the layout).
+const LONG_OPTION_TRIGGER =
+  "w-full sm:w-fit sm:max-w-md max-sm:*:data-[slot=select-value]:flex-1 max-sm:*:data-[slot=select-value]:[contain:inline-size]";
+
 export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], plaidConfigured = false, googleConnection = null, emailConnections: initialEmailConnections = [], incomeGoals: initialIncomeGoals = [], isPro: isProProp = false }: Props) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -2188,7 +2194,7 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
               value={incomeMethod}
               onValueChange={(v) => setIncomeMethod(v === "cash" ? "cash" : "accrual")}
             >
-              <SelectTrigger id="income-reporting-method" className="sm:max-w-md">
+              <SelectTrigger id="income-reporting-method" className={LONG_OPTION_TRIGGER}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -2236,7 +2242,7 @@ export function SettingsContent({ settings, plaidItems: initialPlaidItems = [], 
               value={gstHstTiming}
               onValueChange={(v) => setGstHstTiming(v === "paid" ? "paid" : "closing")}
             >
-              <SelectTrigger id="gst-hst-commission-timing" className="sm:max-w-md">
+              <SelectTrigger id="gst-hst-commission-timing" className={LONG_OPTION_TRIGGER}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
