@@ -14,43 +14,59 @@ const LONG = `AAMk${"A".repeat(140)}=`;
 const LONG_TCID = (part: "receipt" | "expense") => assistantToolCallId(LONG, part);
 
 const cmp = (a: unknown, b: unknown) => {
-  const x = typeof a === "string" ? Date.parse(a) : (a as number);
-  const y = typeof b === "string" ? Date.parse(b) : (b as number);
+  const asTime = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) ? Date.parse(v) : v);
+  const x = asTime(a) as number | string;
+  const y = asTime(b) as number | string;
   return x < y ? -1 : x > y ? 1 : 0;
 };
 
-/** A small PostgREST look-alike: select, eq, in, gte, order, limit, maybeSingle. Records every query's eq filters. */
+/** The API's max_rows: no response holds more, whatever .limit() asks. */
+const MAX_ROWS = 1000;
+
+/**
+ * A small PostgREST look-alike: select, eq, in, not(is), gte, order (several
+ * keys), limit, range, maybeSingle. Caps every response at MAX_ROWS. Records
+ * every query's eq filters and the size of each in() list.
+ */
 function fakeDb(seed: Record<string, Row[]>) {
   const tables: Record<string, Row[]> = {};
   for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
   const queries: Array<{ table: string; eqs: Record<string, unknown> }> = [];
+  const inSizes: Array<{ table: string; column: string; size: number }> = [];
 
   function from(table: string) {
     const rows = tables[table] ?? [];
     const eqs: Record<string, unknown> = {};
     queries.push({ table, eqs });
     const tests: Array<(r: Row) => boolean> = [];
-    let order: { k: string; asc: boolean } | null = null;
+    const order: Array<{ k: string; asc: boolean }> = [];
+    let start = 0;
     let max = Infinity;
     const run = () => {
       let hit = rows.filter((r) => tests.every((t) => t(r)));
-      if (order) {
-        const { k, asc } = order;
-        hit = [...hit].sort((a, b) => cmp(a[k], b[k]) * (asc ? 1 : -1));
+      if (order.length) {
+        hit = [...hit].sort((a, b) => {
+          for (const { k, asc } of order) {
+            const c = cmp(a[k], b[k]) * (asc ? 1 : -1);
+            if (c) return c;
+          }
+          return 0;
+        });
       }
-      return { data: hit.slice(0, max).map((r) => ({ ...r })), error: null };
+      return { data: hit.slice(start, start + Math.min(max, MAX_ROWS)).map((r) => ({ ...r })), error: null };
     };
     const q: Record<string, unknown> = {
       select: () => q,
       eq: (k: string, v: unknown) => ((eqs[k] = v), tests.push((r) => r[k] === v), q),
-      in: (k: string, vs: unknown[]) => (tests.push((r) => vs.includes(r[k])), q),
+      in: (k: string, vs: unknown[]) => (inSizes.push({ table, column: k, size: vs.length }), tests.push((r) => vs.includes(r[k])), q),
       gte: (k: string, v: unknown) => (tests.push((r) => r[k] != null && cmp(r[k], v) >= 0), q),
       not: (k: string, o: string, v: unknown) => {
         if (o !== "is") throw new Error(`fake: not.${o}`);
         return tests.push((r) => (r[k] ?? null) !== v), q;
       },
-      order: (k: string, o?: { ascending?: boolean }) => ((order = { k, asc: o?.ascending !== false }), q),
+      order: (k: string, o?: { ascending?: boolean }) => (order.push({ k, asc: o?.ascending !== false }), q),
       limit: (n: number) => ((max = n), q),
+      range: (from: number, to: number) => ((start = from), (max = to - from + 1), q),
       maybeSingle: async () => {
         const { data } = run();
         return { data: data[0] ?? null, error: null };
@@ -59,7 +75,7 @@ function fakeDb(seed: Record<string, Row[]>) {
     };
     return q;
   }
-  return { admin: { from } as never, queries };
+  return { admin: { from } as never, queries, inSizes };
 }
 
 let n = 0;
@@ -274,6 +290,56 @@ describe("buildMorningList", () => {
     const list = await buildMorningList(fakeDb(s).admin, USER, NOW);
     const entry = list.emails.find((e) => e.graphId === OLD_LONG);
     expect(entry).toMatchObject({ who: "Office Depot", subject: "Order 123", taxRelated: true, undoParts: [assistantToolCallId(OLD_LONG, "expense")] });
+  });
+
+  it("leaves out the deal backfill's writes made today for email from before the inbox sync began", async () => {
+    const OLD_LONG = `AAMk${"C".repeat(140)}=`;
+    const s = seed();
+    s.ai_run_writes!.push(
+      w({ tool_call_id: "graph-backfill:documents", table_name: "deal_files", row_id: "df-bf", after_image: { id: "df-bf", address: "9 Old Rd" }, irreversible_reason: "kept", created_at: "2026-12-11T10:20:00.000Z" }),
+      w({ tool_call_id: "graph-backfill:people", table_name: "work_contacts", row_id: "wc-bf", after_image: { id: "wc-bf", name: "Old Lawyer" }, created_at: "2026-12-11T10:20:01.000Z" }),
+      w({ tool_call_id: assistantToolCallId(OLD_LONG, "documents"), table_name: "deal_files", row_id: "df-bf2", after_image: { id: "df-bf2", address: "7 Old Ln" }, irreversible_reason: "kept", created_at: "2026-12-11T10:21:00.000Z" }),
+    );
+    // Stamped as acted on today, so the hashed id is found among the window's mail.
+    s.mail_messages!.push(mail({ id: "mm-bf2", graph_id: OLD_LONG, received_at: "2026-10-02T12:00:00.000Z", applied_at: "2026-12-11T10:21:00.000Z", from_name: "Old Sender" }));
+    const list = await buildMorningList(fakeDb(s).admin, USER, NOW);
+    expect(list.emails.map((e) => e.graphId)).toEqual([LONG, "graph-a", "graph-c"]);
+    expect(JSON.stringify(list)).not.toMatch(/Old Lawyer|9 Old Rd|7 Old Ln|Bea Backfill|Old Sender/);
+  });
+
+  it("shows no changes when the inbox sync never started", async () => {
+    const s = seed();
+    s.mail_sync_state = s.mail_sync_state!.filter((r) => !(r.user_id === USER && r.folder === "inbox"));
+    expect((await buildMorningList(fakeDb(s).admin, USER, NOW)).emails).toEqual([]);
+  });
+
+  it("reads every write of an action past the 1,000-row page, and says when the window was cut short", async () => {
+    const s = seed();
+    s.mail_messages!.push(mail({ id: "mm-big", graph_id: "graph-big", received_at: "2026-12-11T12:00:00.000Z", from_name: "Big Sender" }));
+    for (let i = 0; i < 1000; i++) {
+      s.ai_run_writes!.push(w({ tool_call_id: "graph-big:memory", seq: i, table_name: "client_notes", row_id: `big-${i}`, after_image: { id: `big-${i}` }, created_at: "2026-12-11T12:01:00.000Z" }));
+    }
+    // The last write can't be undone: the whole action must then not be offered.
+    s.ai_run_writes!.push(w({ tool_call_id: "graph-big:memory", seq: 1000, table_name: "client_notes", row_id: "big-last", after_image: { id: "big-last" }, irreversible_reason: "can't", created_at: "2026-12-11T12:02:00.000Z" }));
+    const list = await buildMorningList(fakeDb(s).admin, USER, NOW);
+    const big = list.emails.find((e) => e.graphId === "graph-big");
+    expect(big?.undoParts).toEqual([]);
+    expect(list.truncated).toBe(true);
+    expect((await buildMorningList(fakeDb(seed()).admin, USER, NOW)).truncated).toBeUndefined();
+  });
+
+  it("asks for at most 25 tool_call_ids at a time", async () => {
+    const s = seed();
+    for (let i = 0; i < 30; i++) {
+      s.mail_messages!.push(mail({ id: `mm-many-${i}`, graph_id: `graph-many-${i}`, received_at: "2026-12-11T06:00:00.000Z" }));
+      s.ai_run_writes!.push(w({ tool_call_id: `graph-many-${i}:people`, table_name: "work_contacts", row_id: `wc-many-${i}`, after_image: { id: `wc-many-${i}`, name: `Person ${i}` }, created_at: "2026-12-11T06:01:00.000Z" }));
+    }
+    const db = fakeDb(s);
+    const list = await buildMorningList(db.admin, USER, NOW);
+    expect(list.emails).toHaveLength(33);
+    const calls = db.inSizes.filter((c) => c.table === "ai_run_writes" && c.column === "tool_call_id");
+    expect(calls.length).toBeGreaterThan(1);
+    for (const c of calls) expect(c.size).toBeLessThanOrEqual(25);
   });
 
   it("scopes every query to the user", async () => {

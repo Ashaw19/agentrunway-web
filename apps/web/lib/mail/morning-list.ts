@@ -19,8 +19,11 @@ import { assistantToolCallId, type AssistantWritePart } from "./assistant-writes
 import { displayName, receiptQuestionTitle } from "./reply-rules";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** The API returns at most 1,000 rows per request. */
+/** The API returns at most 1,000 rows per request (max_rows). */
 const WRITE_LIMIT = 1000;
+const PAGE_SIZE = 1000;
+/** tool_call_ids per ledger read: hashed ids are 48+ characters, so keep the URL short. */
+const TOOL_CALL_CHUNK = 25;
 const QUESTION_LIMIT = 50;
 /** Open flags read before keeping those from new mail. */
 const FLAG_READ_LIMIT = 1000;
@@ -96,10 +99,22 @@ function rowsOf<T>(res: Result, what: string): T[] {
   return (res.data ?? []) as T[];
 }
 
-function chunks<T>(list: readonly T[]): T[][] {
+function chunks<T>(list: readonly T[], size = IN_CHUNK): T[][] {
   const out: T[][] = [];
-  for (let i = 0; i < list.length; i += IN_CHUNK) out.push(list.slice(i, i + IN_CHUNK));
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
   return out;
+}
+
+/** When the inbox sync began: only mail received since is "new mail". Null when it never started. */
+async function inboxSyncStart(admin: SupabaseClient, userId: string): Promise<string | null> {
+  const { data, error } = await admin
+    .from("mail_sync_state")
+    .select("started_at")
+    .eq("user_id", userId)
+    .eq("folder", "inbox")
+    .maybeSingle();
+  if (error) throw new Error("morning list: reading the mail sync state failed");
+  return (data as { started_at?: string | null } | null)?.started_at ?? null;
 }
 
 /** "Fri 11 Dec" for a date-only receipt date, Atlantic; null when there is none. */
@@ -157,15 +172,7 @@ async function receiptQuestions(admin: SupabaseClient, userId: string): Promise<
  * raised from new mail (received since the inbox sync began), the rule the
  * phone alerts use, so the deal backfill's flags never crowd the list.
  */
-async function flagQuestions(admin: SupabaseClient, userId: string): Promise<MorningQuestion[]> {
-  const { data: sync, error: syncError } = await admin
-    .from("mail_sync_state")
-    .select("started_at")
-    .eq("user_id", userId)
-    .eq("folder", "inbox")
-    .maybeSingle();
-  if (syncError) throw new Error("morning list: reading the mail sync state failed");
-  const startedAt = (sync as { started_at?: string | null } | null)?.started_at;
+async function flagQuestions(admin: SupabaseClient, userId: string, startedAt: string | null): Promise<MorningQuestion[]> {
   if (!startedAt) return [];
   // A flag from new mail is raised after that mail arrived, so after the sync began.
   const rows = rowsOf<{ id: string; kind: (typeof FLAG_KINDS)[number]; title: string; details: Record<string, unknown> | null; mail_message_id: string }>(
@@ -202,8 +209,16 @@ async function flagQuestions(admin: SupabaseClient, userId: string): Promise<Mor
     }));
 }
 
-/** Every write of each assistant action that wrote in the window (an action can straddle the start). */
-async function windowActions(admin: SupabaseClient, userId: string, since: string): Promise<AIAction[]> {
+/**
+ * Every write of each assistant action that wrote in the window (an action
+ * can straddle the start). `truncated` when the window held more writes than
+ * one read returns, so older actions may be missing.
+ */
+async function windowActions(
+  admin: SupabaseClient,
+  userId: string,
+  since: string,
+): Promise<{ actions: AIAction[]; truncated: boolean }> {
   const recent = rowsOf<AiRunWrite>(
     await admin
       .from("ai_run_writes")
@@ -220,21 +235,29 @@ async function windowActions(admin: SupabaseClient, userId: string, since: strin
     return part !== null && part !== "reading";
   });
   const all = new Map<string, AiRunWrite>();
-  for (const chunk of chunks(ids)) {
-    const rows = rowsOf<AiRunWrite>(
-      await admin
-        .from("ai_run_writes")
-        .select("*")
-        .eq("user_id", userId)
-        .eq("tool_name", "emailAssistant")
-        .in("tool_call_id", chunk),
-      "the AI ledger",
-    );
-    for (const w of rows) all.set(w.id, w);
+  for (const chunk of chunks(ids, TOOL_CALL_CHUNK)) {
+    // Paged, so no action's writes are cut off at the API's row cap.
+    for (let from = 0; ; from += PAGE_SIZE) {
+      const rows = rowsOf<AiRunWrite>(
+        await admin
+          .from("ai_run_writes")
+          .select("*")
+          .eq("user_id", userId)
+          .eq("tool_name", "emailAssistant")
+          .in("tool_call_id", chunk)
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, from + PAGE_SIZE - 1),
+        "the AI ledger",
+      );
+      for (const w of rows) all.set(w.id, w);
+      if (rows.length < PAGE_SIZE) break;
+    }
   }
-  return groupWritesIntoActions([...all.values()]).filter(
+  const actions = groupWritesIntoActions([...all.values()]).filter(
     (a) => !a.undone && a.writes.some((w) => w.outcome === "ok"),
   );
+  return { actions, truncated: recent.length >= WRITE_LIMIT };
 }
 
 /** The emails the actions belong to, by Graph id. */
@@ -308,10 +331,10 @@ function clientIdOf(actions: readonly AIAction[], mail: MailRow): string | null 
 }
 
 export async function buildMorningList(admin: SupabaseClient, userId: string, now: Date): Promise<MorningList> {
-  const since = await listSince(admin, userId, now);
-  const [receipts, flags, actions] = await Promise.all([
+  const [since, startedAt] = await Promise.all([listSince(admin, userId, now), inboxSyncStart(admin, userId)]);
+  const [receipts, flags, { actions, truncated }] = await Promise.all([
     receiptQuestions(admin, userId),
-    flagQuestions(admin, userId),
+    flagQuestions(admin, userId, startedAt),
     windowActions(admin, userId, since),
   ]);
   const mails = await emailsFor(admin, userId, since, actions);
@@ -321,6 +344,8 @@ export async function buildMorningList(admin: SupabaseClient, userId: string, no
     const graphId = graphIdForToolCall(a.toolCallId, mails.keys());
     const mail = graphId ? mails.get(graphId) : undefined;
     if (!graphId || !mail) continue;
+    // New mail only, the flags' rule: the deal backfill's writes on older mail never show.
+    if (!startedAt || Date.parse(mail.received_at) < Date.parse(startedAt)) continue;
     const g = groups.get(graphId) ?? { mail, actions: [] };
     g.actions.push(a);
     groups.set(graphId, g);
@@ -359,5 +384,5 @@ export async function buildMorningList(admin: SupabaseClient, userId: string, no
   }
   emails.sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt) || (a.graphId < b.graphId ? -1 : 1));
 
-  return { since, questions: [...receipts, ...flags], emails };
+  return { since, questions: [...receipts, ...flags], emails, ...(truncated ? { truncated: true } : {}) };
 }

@@ -42,4 +42,6 @@ export interface MorningList {
   since: string;
   questions: MorningQuestion[];
   emails: MorningEmailEntry[];
+  /** Present (true) when the window held more changes than one read returns: the oldest may be missing. */
+  truncated?: boolean;
 }
