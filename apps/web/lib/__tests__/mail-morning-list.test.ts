@@ -45,6 +45,10 @@ function fakeDb(seed: Record<string, Row[]>) {
       eq: (k: string, v: unknown) => ((eqs[k] = v), tests.push((r) => r[k] === v), q),
       in: (k: string, vs: unknown[]) => (tests.push((r) => vs.includes(r[k])), q),
       gte: (k: string, v: unknown) => (tests.push((r) => r[k] != null && cmp(r[k], v) >= 0), q),
+      not: (k: string, o: string, v: unknown) => {
+        if (o !== "is") throw new Error(`fake: not.${o}`);
+        return tests.push((r) => (r[k] ?? null) !== v), q;
+      },
       order: (k: string, o?: { ascending?: boolean }) => ((order = { k, asc: o?.ascending !== false }), q),
       limit: (n: number) => ((max = n), q),
       maybeSingle: async () => {
@@ -97,6 +101,11 @@ function mail(over: Partial<Row> & { graph_id: string; received_at: string }): R
 function seed(settings: Row[] = []): Record<string, Row[]> {
   return {
     user_settings: settings,
+    mail_sync_state: [
+      { user_id: USER, folder: "inbox", started_at: "2026-12-01T00:00:00.000Z" },
+      { user_id: USER, folder: "sent", started_at: "2026-11-01T00:00:00.000Z" },
+      { user_id: OTHER, folder: "inbox", started_at: "2026-09-01T00:00:00.000Z" },
+    ],
     ai_run_writes: [
       // Email A: a new client and everything hung on it.
       w({ tool_call_id: "graph-a:client", table_name: "clients", row_id: "client-a", after_image: { id: "client-a", name: "Pat Example" }, created_at: "2026-12-11T10:00:00.000Z" }),
@@ -109,6 +118,7 @@ function seed(settings: Row[] = []): Record<string, Row[]> {
         created_at: "2026-12-11T10:00:03.000Z",
       }),
       w({ tool_call_id: "graph-a:people", table_name: "work_contacts", row_id: "wc-a", after_image: { id: "wc-a", name: "Lee Lawyer" }, created_at: "2026-12-11T10:00:04.000Z" }),
+      w({ tool_call_id: "graph-a:flags", table_name: "assistant_flags", row_id: "flag-a", after_image: { id: "flag-a" }, irreversible_reason: "a flag is cleared with Done", created_at: "2026-12-11T10:00:06.000Z" }),
       w({ tool_call_id: "graph-a:documents", table_name: "deal_files", row_id: "df-a", after_image: { id: "df-a", address: "12 Elm St" }, irreversible_reason: "a deal file is kept for the record", created_at: "2026-12-11T10:00:05.000Z" }),
       // Email B: a long Graph id, so hashed tool_call_ids. A receipt and its expense.
       w({ tool_call_id: LONG_TCID("receipt"), table_name: "mail_receipts", row_id: "r-b", after_image: { id: "r-b", vendor: "Staples" }, irreversible_reason: "receipt record", created_at: "2026-12-11T11:01:00.000Z" }),
@@ -127,12 +137,13 @@ function seed(settings: Row[] = []): Record<string, Row[]> {
       w({ user_id: OTHER, tool_call_id: "graph-x:timeline", table_name: "contact_activities", row_id: "act-x", created_at: "2026-12-11T10:50:00.000Z" }),
     ],
     mail_messages: [
-      mail({ graph_id: "graph-a", received_at: "2026-12-11T09:55:00.000Z", from_name: "Pat Sender", subject: "Offer on 12 Elm", draft_state: "created" }),
+      mail({ id: "mm-a", graph_id: "graph-a", received_at: "2026-12-11T09:55:00.000Z", from_name: "Pat Sender", subject: "Offer on 12 Elm", draft_state: "created" }),
       mail({ graph_id: LONG, received_at: "2026-12-11T11:00:00.000Z", from_address: "billing@staples.example", subject: "Your receipt" }),
-      mail({ graph_id: "graph-c", received_at: "2026-12-11T08:00:00.000Z", from_name: "Chris Sender", subject: "Next week", understanding: { contact: { matchedClientId: "client-c" } } }),
+      mail({ id: "mm-c", graph_id: "graph-c", received_at: "2026-12-11T08:00:00.000Z", from_name: "Chris Sender", subject: "Next week", understanding: { contact: { matchedClientId: "client-c" } } }),
       mail({ graph_id: "graph-e", received_at: "2026-12-11T07:00:00.000Z", from_name: "Erin Sender" }),
       mail({ graph_id: "graph-f", received_at: "2026-12-11T10:29:00.000Z", from_name: "Fay Sender" }),
-      mail({ graph_id: "graph-old", received_at: "2026-12-09T09:00:00.000Z", from_name: "Olive Sender", subject: "Old one" }),
+      mail({ id: "mm-old", graph_id: "graph-old", received_at: "2026-12-09T09:00:00.000Z", from_name: "Olive Sender", subject: "Old one" }),
+      mail({ id: "mm-backfill", graph_id: "graph-backfill", received_at: "2026-10-01T12:00:00.000Z", from_name: "Bea Backfill" }),
       mail({ user_id: OTHER, graph_id: "graph-x", received_at: "2026-12-11T10:45:00.000Z", from_name: "Xavier" }),
     ],
     clients: [
@@ -149,9 +160,13 @@ function seed(settings: Row[] = []): Record<string, Row[]> {
       { id: "f-1", user_id: USER, kind: "unsure_match", status: "open", title: "Not sure this is Pat Example", details: { quote: "Hi Andrew, it's Pat" }, mail_message_id: "mm-a", created_at: "2026-12-11T10:00:00.000Z" },
       { id: "f-2", user_id: USER, kind: "discrepancy", status: "dismissed", title: "Closing date differs", details: {}, mail_message_id: "mm-a", created_at: "2026-12-11T10:01:00.000Z" },
       { id: "f-3", user_id: USER, kind: "document_change", status: "open", title: "A document changed", details: {}, mail_message_id: null, created_at: "2026-12-11T10:02:00.000Z" },
-      { id: "f-4", user_id: USER, kind: "signing_link", status: "open", title: "Sign the waiver", details: { quote: "Please sign" }, mail_message_id: null, created_at: "2026-12-09T10:00:00.000Z" },
-      { id: "f-5", user_id: USER, kind: "condition_email", status: "open", title: "Financing condition mentioned", details: { quote: 5 }, mail_message_id: null, created_at: "2026-12-11T12:00:00.000Z" },
-      { id: "f-6", user_id: OTHER, kind: "unsure_match", status: "open", title: "Someone else's", details: {}, mail_message_id: null, created_at: "2026-12-11T12:30:00.000Z" },
+      // Open from an email two days ago: still waiting, so it stays.
+      { id: "f-4", user_id: USER, kind: "signing_link", status: "open", title: "Sign the waiver", details: { quote: "Please sign" }, mail_message_id: "mm-old", created_at: "2026-12-09T10:00:00.000Z" },
+      { id: "f-5", user_id: USER, kind: "condition_email", status: "open", title: "Financing condition mentioned", details: { quote: 5 }, mail_message_id: "mm-c", created_at: "2026-12-11T12:00:00.000Z" },
+      { id: "f-6", user_id: OTHER, kind: "unsure_match", status: "open", title: "Someone else's", details: {}, mail_message_id: "mm-x", created_at: "2026-12-11T12:30:00.000Z" },
+      // Raised today by the deal backfill from mail before the inbox sync began, and one with no email.
+      { id: "f-7", user_id: USER, kind: "discrepancy", status: "open", title: "Backfilled closing date differs", details: {}, mail_message_id: "mm-backfill", created_at: "2026-12-11T12:40:00.000Z" },
+      { id: "f-8", user_id: USER, kind: "unsure_match", status: "open", title: "No email behind this", details: {}, mail_message_id: null, created_at: "2026-12-11T12:50:00.000Z" },
     ],
   };
 }
@@ -185,7 +200,7 @@ describe("buildMorningList", () => {
     expect((await buildMorningList(fakeDb(recent).admin, USER, NOW)).since).toBe(DAY_AGO);
   });
 
-  it("starts at Done when that is earlier, and then shows the older email and flag", async () => {
+  it("starts at Done when that is earlier, and then shows the older email", async () => {
     const older = seed([
       { user_id: USER, assistant_list_done_at: "2026-12-08T13:00:00.000Z" },
       { user_id: OTHER, assistant_list_done_at: "2026-12-01T00:00:00.000Z" },
@@ -193,17 +208,27 @@ describe("buildMorningList", () => {
     const list = await buildMorningList(fakeDb(older).admin, USER, NOW);
     expect(list.since).toBe("2026-12-08T13:00:00.000Z");
     expect(list.emails.map((e) => e.graphId)).toContain("graph-old");
-    expect(list.questions.map((q) => q.id)).toContain("f-4");
   });
 
-  it("lists questions first: unanswered receipts, then open flags of the four kinds in the window", async () => {
+  it("lists questions first: unanswered receipts, then open flags of the four kinds from new mail, however old", async () => {
     const list = await buildMorningList(fakeDb(seed()).admin, USER, NOW);
     expect(list.questions).toEqual([
       { kind: "receipt", id: "r-1", title: "Business or personal? Staples $45.20", detail: "Fri 11 Dec", categoryKey: "office", vendor: "Staples" },
       { kind: "receipt", id: "r-4", title: "Business or personal? Corner Cafe $12.00", detail: null, categoryKey: null, vendor: "Corner Cafe" },
       { kind: "condition_email", id: "f-5", title: "Financing condition mentioned", detail: null, categoryKey: null, vendor: null },
       { kind: "unsure_match", id: "f-1", title: "Not sure this is Pat Example", detail: "Hi Andrew, it's Pat", categoryKey: null, vendor: null },
+      { kind: "signing_link", id: "f-4", title: "Sign the waiver", detail: "Please sign", categoryKey: null, vendor: null },
     ]);
+  });
+
+  it("keeps out flags from backfilled mail or with no email, and every flag when the inbox sync never started", async () => {
+    const ids = (await buildMorningList(fakeDb(seed()).admin, USER, NOW)).questions.map((q) => q.id);
+    expect(ids).not.toContain("f-7");
+    expect(ids).not.toContain("f-8");
+    const s = seed();
+    s.mail_sync_state = s.mail_sync_state!.filter((r) => !(r.user_id === USER && r.folder === "inbox"));
+    const none = await buildMorningList(fakeDb(s).admin, USER, NOW);
+    expect(none.questions.map((q) => q.kind)).toEqual(["receipt", "receipt"]);
   });
 
   it("groups the assistant's writes by email, newest first, leaving out undone, old, other tools, the reader and other agents", async () => {
@@ -220,13 +245,14 @@ describe("buildMorningList", () => {
     const list = await buildMorningList(fakeDb(seed()).admin, USER, NOW);
     const [b, a, c] = list.emails;
     expect(a).toMatchObject({ who: "Pat Example", subject: "Offer on 12 Elm", receivedAt: "2026-12-11T09:55:00.000Z", replyDrafted: true, taxRelated: true });
-    expect(a!.lines).toHaveLength(6);
-    expect(a!.lines[0]).toBe("Email assistant: Pat Example");
+    // Oldest first; with no name on record the label stays rather than an empty line.
+    expect(a!.lines).toEqual(["Pat Example", "Email assistant", "Email assistant", "12 Elm St", "Lee Lawyer", "12 Elm St", "Email assistant"]);
+    for (const line of a!.lines) expect(line.startsWith("Email assistant:")).toBe(false);
     expect(b).toMatchObject({ who: "billing", subject: "Your receipt", replyDrafted: false, taxRelated: true });
-    expect(b!.lines).toEqual(["Email assistant: Staples", "Email assistant: Staples"]);
+    expect(b!.lines).toEqual(["Staples", "Staples"]);
     // The undone timeline is gone; the client comes from the understanding.
     expect(c).toMatchObject({ who: "Chris Example", replyDrafted: false, taxRelated: false });
-    expect(c!.lines).toEqual(["Email assistant: Call back"]);
+    expect(c!.lines).toEqual(["Call back"]);
   });
 
   it("offers undo for the undoable parts in order expense, memory, timeline, deal, people, client", async () => {
@@ -254,7 +280,7 @@ describe("buildMorningList", () => {
     const db = fakeDb(seed());
     await buildMorningList(db.admin, USER, NOW);
     const tables = new Set(db.queries.map((q) => q.table));
-    for (const t of ["user_settings", "ai_run_writes", "mail_messages", "clients", "mail_receipts", "assistant_flags"]) {
+    for (const t of ["user_settings", "mail_sync_state", "ai_run_writes", "mail_messages", "clients", "mail_receipts", "assistant_flags"]) {
       expect(tables.has(t)).toBe(true);
     }
     for (const q of db.queries) expect(q.eqs.user_id, q.table).toBe(USER);

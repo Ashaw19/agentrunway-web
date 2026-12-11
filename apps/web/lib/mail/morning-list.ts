@@ -5,12 +5,13 @@
  * rows (tool_name 'emailAssistant'), unanswered receipts, open flags and the
  * emails themselves. Never reads or returns an email's body.
  *
- * The window starts 24 hours ago or when Andrew last pressed Done
- * (user_settings.assistant_list_done_at), whichever is earlier. Every query
+ * The changes cover 24 hours or since Andrew last pressed Done
+ * (user_settings.assistant_list_done_at), whichever starts earlier. Questions
+ * stay until answered or dismissed, whenever they were raised. Every query
  * is scoped to the user: the caller passes the admin client.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { actionUndoBlocker, describeAction, groupWritesIntoActions, type AIAction } from "@agent-runway/core/lib/ai-activity";
+import { actionUndoBlocker, describeAction, groupWritesIntoActions, toolLabel, type AIAction } from "@agent-runway/core/lib/ai-activity";
 import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
 import type { MorningEmailEntry, MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
 import type { AiRunWrite, DraftState } from "@agent-runway/core/types/database";
@@ -21,6 +22,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** The API returns at most 1,000 rows per request. */
 const WRITE_LIMIT = 1000;
 const QUESTION_LIMIT = 50;
+/** Open flags read before keeping those from new mail. */
+const FLAG_READ_LIMIT = 1000;
 const IN_CHUNK = 100;
 
 const PARTS: ReadonlySet<string> = new Set<AssistantWritePart>([
@@ -40,6 +43,15 @@ const TAX_TABLES: ReadonlySet<string> = new Set(["transactions", "receipt_expens
 const FLAG_KINDS = ["unsure_match", "discrepancy", "condition_email", "signing_link"] as const;
 
 const HASHED = /^m:[0-9a-f]{40}:[a-z]+$/;
+
+/** describeAction's "Email assistant: " prefix, dropped from each line. */
+const LABEL_PREFIX = `${toolLabel("emailAssistant")}: `;
+
+/** "Pat Example" from "Email assistant: Pat Example"; the bare label when no name is on record. */
+function lineFor(action: AIAction): string {
+  const text = describeAction(action);
+  return text.startsWith(LABEL_PREFIX) ? text.slice(LABEL_PREFIX.length) : text;
+}
 
 /** The email assistant part a tool_call_id was recorded under, or null. */
 export function assistantPartOf(toolCallId: string): AssistantWritePart | null {
@@ -140,27 +152,54 @@ async function receiptQuestions(admin: SupabaseClient, userId: string): Promise<
   }));
 }
 
-async function flagQuestions(admin: SupabaseClient, userId: string, since: string): Promise<MorningQuestion[]> {
-  const rows = rowsOf<{ id: string; kind: (typeof FLAG_KINDS)[number]; title: string; details: Record<string, unknown> | null }>(
+/**
+ * Open flags of the four kinds, however old, until dismissed: but only flags
+ * raised from new mail (received since the inbox sync began), the rule the
+ * phone alerts use, so the deal backfill's flags never crowd the list.
+ */
+async function flagQuestions(admin: SupabaseClient, userId: string): Promise<MorningQuestion[]> {
+  const { data: sync, error: syncError } = await admin
+    .from("mail_sync_state")
+    .select("started_at")
+    .eq("user_id", userId)
+    .eq("folder", "inbox")
+    .maybeSingle();
+  if (syncError) throw new Error("morning list: reading the mail sync state failed");
+  const startedAt = (sync as { started_at?: string | null } | null)?.started_at;
+  if (!startedAt) return [];
+  // A flag from new mail is raised after that mail arrived, so after the sync began.
+  const rows = rowsOf<{ id: string; kind: (typeof FLAG_KINDS)[number]; title: string; details: Record<string, unknown> | null; mail_message_id: string }>(
     await admin
       .from("assistant_flags")
-      .select("id, kind, title, details, created_at")
+      .select("id, kind, title, details, mail_message_id, created_at")
       .eq("user_id", userId)
       .eq("status", "open")
       .in("kind", [...FLAG_KINDS])
-      .gte("created_at", since)
+      .not("mail_message_id", "is", null)
+      .gte("created_at", startedAt)
       .order("created_at", { ascending: false })
-      .limit(QUESTION_LIMIT),
+      .limit(FLAG_READ_LIMIT),
     "flags",
   );
-  return rows.map((f) => ({
-    kind: f.kind,
-    id: f.id,
-    title: f.title,
-    detail: typeof f.details?.quote === "string" ? f.details.quote : null,
-    categoryKey: null,
-    vendor: null,
-  }));
+  const fresh = new Set<string>();
+  for (const chunk of chunks([...new Set(rows.map((f) => f.mail_message_id))])) {
+    const found = rowsOf<{ id: string }>(
+      await admin.from("mail_messages").select("id").eq("user_id", userId).in("id", chunk).gte("received_at", startedAt),
+      "email",
+    );
+    for (const m of found) fresh.add(m.id);
+  }
+  return rows
+    .filter((f) => fresh.has(f.mail_message_id))
+    .slice(0, QUESTION_LIMIT)
+    .map((f) => ({
+      kind: f.kind,
+      id: f.id,
+      title: f.title,
+      detail: typeof f.details?.quote === "string" ? f.details.quote : null,
+      categoryKey: null,
+      vendor: null,
+    }));
 }
 
 /** Every write of each assistant action that wrote in the window (an action can straddle the start). */
@@ -272,7 +311,7 @@ export async function buildMorningList(admin: SupabaseClient, userId: string, no
   const since = await listSince(admin, userId, now);
   const [receipts, flags, actions] = await Promise.all([
     receiptQuestions(admin, userId),
-    flagQuestions(admin, userId, since),
+    flagQuestions(admin, userId),
     windowActions(admin, userId, since),
   ]);
   const mails = await emailsFor(admin, userId, since, actions);
@@ -309,7 +348,7 @@ export async function buildMorningList(admin: SupabaseClient, userId: string, no
       who: (clientId && names.get(clientId)) || displayName(mail.from_name, mail.from_address),
       subject: mail.subject?.trim() || "no subject",
       receivedAt: mail.received_at,
-      lines: ordered.map((a) => describeAction(a)),
+      lines: ordered.map(lineFor),
       replyDrafted: mail.draft_state === "created",
       taxRelated: ordered.some((a) => pendingOk(a).some((w) => TAX_TABLES.has(w.table_name))),
       undoParts: UNDO_ORDER.flatMap((part) => {
