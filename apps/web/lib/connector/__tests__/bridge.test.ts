@@ -36,7 +36,8 @@ describe("bridgeToolSet / listBridgeTools", () => {
     const names = new Set(list.map((t) => t.name));
     for (const key of Object.keys(BRIDGE_NOTES)) expect(names, key).toContain(key);
     for (const note of Object.values(BRIDGE_NOTES)) {
-      for (const ref of note.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []) expect(native, ref).toContain(ref);
+      // Tool names; an argument value ("type listing_appointment") isn't one.
+      for (const ref of note.replace(/type [a-z_]+/g, "").match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []) expect(native, ref).toContain(ref);
     }
     for (const t of list) {
       for (const fc of BRIDGE_EXCLUDED) expect(t.description, `${t.name} names ${fc}`).not.toMatch(new RegExp(`\\b${fc}\\b`));

@@ -160,7 +160,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
     {
       name: "create_opportunity",
       description:
-        "Logs a new pre-transactional opportunity. type='listing_appointment' inserts a listing appointment (name=property address, appointment_date used). type='buyer_prospect' adds a buyer-side potential deal to the pipeline at stage 'lead' (client_id REQUIRED). type='referral' inserts a referral lead (name=referred person; referrer_name and referral_type optional). Odds and commission accept a percentage (e.g. 60 for 60%) or a fraction (0.6). Defaults when omitted: listing 40% / buyer 25% / referral 20% odds; 2.5% commission.",
+        "Adds a new listing appointment, buyer prospect or referral: the early potential deals in the pipeline. This is the tool for booking a listing appointment. type='listing_appointment': name = the property address, appointment_date = the day (YYYY-MM-DD), client_id links the seller (optional; find it with get_clients). type='buyer_prospect' adds a buyer-side potential deal to the pipeline at stage 'lead' (client_id REQUIRED). type='referral' inserts a referral lead (name=referred person; referrer_name and referral_type optional). Odds and commission accept a percentage (e.g. 60 for 60%) or a fraction (0.6). Defaults when omitted: listing 40% / buyer 25% / referral 20% odds; 2.5% commission.",
       inputSchema: {
         type: "object",
         properties: {
@@ -191,7 +191,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
         additionalProperties: false,
       },
       annotations: {
-        title: "Log Opportunity",
+        title: "Add Listing Appointment, Buyer Prospect or Referral",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
