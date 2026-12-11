@@ -8,7 +8,8 @@
  * The changes cover 24 hours or since Andrew last pressed Done
  * (user_settings.assistant_list_done_at), whichever starts earlier, and
  * never more than 7 days back. Each line says what was done (morning-list-
- * lines.ts, from the ledger's own writes). Questions
+ * lines.ts, from the ledger's own writes). Questions (receipts, people the
+ * assistant saved who could change a closing date, flags)
  * stay until answered or dismissed, whenever they were raised. Every query
  * is scoped to the user: the caller passes the admin client.
  */
@@ -18,8 +19,9 @@ import type { MorningEmailEntry, MorningList, MorningQuestion } from "@agent-run
 import type { AiRunWrite, DraftState } from "@agent-runway/core/types/database";
 import { assistantToolCallId, type AssistantWritePart } from "./assistant-writes";
 import { displayName, receiptQuestionTitle } from "./reply-rules";
-import { emailLines, shortDay } from "./morning-list-lines";
+import { emailLineItems, shortDay } from "./morning-list-lines";
 import { isOpenReceipt } from "./receipt-claim";
+import { TRUSTED_WORK_ROLES, workContactRoleLabel } from "@/lib/work-contacts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The list never reaches back further than this, however long ago Done was pressed. */
@@ -168,6 +170,41 @@ async function receiptQuestions(admin: SupabaseClient, userId: string, now: Date
     categoryKey: r.category_key ?? null,
     vendor: r.vendor,
   }));
+}
+
+/**
+ * People the email assistant saved with a closing-date role and an email
+ * address, not yet answered: "Let Lee Lawyer (Lawyer) update closing dates?".
+ * Until Andrew says Yes, a closing date they email about stays a note for him.
+ * Oldest first, however old, until answered.
+ */
+async function contactQuestions(admin: SupabaseClient, userId: string): Promise<MorningQuestion[]> {
+  const rows = rowsOf<{ id: string; name: string | null; role: string; email: string | null; company: string | null }>(
+    await admin
+      .from("work_contacts")
+      .select("id, name, role, email, company, created_at")
+      .eq("user_id", userId)
+      .is("confirmed_at", null)
+      .is("trust_declined_at", null)
+      .in("role", [...TRUSTED_WORK_ROLES])
+      .order("created_at", { ascending: true })
+      .limit(QUESTION_LIMIT),
+    "work contacts",
+  );
+  return rows
+    .filter((c) => !!c.email?.trim())
+    .map((c) => {
+      const name = c.name?.trim() || c.email!.trim();
+      const company = c.company?.trim();
+      return {
+        kind: "contact" as const,
+        id: c.id,
+        title: `Let ${name} (${workContactRoleLabel(c.role)}) update closing dates?`,
+        detail: `${c.email!.trim()}${company ? `, ${company}` : ""}. Saved from an email.`,
+        categoryKey: null,
+        vendor: null,
+      };
+    });
 }
 
 /**
@@ -403,8 +440,9 @@ function clientIdOf(actions: readonly AIAction[], mail: MailRow): string | null 
 
 export async function buildMorningList(admin: SupabaseClient, userId: string, now: Date): Promise<MorningList> {
   const [since, startedAt] = await Promise.all([listSince(admin, userId, now), inboxSyncStart(admin, userId)]);
-  const [receipts, flags, { actions, truncated }] = await Promise.all([
+  const [receipts, contacts, flags, { actions, truncated }] = await Promise.all([
     receiptQuestions(admin, userId, now),
+    contactQuestions(admin, userId),
     flagQuestions(admin, userId, startedAt),
     windowActions(admin, userId, since),
   ]);
@@ -446,7 +484,7 @@ export async function buildMorningList(admin: SupabaseClient, userId: string, no
       who: (clientId && names.get(clientId)) || displayName(mail.from_name, mail.from_address),
       subject: mail.subject?.trim() || "no subject",
       receivedAt: mail.received_at,
-      lines: emailLines(ordered, contactNames),
+      lines: emailLineItems(ordered, contactNames, clientId ?? null),
       replyDrafted: mail.draft_state === "created",
       taxRelated: ordered.some((a) => pendingOk(a).some((w) => TAX_TABLES.has(w.table_name))),
       undoParts: UNDO_ORDER.flatMap((part) => {
@@ -457,5 +495,5 @@ export async function buildMorningList(admin: SupabaseClient, userId: string, no
   }
   emails.sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt) || (a.graphId < b.graphId ? -1 : 1));
 
-  return { since, questions: [...receipts, ...flags], emails, ...(truncated || tooManyEmails ? { truncated: true } : {}) };
+  return { since, questions: [...receipts, ...contacts, ...flags], emails, ...(truncated || tooManyEmails ? { truncated: true } : {}) };
 }

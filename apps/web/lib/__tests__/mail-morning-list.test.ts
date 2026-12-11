@@ -282,7 +282,7 @@ describe("buildMorningList", () => {
     const [b, a, c] = list.emails;
     expect(a).toMatchObject({ who: "Pat Example", subject: "Offer on 12 Elm", receivedAt: "2026-12-11T09:55:00.000Z", replyDrafted: true, taxRelated: true });
     // Oldest first, each saying what was done.
-    expect(a!.lines).toEqual([
+    expect(a!.lines.map((l) => l.text)).toEqual([
       'Added client "Pat Example"',
       "Logged the email on the timeline",
       'Noted "Prefers calls after 5"',
@@ -293,10 +293,29 @@ describe("buildMorningList", () => {
       'Flagged: "Not sure this is Pat Example"',
     ]);
     expect(b).toMatchObject({ who: "billing", subject: "Your receipt", replyDrafted: false, taxRelated: true });
-    expect(b!.lines).toEqual(["Expense added: Staples $45.20"]);
+    expect(b!.lines.map((l) => l.text)).toEqual(["Expense added: Staples $45.20"]);
     // The undone timeline is gone; the client comes from the understanding.
     expect(c).toMatchObject({ who: "Chris Example", replyDrafted: false, taxRelated: false });
-    expect(c!.lines).toEqual(["Follow-up: Call back"]);
+    expect(c!.lines.map((l) => l.text)).toEqual(["Follow-up: Call back"]);
+  });
+
+  it("says where each line opens: the client, the deals, the people, expenses; a flag nowhere", async () => {
+    const list = await buildMorningList(fakeDb(seed()).admin, USER, NOW);
+    const [b, a, c] = list.emails;
+    const client = { kind: "client", id: "client-a" };
+    expect(a!.lines.map((l) => l.link)).toEqual([
+      client,
+      client,
+      client,
+      { kind: "deals" },
+      { kind: "people" },
+      { kind: "people" },
+      null, // a deal file whose image names no deal
+      null,
+    ]);
+    expect(b!.lines[0]!.link).toEqual({ kind: "expenses" });
+    // A follow-up whose row carries no client opens the email's client.
+    expect(c!.lines[0]!.link).toEqual({ kind: "client", id: "client-c" });
   });
 
   it("offers undo for the undoable parts in order expense, memory, timeline, deal, people, client", async () => {
@@ -370,6 +389,30 @@ describe("buildMorningList", () => {
     for (const c of calls) expect(c.size).toBeLessThanOrEqual(25);
   });
 
+  it("asks about people the assistant saved who could change a closing date, oldest first, after receipts and before flags", async () => {
+    const s = seed();
+    const c = (over: Row) => ({ user_id: USER, confirmed_at: null, trust_declined_at: null, company: null, ...over });
+    s.work_contacts!.push(
+      c({ id: "wc-law", name: "Lee Lawyer", role: "lawyer", email: "lee@law.example", company: "Lee Law", created_at: "2026-12-10T10:00:00.000Z" }),
+      c({ id: "wc-tc", name: "", role: "transaction_coordinator", email: "tc@brokerage.example", created_at: "2026-12-09T10:00:00.000Z" }),
+      c({ id: "wc-yes", name: "Tia Trusted", role: "lender", email: "tia@bank.example", confirmed_at: "2026-12-01T00:00:00.000Z", created_at: "2026-12-01T00:00:00.000Z" }),
+      c({ id: "wc-no", name: "Ned No", role: "lender", email: "ned@bank.example", trust_declined_at: "2026-12-02T00:00:00.000Z", created_at: "2026-12-01T00:00:00.000Z" }),
+      c({ id: "wc-insp", name: "Ida Inspector", role: "inspector", email: "ida@inspect.example", created_at: "2026-12-01T00:00:00.000Z" }),
+      c({ id: "wc-noemail", name: "Lou Lawyer", role: "lawyer", email: null, created_at: "2026-12-01T00:00:00.000Z" }),
+      c({ id: "wc-theirs", user_id: OTHER, name: "Not Theirs", role: "lawyer", email: "x@law.example", created_at: "2026-12-01T00:00:00.000Z" }),
+    );
+    const list = await buildMorningList(fakeDb(s).admin, USER, NOW);
+    const contacts = list.questions.filter((q) => q.kind === "contact");
+    expect(contacts).toEqual([
+      { kind: "contact", id: "wc-tc", title: "Let tc@brokerage.example (Transaction coordinator) update closing dates?", detail: "tc@brokerage.example. Saved from an email.", categoryKey: null, vendor: null },
+      { kind: "contact", id: "wc-law", title: "Let Lee Lawyer (Lawyer) update closing dates?", detail: "lee@law.example, Lee Law. Saved from an email.", categoryKey: null, vendor: null },
+    ]);
+    const kinds = list.questions.map((q) => q.kind);
+    expect(kinds.indexOf("contact")).toBeGreaterThan(kinds.lastIndexOf("receipt"));
+    const firstFlag = kinds.findIndex((k) => k !== "receipt" && k !== "contact");
+    if (firstFlag >= 0) expect(firstFlag).toBeGreaterThan(kinds.lastIndexOf("contact"));
+  });
+
   it("scopes every query to the user", async () => {
     const db = fakeDb(seed());
     await buildMorningList(db.admin, USER, NOW);
@@ -407,7 +450,7 @@ describe("buildMorningList", () => {
     const db = fakeDb(s);
     const list = await buildMorningList(db.admin, USER, NOW);
     const entry = list.emails.find((e) => e.graphId === HALF);
-    expect(entry?.lines).toEqual(['Added client "Hal Example"', "Logged the email on the timeline"]);
+    expect(entry?.lines.map((l) => l.text)).toEqual(['Added client "Hal Example"', "Logged the email on the timeline"]);
     expect(entry?.undoParts).toEqual([assistantToolCallId(HALF, "timeline"), assistantToolCallId(HALF, "client")]);
     for (const q of db.queries.filter((x) => x.table === "mail_messages" && x.gtes.length > 0)) expect(q.columns).not.toContain("understanding");
     for (const q of db.queries) expect(q.eqs.user_id, q.table).toBe(USER);

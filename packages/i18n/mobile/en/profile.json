@@ -420,6 +420,10 @@
     "undoFailed": "Couldn't undo that. Try again.",
     "answerFailed": "Couldn't save that answer. Try again.",
     "dismissFailed": "Couldn't dismiss that. Try again.",
-    "doneFailed": "Couldn't save that. Try again."
+    "doneFailed": "Couldn't save that. Try again.",
+    "yes": "Yes",
+    "no": "No",
+    "contactTrusted": "Saved. Closing dates they email about will be updated for you.",
+    "contactDeclined": "Saved. Their closing-date emails will stay notes for you."
   }
 }

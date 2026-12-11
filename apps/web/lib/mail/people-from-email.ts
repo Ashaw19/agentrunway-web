@@ -22,8 +22,9 @@ const ROLE_MAP: Partial<Record<MailUnderstanding["senderRole"], WorkContactRole>
   contractor: "contractor",
 };
 
-type StoredContact = Pick<WorkContact, "id" | "name" | "email" | "role" | "company" | "phone">;
-const CONTACT_COLS = "id, name, email, role, company, phone";
+/** Whole rows: the ledger's images must be the full row, or undo sees a change that never happened. */
+type StoredContact = WorkContact;
+const CONTACT_COLS = "*";
 
 const clean = (v: string | null | undefined): string | null => {
   const t = v?.trim();
@@ -142,12 +143,13 @@ export async function linkPeopleFromEmail(
     let contact: StoredContact | null = matched ?? findPerson(contacts, email, name);
 
     if (!contact) {
-      const row = { user_id: userId, name, role, company, email, phone };
+      // Never trusted on arrival: Andrew answers on the morning list (confirmed_at / trust_declined_at).
+      const row = { user_id: userId, name, role, company, email, phone, confirmed_at: null, trust_declined_at: null };
       const { data, error } = await admin.from("work_contacts").insert(row).select(CONTACT_COLS).single();
       if (data && !error) {
         contact = data as StoredContact;
         counts.created++;
-        writes.push({ table: "work_contacts", rowId: contact.id, action: "insert", before: null, after: { ...row, ...contact } });
+        writes.push({ table: "work_contacts", rowId: contact.id, action: "insert", before: null, after: { ...contact } });
       } else if (isConflict(error)) {
         contacts = await loadContacts(admin, userId);
         contact = contacts ? findPerson(contacts, email, name) : null;
@@ -160,12 +162,19 @@ export async function linkPeopleFromEmail(
       if (phone && blank(contact.phone)) patch.phone = phone;
       if (Object.keys(patch).length > 0) {
         const before = { ...contact };
-        const { error } = await admin.from("work_contacts").update(patch).eq("id", contact.id).eq("user_id", userId);
-        if (!error) {
-          contact = { ...contact, ...patch };
+        const { data, error } = await admin
+          .from("work_contacts")
+          .update(patch)
+          .eq("id", contact.id)
+          .eq("user_id", userId)
+          .select(CONTACT_COLS)
+          .single();
+        if (data && !error) {
+          // The row as saved (the trigger moved updated_at), so undo matches it.
+          contact = data as StoredContact;
           writes.push({ table: "work_contacts", rowId: contact.id, action: "update", before, after: { ...contact } });
         } else {
-          console.warn("[people-from-email] work_contacts update failed:", error.code ?? "");
+          console.warn("[people-from-email] work_contacts update failed:", error?.code ?? "");
         }
       }
     }
@@ -175,10 +184,10 @@ export async function linkPeopleFromEmail(
 
     if (contact) {
       const party = { user_id: userId, deal_file_id: dealFileId, work_contact_id: contact.id, role };
-      const { data, error } = await admin.from("deal_parties").insert(party).select("id").single();
+      const { data, error } = await admin.from("deal_parties").insert(party).select("*").single();
       if (data && !error) {
         counts.linked++;
-        writes.push({ table: "deal_parties", rowId: String((data as { id: string }).id), action: "insert", before: null, after: { ...party, ...(data as object) } });
+        writes.push({ table: "deal_parties", rowId: String((data as { id: string }).id), action: "insert", before: null, after: { ...(data as Record<string, unknown>) } });
       } else if (!isConflict(error)) {
         console.warn("[people-from-email] deal_parties insert failed:", error?.code ?? "");
       }

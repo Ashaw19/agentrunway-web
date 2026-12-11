@@ -27,6 +27,25 @@ export function workContactRoleLabel(role: string): string {
   return WORK_CONTACT_ROLES.find((r) => r.id === role)?.label ?? "Other";
 }
 
+/**
+ * Roles whose emails may change a closing date, once Andrew trusts the person
+ * (work_contacts.confirmed_at). Brokerage admin and transaction coordinator
+ * both count as the brokerage's admin.
+ */
+export const TRUSTED_WORK_ROLES: ReadonlySet<string> = new Set([
+  "lawyer",
+  "lender",
+  "mortgage_broker",
+  "brokerage_admin",
+  "transaction_coordinator",
+  "co_op_agent",
+]);
+
+/** A role whose emails could change a closing date, so trust is worth asking about. */
+export function isClosingDateRole(role: string): boolean {
+  return TRUSTED_WORK_ROLES.has(role);
+}
+
 function normName(name: string): string {
   return name.trim().replace(/\s+/g, " ").toLowerCase();
 }

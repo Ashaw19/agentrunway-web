@@ -116,32 +116,27 @@ async function readRow(admin: SupabaseClient, part: AssistantWritePart, table: s
 
 /**
  * The trusted role of a stored work contact this address belongs to (the
- * user's own, email matched ignoring case), or null. With several contacts on
- * the address, any one that has a trusted role and that the email assistant
- * did not create itself (a ledger insert under emailAssistant) is enough:
- * only people Andrew entered may move a closing date.
+ * user's own, email matched ignoring case), or null. Only a person Andrew
+ * trusts (confirmed_at set: entered by him, or a Yes on the morning list) may
+ * move a closing date; anyone the email assistant saved itself waits for his
+ * answer. With several contacts on the address, any trusted one is enough.
  */
 async function senderWorkRole(admin: SupabaseClient, userId: string, fromAddress: string | null): Promise<string | null> {
   const from = fromAddress?.trim().toLowerCase();
   if (!from) return null;
-  const { data, error } = await admin.from("work_contacts").select("id, email, role").eq("user_id", userId);
+  const { data, error } = await admin
+    .from("work_contacts")
+    .select("id, email, role, confirmed_at")
+    .eq("user_id", userId);
   check("deal", error as DbError);
-  const trusted = ((data ?? []) as Row[]).filter(
-    (c) => typeof c.email === "string" && c.email.trim().toLowerCase() === from && TRUSTED_WORK_ROLES.has(String(c.role ?? "")),
+  const trusted = ((data ?? []) as Row[]).find(
+    (c) =>
+      !!c.confirmed_at &&
+      typeof c.email === "string" &&
+      c.email.trim().toLowerCase() === from &&
+      TRUSTED_WORK_ROLES.has(String(c.role ?? "")),
   );
-  if (trusted.length === 0) return null;
-  const { data: made, error: madeError } = await admin
-    .from("ai_run_writes")
-    .select("row_id")
-    .eq("user_id", userId)
-    .eq("tool_name", "emailAssistant")
-    .eq("table_name", "work_contacts")
-    .eq("action", "insert")
-    .in("row_id", trusted.map((c) => String(c.id)));
-  check("deal", madeError as DbError);
-  const madeIds = new Set(((made ?? []) as Row[]).map((r) => String(r.row_id)));
-  const entered = trusted.find((c) => !madeIds.has(String(c.id)));
-  return entered ? String(entered.role) : null;
+  return trusted ? String(trusted.role) : null;
 }
 
 /** The client's id when the row is there and not archived (in the Hangar), else null. */

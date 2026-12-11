@@ -37,12 +37,17 @@ function fakeAdmin(contacts: Row[] = [], parties: Row[] = []) {
           }),
           update: (patch: Row) => ({
             eq: (_c: string, id: string) => ({
-              eq: async () => {
-                const c = state.contacts.find((x) => x.id === id)!;
-                Object.assign(c, patch);
-                state.updates.push({ id, ...patch });
-                return { error: null };
-              },
+              eq: () => ({
+                select: () => ({
+                  single: async () => {
+                    const c = state.contacts.find((x) => x.id === id)!;
+                    // The updated_at trigger moves the timestamp.
+                    Object.assign(c, patch, { updated_at: "2026-03-11T15:00:00.000Z" });
+                    state.updates.push({ id, ...patch });
+                    return { data: { ...c }, error: null };
+                  },
+                }),
+              }),
             }),
           }),
         };
@@ -104,6 +109,22 @@ describe("linkPeopleFromEmail", () => {
     expect(state.contacts[0]).toMatchObject({ user_id: "user-1", name: "Pat Lawyer", role: "lawyer", email: "pat@law.example", phone: "555-0100", company: "Pat Law" });
     expect(state.parties[0]).toMatchObject({ deal_file_id: "file-1", work_contact_id: "wc-1", role: "lawyer", user_id: "user-1" });
     expect(state.ledger.map((l) => l.table_name)).toEqual(["work_contacts", "deal_parties"]);
+  });
+
+  it("saves a new person untrusted, and records whole rows so undo can match them", async () => {
+    const { admin, state } = fakeAdmin();
+    await linkPeopleFromEmail({ admin }, { ...base, understanding: und({ newPerson: { name: "Pat Lawyer", email: null, phone: null, company: null } }) });
+    expect(state.contacts[0]).toMatchObject({ confirmed_at: null, trust_declined_at: null });
+    expect(state.ledger[0]!.after_image).toEqual(state.contacts[0]);
+    expect(state.ledger[1]!.after_image).toEqual(state.parties[0]);
+  });
+
+  it("records an update's after image as the row was saved (trigger timestamp included)", async () => {
+    const { admin, state } = fakeAdmin([{ id: "wc-9", name: "Pat L", email: "pat@law.example", role: "other", company: null, phone: null, updated_at: "2026-01-01T00:00:00.000Z" }]);
+    await linkPeopleFromEmail({ admin }, { ...base, understanding: und({ newPerson: { name: "Pat Lawyer", email: null, phone: "555-0100", company: null } }) });
+    const upd = state.ledger.find((l) => l.action === "update")!;
+    expect(upd.before_image).toMatchObject({ updated_at: "2026-01-01T00:00:00.000Z" });
+    expect(upd.after_image).toEqual(state.contacts[0]);
   });
 
   it("uses no email when the newPerson name differs from the sender", async () => {

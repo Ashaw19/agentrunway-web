@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { groupWritesIntoActions, type AIAction } from "@agent-runway/core/lib/ai-activity";
 import type { AiRunWrite } from "@agent-runway/core/types/database";
-import { emailLines, money, shortDay } from "../mail/morning-list-lines";
+import { emailLineItems, emailLines, money, shortDay } from "../mail/morning-list-lines";
 
 type Row = Record<string, unknown>;
 
@@ -191,5 +191,40 @@ describe("emailLines", () => {
       none,
     );
     for (const line of lines) expect(line).not.toMatch(/[–—]/);
+  });
+});
+
+describe("emailLineItems: where each line opens", () => {
+  it("a closing date opens the pipeline or the closed deals, by the table changed", () => {
+    const pipe = emailLineItems(actions(w("g:deal", "pipeline_deals", { action: "update", after_image: { expected_close_date: "2026-12-22" } })), none);
+    expect(pipe).toEqual([{ text: "Closing date changed to Tue 22 Dec", link: { kind: "pipeline" } }]);
+    const tx = emailLineItems(actions(w("g:deal", "transactions", { action: "update", after_image: { date: "2026-12-22" } })), none);
+    expect(tx[0]!.link).toEqual({ kind: "deals" });
+  });
+
+  it("filed documents open the deals list their deal file belongs to", () => {
+    const onTx = emailLineItems(
+      actions(w("g:documents", "deal_files", after({ id: "df", transaction_id: "tx-1", pipeline_deal_id: null })), w("g:documents", "deal_documents", after({ id: "d1" }))),
+      none,
+    );
+    expect(onTx).toEqual([{ text: "Filed 1 document", link: { kind: "deals" } }]);
+    const onPipe = emailLineItems(actions(w("g:documents", "deal_files", after({ id: "df", transaction_id: null, pipeline_deal_id: "pd-1" }))), none);
+    expect(onPipe).toEqual([{ text: "Opened a file for the deal", link: { kind: "pipeline" } }]);
+  });
+
+  it("client lines open the client the write names, else the email's client; none without either", () => {
+    const named = emailLineItems(actions(w("g:timeline", "contact_activities", after({ client_id: "client-1" }))), none, "client-2");
+    expect(named[0]!.link).toEqual({ kind: "client", id: "client-1" });
+    const fallback = emailLineItems(actions(w("g:memory", "contact_tasks", after({ title: "Call back" }))), none, "client-2");
+    expect(fallback[0]!.link).toEqual({ kind: "client", id: "client-2" });
+    const nowhere = emailLineItems(actions(w("g:memory", "client_notes", after({ content: "Likes tea" }))), none);
+    expect(nowhere[0]!.link).toBeNull();
+  });
+
+  it("people open your people; receipts and expenses open expenses; a flag opens nothing", () => {
+    expect(emailLineItems(actions(w("g:people", "work_contacts", after({ name: "Ida", role: "inspector" }))), none)[0]!.link).toEqual({ kind: "people" });
+    expect(emailLineItems(actions(w("g:receipt", "mail_receipts", after({ vendor: "Contoso", total: 4.5 }))), none)[0]!.link).toEqual({ kind: "expenses" });
+    expect(emailLineItems(actions(w("g:expense", "receipt_expenses", after({ vendor: "Contoso", total_amount: 4.5 }))), none)[0]!.link).toEqual({ kind: "expenses" });
+    expect(emailLineItems(actions(w("g:flags", "assistant_flags", after({ title: "Check this" }))), none)[0]!.link).toBeNull();
   });
 });

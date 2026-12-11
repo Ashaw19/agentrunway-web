@@ -2567,6 +2567,10 @@ export interface WorkContact {
   email:       string | null;
   phone:       string | null;
   notes:       string | null;
+  /** Andrew trusts this person's emails to change a closing date (00210). */
+  confirmed_at:      string | null;
+  /** Andrew said no: their emailed changes stay notes (00210). Both null: not asked yet. */
+  trust_declined_at: string | null;
   created_at:  string;
   updated_at:  string;
 }

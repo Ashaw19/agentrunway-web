@@ -9,10 +9,13 @@
 
 import type {
   MorningEmailEntry,
+  MorningLine,
+  MorningLink,
   MorningList,
   MorningQuestion,
   MorningQuestionKind,
 } from "@agent-runway/core/lib/morning-list-types";
+import { NAV } from "./app-nav";
 import type { UndoPostResult } from "@agent-runway/core/lib/morning-list-undo";
 
 export type ReceiptDecision = "business" | "personal";
@@ -20,7 +23,7 @@ export type ReceiptDecision = "business" | "personal";
 export type NoExpenseReason = "duplicate" | "undone" | "no_total";
 
 const QUESTION_KINDS: readonly MorningQuestionKind[] = [
-  "receipt", "unsure_match", "discrepancy", "condition_email", "signing_link",
+  "receipt", "contact", "unsure_match", "discrepancy", "condition_email", "signing_link",
 ];
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -42,16 +45,57 @@ function toQuestion(v: unknown): MorningQuestion | null {
   };
 }
 
+function toLink(v: unknown): MorningLink | null {
+  if (!isObj(v)) return null;
+  if (v.kind === "client") return typeof v.id === "string" && v.id ? { kind: "client", id: v.id } : null;
+  if (v.kind === "pipeline" || v.kind === "deals" || v.kind === "expenses" || v.kind === "people") return { kind: v.kind };
+  return null;
+}
+
+/** A line as the server sends it ({ text, link }); a bare string (an older server) has no link. */
+function toLine(v: unknown): MorningLine | null {
+  if (typeof v === "string") return { text: v, link: null };
+  if (!isObj(v) || typeof v.text !== "string") return null;
+  return { text: v.text, link: toLink(v.link) };
+}
+
+function toLines(v: unknown): MorningLine[] | null {
+  if (!Array.isArray(v)) return null;
+  const lines = v.map(toLine);
+  return lines.every((l): l is MorningLine => l !== null) ? lines : null;
+}
+
+/**
+ * Where a line opens on the phone: a client's profile, the Deals tab or
+ * Expenses. Null where the phone has no screen for it (the people you work
+ * with live on the web), so the line shows as plain text.
+ */
+export function morningLinkRoute(link: MorningLink | null): string | null {
+  if (!link) return null;
+  switch (link.kind) {
+    case "client":
+      return `${NAV.clients}?clientId=${encodeURIComponent(link.id)}`;
+    case "pipeline":
+    case "deals":
+      return NAV.deals;
+    case "expenses":
+      return NAV.expenses;
+    case "people":
+      return null;
+  }
+}
+
 function toEmail(v: unknown): MorningEmailEntry | null {
   if (!isObj(v)) return null;
   if (typeof v.graphId !== "string" || typeof v.who !== "string" || typeof v.subject !== "string") return null;
-  if (typeof v.receivedAt !== "string" || !isStrings(v.lines) || !isStrings(v.undoParts)) return null;
+  const lines = toLines(v.lines);
+  if (typeof v.receivedAt !== "string" || !lines || !isStrings(v.undoParts)) return null;
   return {
     graphId: v.graphId,
     who: v.who,
     subject: v.subject,
     receivedAt: v.receivedAt,
-    lines: v.lines,
+    lines,
     replyDrafted: v.replyDrafted === true,
     taxRelated: v.taxRelated === true,
     undoParts: v.undoParts,
