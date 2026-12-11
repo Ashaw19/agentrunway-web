@@ -58,6 +58,16 @@ describe("migration 00207 mail_receipts and vendor_rules", () => {
     expect(c).toMatch(/create policy "vendor_rules_select_own" on public\.vendor_rules for select/);
   });
 
+  it("grants authenticated no write access", () => {
+    expect(code()).not.toMatch(/grant [^;]*\b(insert|update|delete)\b[^;]* to [^;]*authenticated/);
+  });
+
+  it("keeps expense_id a plain uuid with no foreign key to receipt_expenses", () => {
+    const c = code();
+    expect(c).not.toContain("references public.receipt_expenses");
+    expect(c).toContain("expense_id uuid null,");
+  });
+
   it("makes a receipt unique per message", () => {
     expect(code()).toContain("unique (user_id, mail_message_id)");
   });

@@ -54,7 +54,11 @@ CREATE TABLE IF NOT EXISTS public.mail_receipts (
   quote            text          NOT NULL,
   decision         text          NOT NULL CHECK (decision IN ('business', 'personal', 'ask')),
   decided_by       text          NOT NULL CHECK (decided_by IN ('assistant', 'vendor_rule', 'andrew')),
-  expense_id       uuid          NULL REFERENCES public.receipt_expenses(id) ON DELETE SET NULL,
+  -- Deliberately NO foreign key to receipt_expenses: the AI undo function
+  -- fn_ai_row_references (00182) refuses to undo-delete a row that any foreign
+  -- key points at, so an FK here would make every automatic expense impossible
+  -- to undo. The link is a plain uuid; a deleted expense leaves a stale id.
+  expense_id       uuid          NULL,
   created_at       timestamptz   NOT NULL DEFAULT now(),
   updated_at       timestamptz   NOT NULL DEFAULT now(),
   UNIQUE (user_id, mail_message_id)
