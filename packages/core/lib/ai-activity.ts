@@ -694,7 +694,8 @@ export function toolLabel(toolName: string): string {
 }
 
 // file_name last: a filed deal document (deal_documents) has no other name.
-const NAME_FIELDS = ["name", "client_name", "address", "title", "vendor", "merchant", "description", "file_name"];
+// referred_person_name: a referral opportunity (the person referred).
+const NAME_FIELDS = ["name", "client_name", "referred_person_name", "address", "title", "vendor", "merchant", "description", "file_name"];
 
 /** A short name for a record from its image ("Pat Example", "12 Elm St"). */
 export function recordName(image: Record<string, unknown> | null): string | null {

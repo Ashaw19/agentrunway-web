@@ -378,3 +378,10 @@ describe("AI activity labels for connector tools", () => {
     for (const t of writers) expect(toolLabel(t.name), t.name).not.toBe(fallback(t.name));
   });
 });
+
+describe("AI activity names a referral opportunity", () => {
+  it("by the person referred", async () => {
+    const { recordName } = await import("@agent-runway/core/lib/ai-activity");
+    expect(recordName({ referred_person_name: "Pat Example", referrer_name: "Sam Sample" })).toBe("Pat Example");
+  });
+});
