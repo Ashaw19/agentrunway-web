@@ -1,6 +1,6 @@
 /** Assistant write recorder. Made-up data only; a fake admin client. */
 import { describe, expect, it, vi } from "vitest";
-import { UNDO_EXCLUDED } from "@agent-runway/core/lib/ai-activity";
+import { UNDO_EXCLUDED, actionUndoBlocker, groupWritesIntoActions } from "@agent-runway/core/lib/ai-activity";
 import { assistantToolCallId, partRecorded, recordAssistantWrites, type AssistantWrite } from "../mail/assistant-writes";
 
 function fakeAdmin(opts: { runId?: string | null; insertError?: boolean; insertThrows?: boolean } = {}) {
@@ -153,7 +153,7 @@ describe("new mail parts", () => {
     await recordAssistantWrites(admin, "u", "m", "receipt", [w("clients"), w("mail_receipts"), w("vendor_rules")]);
     expect(inserted[1].map((r) => r.table_name)).toEqual(["mail_receipts", "vendor_rules"]);
     expect(inserted[1][0].irreversible_reason).toBe(UNDO_EXCLUDED.mail_receipts);
-    expect(UNDO_EXCLUDED.vendor_rules).toBeTruthy();
+    expect(inserted[1][1].irreversible_reason).toBe("Your standing business or personal answer for a vendor; answer again to change it.");
     warn.mockRestore();
   });
 
@@ -163,9 +163,24 @@ describe("new mail parts", () => {
     await recordAssistantWrites(admin, "u", "m", "client", [w("clients")]);
     await recordAssistantWrites(admin, "u", "m", "memory", [w("client_notes"), w("contact_tasks")]);
     await recordAssistantWrites(admin, "u", "m", "deal", [w("pipeline_deals"), w("transactions")]);
-    await recordAssistantWrites(admin, "u", "m", "receipt", [w("receipt_expenses")]);
+    await recordAssistantWrites(admin, "u", "m", "expense", [w("receipt_expenses")]);
     expect(inserted.map((r) => r.length)).toEqual([1, 2, 2, 1]);
     expect(inserted[0][0].tool_call_id).toBe("m:client");
+  });
+});
+
+describe("expense part", () => {
+  it("skips receipt_expenses under receipt, records it under expense, and that action is undoable", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { admin, inserted } = fakeAdmin();
+    const exp: AssistantWrite = { table: "receipt_expenses", rowId: "e1", action: "insert", before: null, after: { id: "e1", vendor: "Made Up Supply" } };
+    await recordAssistantWrites(admin, "u", "m", "receipt", [exp]);
+    expect(inserted).toHaveLength(0);
+    await recordAssistantWrites(admin, "u", "m", "expense", [exp]);
+    expect(inserted[0][0]).toMatchObject({ table_name: "receipt_expenses", tool_call_id: "m:expense", irreversible_reason: null });
+    const row = { ...inserted[0][0], id: "w1", created_at: new Date().toISOString(), undone_at: null } as never;
+    expect(actionUndoBlocker(groupWritesIntoActions([row])[0])).toBeNull();
+    warn.mockRestore();
   });
 });
 

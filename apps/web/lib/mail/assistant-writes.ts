@@ -26,7 +26,7 @@ export type AssistantWrite = {
 const RUN_WINDOW_MS = 10 * 60 * 1000;
 const TOOL_CALL_ID_MAX = 120;
 
-export type AssistantWritePart = "documents" | "people" | "flags" | "reading" | "client" | "timeline" | "memory" | "deal" | "receipt";
+export type AssistantWritePart = "documents" | "people" | "flags" | "reading" | "client" | "timeline" | "memory" | "deal" | "receipt" | "expense";
 
 const PART_TABLES: Record<AssistantWritePart, readonly AssistantWrite["table"][]> = {
   documents: ["deal_documents", "deal_files"],
@@ -37,7 +37,10 @@ const PART_TABLES: Record<AssistantWritePart, readonly AssistantWrite["table"][]
   timeline: ["contact_activities", "clients"],
   memory: ["client_notes", "contact_tasks"],
   deal: ["pipeline_deals", "transactions"],
-  receipt: ["mail_receipts", "receipt_expenses", "vendor_rules"],
+  receipt: ["mail_receipts", "vendor_rules"],
+  // Its own part so an automatic expense undoes alone: actionUndoBlocker refuses
+  // a whole action when any write in it is irreversible (mail_receipts).
+  expense: ["receipt_expenses"],
 };
 
 /**
@@ -65,6 +68,7 @@ const PART_FEATURE: Record<AssistantWritePart, string> = {
   memory: "mail-understanding",
   deal: "mail-understanding",
   receipt: "mail-understanding",
+  expense: "mail-understanding",
 };
 
 /** The user's latest run of `feature` in the last 10 minutes, or null. */
