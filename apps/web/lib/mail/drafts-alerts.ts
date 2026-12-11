@@ -1,0 +1,495 @@
+/**
+ * Reply drafts and phone alerts for new mail (email assistant part 5, piece 2).
+ *
+ * Per user with an Outlook connection (skipped silently without one), and
+ * only for inbox mail received since the inbox sync began and in the last
+ * 14 days, in this order, stopping at the deadline:
+ *  1. Replied: Andrew's own reply in Sent (same conversation, later) sets
+ *     replied_at and clears that email's reply and unanswered alerts (a sent
+ *     event is deleted; a pending row is cleared without a Graph call).
+ *  2. Drafts: an email that owes a reply gets one Outlook draft (never sent),
+ *     then a reply alert. The row is claimed ('requesting') before Graph is
+ *     asked, so two runs can't both draft, and a claim left by a run that died
+ *     looks in Drafts before creating another.
+ *  3. Unanswered: two business days on with no reply, one more alert (making
+ *     the draft first if it is missing). Such an email gets no reply alert.
+ *  4. Open discrepancy and condition_email flags and 'ask' receipts created
+ *     since ALERTS_START get one alert each.
+ * An alert row is inserted first (the unique key stops duplicates), then the
+ * event is created. At most 30 alerts are sent per user per Atlantic day.
+ * Logs carry ids and status codes only. The runner never throws.
+ */
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { APP_TIME_ZONE, atlanticDayStart, atlanticISODate } from "@agent-runway/core/lib/local-date";
+import type { AssistantAlertKind, AssistantAlertStatus, MailMessage } from "@agent-runway/core/types/database";
+import type { AlertInput, createAlert, deleteAlert } from "@/lib/microsoft/alert-calendar";
+import type { createReplyDraft, findDraftInConversation } from "@/lib/microsoft/mail-client";
+import { normaliseUnderstanding } from "./review-display";
+import {
+  alertAt, displayName, needsDraft, receiptQuestionTitle, replyAlertTitle, unansweredDue, unansweredTitle,
+} from "./reply-rules";
+import type { MailUnderstanding } from "./understanding";
+
+/** Flags and receipt questions created before this never alert. */
+export const ALERTS_START = new Date("2026-12-11T00:00:00Z");
+
+const AR_URL = "https://agentrunway.ca/assistant";
+const FLAG_WHAT = "Agent Runway noticed this in an email. Open the Assistant page to look.";
+const RECEIPT_WHAT = "Agent Runway needs to know if this receipt is for the business.";
+const FLAG_KINDS = ["discrepancy", "condition_email"];
+const MAX_DRAFT_ATTEMPTS = 3;
+const MAX_ALERT_ATTEMPTS = 3;
+const DAILY_ALERT_CAP = 30;
+const DRAFT_BATCH = 10;
+const UNANSWERED_BATCH = 10;
+const OTHER_BATCH = 20;
+const LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
+/** A pending alert younger than this may still be mid-call in another run. */
+const RETRY_AFTER_MS = 2 * 60 * 1000;
+const ROW_LIMIT = 500;
+const CHUNK = 100;
+const LOG = "[drafts-alerts]";
+
+export interface DraftsAlertsDeps {
+  admin: SupabaseClient;
+  now: () => Date;
+  tokenForUser: (userId: string) => Promise<string | null>;
+  graph: {
+    createReplyDraft: typeof createReplyDraft;
+    findDraftInConversation: typeof findDraftInConversation;
+    createAlert: typeof createAlert;
+    deleteAlert: typeof deleteAlert;
+  };
+}
+
+export interface DraftsAlertsResult {
+  drafts: number;
+  alerts: number;
+  cleared: number;
+  errors: number;
+}
+
+type MailRow = Pick<
+  MailMessage,
+  | "id" | "graph_id" | "conversation_id" | "folder" | "from_name" | "from_address" | "subject" | "received_at"
+  | "applied_at" | "understanding" | "draft_state" | "draft_graph_id" | "draft_web_link" | "draft_attempts"
+>;
+const MAIL_COLUMNS =
+  "id, graph_id, conversation_id, folder, from_name, from_address, subject, received_at, " +
+  "applied_at, understanding, draft_state, draft_graph_id, draft_web_link, draft_attempts";
+
+interface AlertRow {
+  id: string;
+  kind: AssistantAlertKind;
+  source_id: string;
+  event_id: string | null;
+  status: AssistantAlertStatus;
+  attempts: number;
+  updated_at: string;
+}
+const ALERT_COLUMNS = "id, kind, source_id, event_id, status, attempts, updated_at";
+
+type Worthy = { m: MailRow; u: MailUnderstanding };
+type Content = Omit<AlertInput, "at">;
+
+interface Ctx {
+  deps: DraftsAlertsDeps;
+  userId: string;
+  token: string;
+  deadlineMs: number;
+  out: DraftsAlertsResult;
+  sentToday: number;
+}
+
+/** A database error as a thrown Error carrying only its code (messages can quote row values). */
+function dbError(label: string, error: { code?: string }): Error {
+  return Object.assign(new Error(`${label} failed`), { status: error.code ?? "db" });
+}
+
+function statusOf(err: unknown): string {
+  const s = (err as { status?: unknown } | null)?.status;
+  return typeof s === "number" || typeof s === "string" ? String(s) : "no status";
+}
+
+function fail(ctx: Ctx, what: string, id: string, err: unknown): void {
+  ctx.out.errors++;
+  console.warn(LOG, what, id, statusOf(err));
+}
+
+const pastDeadline = (ctx: Ctx) => ctx.deps.now().getTime() > ctx.deadlineMs;
+const key = (kind: AssistantAlertKind, id: string) => `${kind}:${id}`;
+const noDashes = (s: string) => s.replace(/[\u2013\u2014]/g, "-");
+
+function chunks<T>(list: T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += CHUNK) out.push(list.slice(i, i + CHUNK));
+  return out;
+}
+
+export async function runDraftsAndAlerts(
+  deps: DraftsAlertsDeps,
+  opts: { deadlineMs?: number } = {},
+): Promise<DraftsAlertsResult> {
+  const out: DraftsAlertsResult = { drafts: 0, alerts: 0, cleared: 0, errors: 0 };
+  const deadlineMs = opts.deadlineMs ?? Number.POSITIVE_INFINITY;
+  try {
+    const { data, error } = await deps.admin.from("mail_sync_state").select("user_id, started_at").eq("folder", "inbox");
+    if (error) throw dbError("mail_sync_state", error);
+    for (const s of (data ?? []) as Array<{ user_id: string; started_at: string }>) {
+      if (deps.now().getTime() > deadlineMs) break;
+      const ctx: Ctx = { deps, userId: s.user_id, token: "", deadlineMs, out, sentToday: 0 };
+      try {
+        const token = await deps.tokenForUser(s.user_id);
+        if (!token) continue;
+        ctx.token = token;
+        await runForUser(ctx, s.started_at);
+      } catch (err) {
+        fail(ctx, "user run failed", s.user_id, err);
+      }
+    }
+  } catch (err) {
+    out.errors++;
+    console.warn(LOG, "run failed", statusOf(err));
+  }
+  return out;
+}
+
+async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
+  const { admin } = ctx.deps;
+  const now = ctx.deps.now();
+
+  const dayStart = atlanticDayStart(atlanticISODate(now)).toISOString();
+  const { data: sentRows, error: capError } = await admin
+    .from("assistant_alerts").select("id")
+    .eq("user_id", ctx.userId).eq("status", "sent").gte("updated_at", dayStart)
+    .limit(DAILY_ALERT_CAP);
+  if (capError) throw dbError("assistant_alerts cap", capError);
+  ctx.sentToday = (sentRows ?? []).length;
+
+  const cutoff = new Date(Math.max(Date.parse(startedAt), now.getTime() - LOOKBACK_MS)).toISOString();
+  const { data, error } = await admin
+    .from("mail_messages").select(MAIL_COLUMNS)
+    .eq("user_id", ctx.userId).eq("folder", "inbox").is("replied_at", null).not("applied_at", "is", null)
+    .gte("received_at", cutoff).order("received_at", { ascending: true }).limit(ROW_LIMIT);
+  if (error) throw dbError("mail_messages", error);
+  const inbox = (data ?? []) as unknown as MailRow[];
+
+  const replied = await findReplied(ctx, inbox, cutoff);
+  await clearReplied(ctx, replied);
+  if (pastDeadline(ctx)) return;
+
+  const worthy: Worthy[] = [];
+  for (const m of inbox) {
+    if (replied.has(m.id)) continue;
+    const u = normaliseUnderstanding(m.understanding);
+    if (u && needsDraft({ folder: m.folder, applied_at: m.applied_at, draft_state: "none", understanding: u })) worthy.push({ m, u });
+  }
+  const alerts = await existingAlerts(ctx, ["reply", "unanswered"], worthy.map((w) => w.m.id));
+  const due = (w: Worthy) => unansweredDue(w.m.received_at, now);
+  await draftsStep(ctx, worthy.filter((w) => !due(w)), alerts);
+  await unansweredStep(ctx, worthy.filter(due), alerts);
+  try {
+    await flagsAndReceipts(ctx);
+  } catch (err) {
+    fail(ctx, "flags and receipts failed", ctx.userId, err);
+  }
+}
+
+/** Inbox ids with Andrew's later reply in the same conversation, to the reply's time. */
+async function findReplied(ctx: Ctx, inbox: MailRow[], cutoff: string): Promise<Map<string, string>> {
+  const convs = [...new Set(inbox.map((m) => m.conversation_id).filter((c): c is string => !!c))];
+  const sentBy = new Map<string, number[]>();
+  for (const part of chunks(convs)) {
+    const { data, error } = await ctx.deps.admin
+      .from("mail_messages").select("conversation_id, received_at")
+      .eq("user_id", ctx.userId).eq("folder", "sent").in("conversation_id", part).gte("received_at", cutoff);
+    if (error) throw dbError("mail_messages sent", error);
+    for (const s of (data ?? []) as Array<{ conversation_id: string; received_at: string }>) {
+      const list = sentBy.get(s.conversation_id) ?? [];
+      list.push(Date.parse(s.received_at));
+      sentBy.set(s.conversation_id, list);
+    }
+  }
+  const replied = new Map<string, string>();
+  for (const m of inbox) {
+    const t = Date.parse(m.received_at);
+    const later = (sentBy.get(m.conversation_id ?? "") ?? []).filter((s) => s > t);
+    if (later.length) replied.set(m.id, new Date(Math.min(...later)).toISOString());
+  }
+  return replied;
+}
+
+/** Clear the replied emails' alerts, then stamp replied_at (left empty to retry when a clear failed). */
+async function clearReplied(ctx: Ctx, replied: Map<string, string>): Promise<void> {
+  if (!replied.size) return;
+  const { admin, graph } = ctx.deps;
+  const alerts = await existingAlerts(ctx, ["reply", "unanswered"], [...replied.keys()]);
+  const notCleared = new Set<string>();
+  for (const a of alerts.values()) {
+    if (a.status !== "pending" && a.status !== "sent") continue;
+    if (pastDeadline(ctx)) return;
+    try {
+      if (a.status === "sent" && a.event_id) await graph.deleteAlert(ctx.token, a.event_id);
+      const { data, error } = await admin
+        .from("assistant_alerts").update({ status: "cleared" })
+        .eq("id", a.id).eq("user_id", ctx.userId).eq("status", a.status).select("id");
+      if (error) throw dbError("assistant_alerts clear", error);
+      if (!data?.length) {
+        notCleared.add(a.source_id);
+        continue;
+      }
+      ctx.out.cleared++;
+    } catch (err) {
+      notCleared.add(a.source_id);
+      fail(ctx, "alert clear failed", a.id, err);
+    }
+  }
+  for (const [id, at] of replied) {
+    if (notCleared.has(id)) continue;
+    const { error } = await admin
+      .from("mail_messages").update({ replied_at: at })
+      .eq("id", id).eq("user_id", ctx.userId).is("replied_at", null);
+    if (error) fail(ctx, "replied_at save failed", id, dbError("mail_messages replied", error));
+  }
+}
+
+async function existingAlerts(ctx: Ctx, kinds: AssistantAlertKind[], ids: string[]): Promise<Map<string, AlertRow>> {
+  const found = new Map<string, AlertRow>();
+  for (const part of chunks(ids)) {
+    const { data, error } = await ctx.deps.admin
+      .from("assistant_alerts").select(ALERT_COLUMNS)
+      .eq("user_id", ctx.userId).in("kind", kinds).in("source_id", part);
+    if (error) throw dbError("assistant_alerts", error);
+    for (const a of (data ?? []) as AlertRow[]) found.set(key(a.kind, a.source_id), a);
+  }
+  return found;
+}
+
+/** No alert row yet, or a pending one that may be tried again now. */
+function alertWanted(ctx: Ctx, a: AlertRow | undefined): boolean {
+  if (!a) return true;
+  if (a.status !== "pending" || a.attempts >= MAX_ALERT_ATTEMPTS) return false;
+  return ctx.deps.now().getTime() - Date.parse(a.updated_at) >= RETRY_AFTER_MS;
+}
+
+const subjectOf = (m: MailRow) => m.subject?.trim() || "no subject";
+const nameOf = (m: MailRow) => displayName(m.from_name, m.from_address);
+const draftFields = (m: MailRow, u: MailUnderstanding): Content => ({
+  title: "",
+  what: "",
+  draftText: u.draftReply ?? undefined,
+  draftWebLink: m.draft_state === "created" ? m.draft_web_link ?? undefined : undefined,
+  arUrl: AR_URL,
+});
+
+/** "Fri 11 Dec", Atlantic. */
+function wroteOn(iso: string): string {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: APP_TIME_ZONE, weekday: "short", day: "numeric", month: "short" })
+    .formatToParts(new Date(iso));
+  const get = (t: string) => (parts.find((p) => p.type === t)?.value ?? "").replace(/\./g, "");
+  return `${get("weekday")} ${get("day")} ${get("month")}`;
+}
+
+async function draftsStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, AlertRow>): Promise<void> {
+  let drafted = 0;
+  for (const { m, u } of rows) {
+    if (pastDeadline(ctx)) return;
+    if (m.draft_state === "none" || m.draft_state === "requesting") {
+      if (drafted >= DRAFT_BATCH) continue;
+      drafted++;
+      const state = await makeDraft(ctx, m, u.draftReply ?? "");
+      if (state !== "created" && state !== "failed") continue;
+    } else if (m.draft_state !== "created" && m.draft_state !== "failed") {
+      continue;
+    }
+    const existing = alerts.get(key("reply", m.id));
+    if (!alertWanted(ctx, existing)) continue;
+    const name = nameOf(m);
+    await raiseAlert(ctx, "reply", m.id, existing, {
+      ...draftFields(m, u),
+      title: replyAlertTitle(name),
+      what: `Email from ${name}: ${subjectOf(m)}`,
+    });
+  }
+}
+
+async function unansweredStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, AlertRow>): Promise<void> {
+  let done = 0;
+  for (const { m, u } of rows) {
+    if (done >= UNANSWERED_BATCH || pastDeadline(ctx)) return;
+    const existing = alerts.get(key("unanswered", m.id));
+    if (!alertWanted(ctx, existing)) continue;
+    done++;
+    if (m.draft_state === "none" || m.draft_state === "requesting") await makeDraft(ctx, m, u.draftReply ?? "");
+    const name = nameOf(m);
+    await raiseAlert(ctx, "unanswered", m.id, existing, {
+      ...draftFields(m, u),
+      title: unansweredTitle(name),
+      what: `${name} wrote on ${wroteOn(m.received_at)}: ${subjectOf(m)}`,
+    });
+  }
+}
+
+/**
+ * Claim the row, then draft. A claim left by a dead run ('requesting') looks
+ * in Drafts first. A Graph refusal (4xx) puts the row back to 'none'; no
+ * answer or a 5xx leaves it 'requesting' so the next run looks first. After
+ * the third try it is 'failed'. Returns the state now stored, or 'lost' when
+ * another run holds the row. Never throws.
+ */
+async function makeDraft(ctx: Ctx, m: MailRow, text: string): Promise<MailRow["draft_state"] | "lost"> {
+  const { admin, graph } = ctx.deps;
+  const stale = m.draft_state === "requesting";
+  const attempts = m.draft_attempts + 1;
+  try {
+    const { data, error } = await admin
+      .from("mail_messages").update({ draft_state: "requesting", draft_attempts: attempts })
+      .eq("id", m.id).eq("user_id", ctx.userId).eq("draft_state", m.draft_state).eq("draft_attempts", m.draft_attempts)
+      .select("id");
+    if (error) throw dbError("mail_messages claim", error);
+    if (!data?.length) return "lost";
+  } catch (err) {
+    fail(ctx, "draft claim failed", m.id, err);
+    return "lost";
+  }
+  Object.assign(m, { draft_state: "requesting", draft_attempts: attempts });
+
+  let draft: { id: string; webLink: string | null } | null = null;
+  try {
+    if (stale && m.conversation_id) draft = await graph.findDraftInConversation(ctx.token, m.conversation_id);
+    if (!draft && attempts > MAX_DRAFT_ATTEMPTS) return await saveDraft(ctx, m, { draft_state: "failed" });
+    if (!draft) {
+      draft = await graph.createReplyDraft(ctx.token, m.graph_id, text);
+      ctx.out.drafts++;
+    }
+  } catch (err) {
+    fail(ctx, "draft failed", m.id, err);
+    const status = (err as { status?: unknown }).status;
+    const refused = typeof status === "number" && status >= 400 && status < 500;
+    if (attempts >= MAX_DRAFT_ATTEMPTS) return saveDraft(ctx, m, { draft_state: "failed" });
+    return refused ? saveDraft(ctx, m, { draft_state: "none" }) : "requesting";
+  }
+  return saveDraft(ctx, m, { draft_state: "created", draft_graph_id: draft.id, draft_web_link: draft.webLink });
+}
+
+async function saveDraft(
+  ctx: Ctx,
+  m: MailRow,
+  patch: Partial<Pick<MailRow, "draft_state" | "draft_graph_id" | "draft_web_link">> & { draft_state: MailRow["draft_state"] },
+): Promise<MailRow["draft_state"]> {
+  Object.assign(m, patch);
+  const { error } = await ctx.deps.admin
+    .from("mail_messages").update(patch)
+    .eq("id", m.id).eq("user_id", ctx.userId).eq("draft_state", "requesting");
+  if (error) fail(ctx, "draft save failed", m.id, dbError("mail_messages draft", error));
+  return patch.draft_state;
+}
+
+/**
+ * Insert the alert row (or claim a pending one for a retry), then create the
+ * event and store its id. A Graph error leaves the row pending; the third
+ * failure marks it failed. Skipped past the daily cap.
+ */
+async function raiseAlert(ctx: Ctx, kind: AssistantAlertKind, sourceId: string, existing: AlertRow | undefined, content: Content): Promise<void> {
+  if (ctx.sentToday >= DAILY_ALERT_CAP || pastDeadline(ctx)) return;
+  const { admin, graph } = ctx.deps;
+  const at = alertAt(ctx.deps.now());
+  let row: AlertRow | undefined;
+  try {
+    const { data, error } = existing
+      ? await admin
+          .from("assistant_alerts").update({ attempts: existing.attempts + 1, alert_at: at.toISOString() })
+          .eq("id", existing.id).eq("user_id", ctx.userId).eq("status", "pending").eq("attempts", existing.attempts)
+          .select(ALERT_COLUMNS)
+      : await admin
+          .from("assistant_alerts")
+          .upsert(
+            { user_id: ctx.userId, kind, source_id: sourceId, alert_at: at.toISOString(), status: "pending", attempts: 1 },
+            { onConflict: "user_id,kind,source_id", ignoreDuplicates: true },
+          )
+          .select(ALERT_COLUMNS);
+    if (error) throw dbError("assistant_alerts write", error);
+    row = (data as AlertRow[] | null)?.[0];
+  } catch (err) {
+    fail(ctx, "alert row failed", sourceId, err);
+    return;
+  }
+  // Another run made or claimed it first: it is theirs.
+  if (!row) return;
+
+  let eventId: string;
+  try {
+    const event = await graph.createAlert(ctx.token, {
+      ...content,
+      title: noDashes(content.title),
+      what: noDashes(content.what),
+      at,
+    });
+    eventId = event.id;
+  } catch (err) {
+    fail(ctx, "alert create failed", row.id, err);
+    if (row.attempts >= MAX_ALERT_ATTEMPTS) {
+      const { error } = await admin
+        .from("assistant_alerts").update({ status: "failed" }).eq("id", row.id).eq("user_id", ctx.userId).eq("status", "pending");
+      if (error) fail(ctx, "alert fail-mark failed", row.id, dbError("assistant_alerts failed", error));
+    }
+    return;
+  }
+  ctx.sentToday++;
+  const { data, error } = await admin
+    .from("assistant_alerts").update({ status: "sent", event_id: eventId })
+    .eq("id", row.id).eq("user_id", ctx.userId).eq("status", "pending").select("id");
+  if (error) {
+    fail(ctx, "alert save failed", row.id, dbError("assistant_alerts sent", error));
+    return;
+  }
+  if (!data?.length) {
+    // Cleared while the event was being made (Andrew replied): take it back.
+    try {
+      await graph.deleteAlert(ctx.token, eventId);
+    } catch (err) {
+      fail(ctx, "alert take-back failed", row.id, err);
+    }
+    return;
+  }
+  ctx.out.alerts++;
+}
+
+async function flagsAndReceipts(ctx: Ctx): Promise<void> {
+  const { admin } = ctx.deps;
+  const since = ALERTS_START.toISOString();
+  const { data: flags, error: flagError } = await admin
+    .from("assistant_flags").select("id, title, created_at")
+    .eq("user_id", ctx.userId).eq("status", "open").in("kind", FLAG_KINDS).gte("created_at", since)
+    .order("created_at", { ascending: true }).limit(ROW_LIMIT);
+  if (flagError) throw dbError("assistant_flags", flagError);
+  const { data: receipts, error: receiptError } = await admin
+    .from("mail_receipts").select("id, vendor, total, created_at")
+    .eq("user_id", ctx.userId).eq("decision", "ask").gte("created_at", since)
+    .order("created_at", { ascending: true }).limit(ROW_LIMIT);
+  if (receiptError) throw dbError("mail_receipts", receiptError);
+
+  const items: Array<{ kind: AssistantAlertKind; id: string; createdAt: string; content: Content }> = [
+    ...((flags ?? []) as Array<{ id: string; title: string; created_at: string }>).map((f) => ({
+      kind: "flag" as const, id: f.id, createdAt: f.created_at,
+      content: { title: f.title, what: FLAG_WHAT, arUrl: AR_URL },
+    })),
+    ...((receipts ?? []) as Array<{ id: string; vendor: string; total: number; created_at: string }>).map((r) => ({
+      kind: "receipt_question" as const, id: r.id, createdAt: r.created_at,
+      content: { title: receiptQuestionTitle(r.vendor, Number(r.total)), what: RECEIPT_WHAT, arUrl: AR_URL },
+    })),
+  ].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+  const existing = new Map([
+    ...(await existingAlerts(ctx, ["flag"], items.filter((i) => i.kind === "flag").map((i) => i.id))),
+    ...(await existingAlerts(ctx, ["receipt_question"], items.filter((i) => i.kind === "receipt_question").map((i) => i.id))),
+  ]);
+  let done = 0;
+  for (const item of items) {
+    if (done >= OTHER_BATCH || pastDeadline(ctx) || ctx.sentToday >= DAILY_ALERT_CAP) return;
+    const prior = existing.get(key(item.kind, item.id));
+    if (!alertWanted(ctx, prior)) continue;
+    done++;
+    await raiseAlert(ctx, item.kind, item.id, prior, item.content);
+  }
+}
