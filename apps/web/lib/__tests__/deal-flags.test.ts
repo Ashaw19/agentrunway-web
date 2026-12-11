@@ -128,6 +128,7 @@ function fakeAdmin(existing: FlagRow[] = []) {
             const q = {
               eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), q),
               in: (c: string, v: unknown[]) => (filters.push((r) => v.includes(r[c])), q),
+              is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), q),
               then: (ok: (v: unknown) => unknown) =>
                 Promise.resolve({ data: stored.filter((r) => filters.every((f) => f(r))), error: null }).then(ok),
             };
@@ -191,6 +192,18 @@ describe("raiseFlags", () => {
     const flags = [...input.flags, { kind: "signing_link" as const, title: "Signed copy", details: {} }];
     expect(await raiseFlags({ admin }, { ...input, flags })).toBe(1);
     expect(stored.filter((r) => r.deal_file_id === "deal-1" && r.kind === "signing_link")).toHaveLength(1);
+  });
+  it("raises a flag with no deal file once per email, apart from the same title on a deal file", async () => {
+    const { admin, stored, upserts } = fakeAdmin([
+      { user_id: "user-1", kind: "unsure_match", deal_file_id: "deal-1", mail_message_id: "mail-uuid-0", title: "Check this match: x" },
+      { user_id: "user-1", kind: "unsure_match", deal_file_id: null, mail_message_id: "mail-uuid-0", title: "Check this match: x" },
+    ]);
+    const flags = [{ kind: "unsure_match" as const, title: "Check this match: x", details: {} }];
+    const noFile = { ...input, dealFileId: null, flags };
+    expect(await raiseFlags({ admin }, noFile)).toBe(1);
+    expect(stored.filter((r) => r.deal_file_id === null && r.mail_message_id === "mail-uuid-1")).toHaveLength(1);
+    expect(await raiseFlags({ admin }, noFile)).toBe(0);
+    expect(upserts()).toBe(1);
   });
   it("never throws", async () => {
     const admin = { from: () => ({ upsert: () => { throw new Error("boom"); } }) } as never;

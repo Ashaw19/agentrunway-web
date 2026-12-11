@@ -154,20 +154,22 @@ const flagKey = (kind: string, title: string) => `${kind}\u0000${title}`;
 /**
  * Inserts the flags, records the new rows, returns how many were new. A flag
  * the deal file already has with the same kind and title (open or dismissed,
- * from any email) is skipped, so the same difference is raised once. Never throws.
+ * from any email) is skipped, so the same difference is raised once. With no
+ * deal file (an unsure match on an email with no deal), the check is the same
+ * kind and title raised from this email with no deal file. Never throws.
  */
 export async function raiseFlags(
   deps: { admin: SupabaseClient },
-  input: { userId: string; dealFileId: string; mailMessageId: string; messageGraphId: string; flags: RaisableFlag[] },
+  input: { userId: string; dealFileId: string | null; mailMessageId: string; messageGraphId: string; flags: RaisableFlag[] },
 ): Promise<number> {
   if (input.flags.length === 0) return 0;
   try {
-    const { data: existing, error: readError } = await deps.admin
-      .from("assistant_flags")
-      .select("kind, title")
-      .eq("user_id", input.userId)
-      .eq("deal_file_id", input.dealFileId)
-      .in("kind", [...new Set(input.flags.map((f) => f.kind))]);
+    const lookup = deps.admin.from("assistant_flags").select("kind, title").eq("user_id", input.userId);
+    const scoped =
+      input.dealFileId === null
+        ? lookup.is("deal_file_id", null).eq("mail_message_id", input.mailMessageId)
+        : lookup.eq("deal_file_id", input.dealFileId);
+    const { data: existing, error: readError } = await scoped.in("kind", [...new Set(input.flags.map((f) => f.kind))]);
     if (readError) {
       console.warn("[deal-flags] lookup failed:", readError.code ?? "", readError.message);
       return 0;

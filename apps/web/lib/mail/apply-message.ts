@@ -1,0 +1,383 @@
+/**
+ * Acting on one understood email: the executor for planApply's plan. Reads
+ * the deal, its open conditions and the vendor rule, asks the planner what to
+ * write, then runs each part in order: client, timeline, memory, deal,
+ * documents, people, flags, receipt.
+ *
+ * A part runs only while the ledger (ai_run_writes) has no row for it, so a
+ * retry never repeats a finished part. Every insert here carries an id made
+ * from the email's Graph id, the part and a number (deterministicId), so a
+ * retry after the row landed but its ledger row did not finds the row and
+ * records it rather than writing a second one. A part's ledger rows are
+ * written only once the whole part is done.
+ *
+ * A write error throws to the caller after the parts before it were recorded.
+ * Documents, people and flags log and swallow their own errors, as in the
+ * deal backfill. Logs carry ids and error codes only, never email content.
+ */
+import { createHash } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { DbClient } from "@agent-runway/core/lib/db-client";
+import { findDealFile, getOrCreateDealFile } from "@agent-runway/core/lib/deal-documents/deal-files";
+import { atlanticISODate } from "@agent-runway/core/lib/local-date";
+import {
+  writeClient,
+  writeContactActivity,
+  writeContactTask,
+  writeDealCloseDate,
+  writeTransactionCloseDate,
+  type WriteOutcome,
+} from "@agent-runway/core/lib/record-writers";
+import type { MailMessage } from "@agent-runway/core/types/database";
+import type { getAttachmentBytes } from "@/lib/microsoft/mail-client";
+import { planApply, unsureMatchFlag, vendorKey, type ApplyPlan, type DealSnapshot } from "./apply-plan";
+import { partRecorded, recordAssistantWrites, type AssistantWrite, type AssistantWritePart } from "./assistant-writes";
+import { raiseFlags, signingDocType, signingFlag, type RaisableFlag } from "./deal-flags";
+import { fileEmailAttachments } from "./file-attachments";
+import { linkPeopleFromEmail } from "./people-from-email";
+import type { DealRef } from "./triage";
+import type { MailUnderstanding } from "./understanding";
+
+/** What the receipt step (apply-receipt.ts) is handed. */
+export interface ApplyReceiptInput {
+  admin: SupabaseClient;
+  graph: { getAttachmentBytes: typeof getAttachmentBytes };
+  accessToken: string;
+  userId: string;
+  message: Pick<MailMessage, "id" | "graph_id" | "received_at" | "attachments">;
+  receipt: NonNullable<MailUnderstanding["receipt"]>;
+  decision: "business" | "personal" | "ask";
+  decidedBy: "assistant" | "vendor_rule";
+}
+
+export interface ApplyMessageDeps {
+  admin: SupabaseClient;
+  graph: { getAttachmentBytes: typeof getAttachmentBytes };
+  accessToken: string;
+  now: () => Date;
+  applyReceipt: (input: ApplyReceiptInput) => Promise<void>;
+}
+
+export interface ApplyMessageInput {
+  userId: string;
+  ownAddresses: string[];
+  message: Pick<MailMessage, "id" | "graph_id" | "folder" | "from_address" | "from_name" | "subject" | "received_at" | "attachments">;
+  understanding: MailUnderstanding;
+}
+
+export interface ApplyMessageResult {
+  /** The parts that ran on this call (recorded or empty parts are left out). */
+  parts: AssistantWritePart[];
+  skipped: boolean;
+}
+
+type Row = Record<string, unknown>;
+type DbError = { code?: string; message?: string } | null;
+
+/**
+ * A uuid made from sha256 of `<graphId>:<part>:<n>`, version 5 and variant
+ * bits set, so the same email's same write always gets the same row id.
+ */
+export function deterministicId(graphId: string, part: string, n: number): string {
+  const h = createHash("sha256").update(`${graphId}:${part}:${n}`).digest("hex");
+  const variant = ((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/** An error that names the part and the database code, never the email. */
+function partError(part: AssistantWritePart, code: string | undefined): Error {
+  return new Error(`[apply-message] ${part} failed: ${code || "refused"}`);
+}
+
+function check(part: AssistantWritePart, error: DbError): void {
+  if (error) throw partError(part, error.code);
+}
+
+function must(part: AssistantWritePart, outcome: WriteOutcome): void {
+  if (!outcome.ok) throw partError(part, outcome.code);
+}
+
+async function readRow(admin: SupabaseClient, part: AssistantWritePart, table: string, userId: string, id: string, columns = "*"): Promise<Row | null> {
+  const { data, error } = await admin.from(table).select(columns).eq("id", id).eq("user_id", userId).maybeSingle();
+  check(part, error as DbError);
+  return (data as Row | null) ?? null;
+}
+
+const CONTACT_DATES = "id, last_contact_at, first_contacted_at";
+const contactDates = (r: Row | null): Row =>
+  ({ id: r?.id ?? null, last_contact_at: r?.last_contact_at ?? null, first_contacted_at: r?.first_contacted_at ?? null });
+
+function atlanticDayOf(iso: string | null | undefined, fallback: Date): string {
+  const t = iso ? Date.parse(iso) : NaN;
+  return atlanticISODate(Number.isFinite(t) ? new Date(t) : fallback);
+}
+
+// ── Reads for the plan ──────────────────────────────────────────────────────
+
+async function loadDeal(admin: SupabaseClient, userId: string, ref: DealRef): Promise<{ snapshot: DealSnapshot; row: Row } | null> {
+  const pipeline = "pipelineDealId" in ref;
+  const { data, error } = await admin
+    .from(pipeline ? "pipeline_deals" : "transactions")
+    .select("*")
+    .eq("id", pipeline ? ref.pipelineDealId : ref.transactionId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw partError("deal", (error as DbError)?.code);
+  const row = data as Row | null;
+  if (!row) return null;
+  const num = (v: unknown) => (v == null ? null : Number(v));
+  const snapshot: DealSnapshot = pipeline
+    ? { kind: "pipeline", id: String(row.id), expectedCloseDate: (row.expected_close_date as string | null) ?? null, estimatedPrice: num(row.estimated_price) }
+    : { kind: "transaction", id: String(row.id), date: (row.date as string | null) ?? null, salePrice: num(row.sale_price) };
+  return { snapshot, row };
+}
+
+async function openConditions(admin: SupabaseClient, userId: string, ref: DealRef): Promise<{ kind: string; label: string }[]> {
+  const file = await findDealFile(admin as unknown as DbClient, userId, ref);
+  if (!file) return [];
+  const { data, error } = await admin
+    .from("deal_conditions")
+    .select("kind, label")
+    .eq("user_id", userId)
+    .eq("deal_file_id", file.id)
+    .eq("status", "open");
+  check("flags", error as DbError);
+  return ((data ?? []) as { kind: string; label: string }[]).map((c) => ({ kind: c.kind, label: c.label }));
+}
+
+async function vendorRule(admin: SupabaseClient, userId: string, vendor: string): Promise<"business" | "personal" | null> {
+  const { data, error } = await admin
+    .from("vendor_rules")
+    .select("decision")
+    .eq("user_id", userId)
+    .eq("vendor_key", vendorKey(vendor))
+    .maybeSingle();
+  check("receipt", error as DbError);
+  const d = (data as { decision?: string } | null)?.decision;
+  return d === "business" || d === "personal" ? d : null;
+}
+
+// ── Run ─────────────────────────────────────────────────────────────────────
+
+export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageInput): Promise<ApplyMessageResult> {
+  const { admin } = deps;
+  const db = admin as unknown as DbClient;
+  const { userId, message, understanding: u } = input;
+  const graphId = message.graph_id;
+  const folder = message.folder === "sent" ? "sent" : "inbox";
+  const base = { folder, subject: message.subject, fromName: message.from_name, understanding: u } as const;
+
+  // Skipping depends on the understanding alone: ask before reading anything.
+  if (planApply({ ...base, deal: null, vendorRule: null, openConditions: [] }).skipAll) return { parts: [], skipped: true };
+
+  const loaded = u.deal.ref ? await loadDeal(admin, userId, u.deal.ref) : null;
+  // A deal that is no longer there gets nothing: no file, no documents.
+  const dealRef: DealRef | null = loaded ? u.deal.ref : null;
+  const plan: ApplyPlan = planApply({
+    ...base,
+    deal: loaded?.snapshot ?? null,
+    vendorRule: u.receipt ? await vendorRule(admin, userId, u.receipt.vendor) : null,
+    openConditions: dealRef ? await openConditions(admin, userId, dealRef) : [],
+  });
+  if (plan.skipAll) return { parts: [], skipped: true };
+
+  const parts: AssistantWritePart[] = [];
+  const todo = async (part: AssistantWritePart, applies: boolean) => applies && !(await partRecorded(admin, userId, graphId, part));
+  const record = (part: AssistantWritePart, writes: AssistantWrite[]) => recordAssistantWrites(admin, userId, graphId, part, writes);
+  const now = deps.now();
+
+  // Client
+  let clientId: string | null = plan.client?.kind === "existing" ? plan.client.id : null;
+  if (plan.client?.kind === "create") {
+    const id = deterministicId(graphId, "client", 0);
+    if (!(await todo("client", true))) {
+      // Made on an earlier run; undone since, it is left alone.
+      clientId = (await readRow(admin, "client", "clients", userId, id, "id")) ? id : null;
+    } else {
+      const c = plan.client;
+      const outcome = await writeClient(
+        db,
+        userId,
+        { name: c.name, ...(c.email ? { email: c.email } : {}), ...(c.phone ? { phone: c.phone } : {}), leadSource: "other" },
+        { id },
+      );
+      if (outcome.duplicateOf) {
+        clientId = outcome.duplicateOf.id;
+      } else {
+        must("client", outcome);
+        clientId = id;
+        const row = await readRow(admin, "client", "clients", userId, id);
+        await record("client", [{ table: "clients", rowId: id, action: "insert", before: null, after: row ?? { id } }]);
+        parts.push("client");
+      }
+    }
+  }
+
+  // Timeline
+  if (plan.timeline && clientId && (await todo("timeline", true))) {
+    const id = deterministicId(graphId, "timeline", 0);
+    const before = contactDates(await readRow(admin, "timeline", "clients", userId, clientId, CONTACT_DATES));
+    must(
+      "timeline",
+      await writeContactActivity(
+        db,
+        userId,
+        { clientId, clientName: "", type: "email", description: plan.timeline.line, activityDate: atlanticDayOf(message.received_at, now) },
+        atlanticISODate(now),
+        { id },
+      ),
+    );
+    const activity = await readRow(admin, "timeline", "contact_activities", userId, id);
+    const after = contactDates(await readRow(admin, "timeline", "clients", userId, clientId, CONTACT_DATES));
+    const writes: AssistantWrite[] = [{ table: "contact_activities", rowId: id, action: "insert", before: null, after: activity ?? { id } }];
+    if (before.last_contact_at !== after.last_contact_at || before.first_contacted_at !== after.first_contacted_at) {
+      writes.push({ table: "clients", rowId: clientId, action: "update", before, after });
+    }
+    await record("timeline", writes);
+    parts.push("timeline");
+  }
+
+  // Memory: notes, then follow-ups
+  if (clientId && (await todo("memory", plan.notes.length + plan.followUps.length > 0))) {
+    const writes: AssistantWrite[] = [];
+    let n = 0;
+    for (const note of plan.notes) {
+      const id = deterministicId(graphId, "memory", n++);
+      const { error } = await admin.from("client_notes").insert({ id, user_id: userId, client_id: clientId, content: note.text.trim() });
+      const e = error as DbError;
+      if (e && e.code !== "23505") throw partError("memory", e.code);
+      const row = await readRow(admin, "memory", "client_notes", userId, id);
+      if (!row) throw partError("memory", e?.code);
+      writes.push({ table: "client_notes", rowId: id, action: "insert", before: null, after: row });
+    }
+    for (const f of plan.followUps) {
+      const id = deterministicId(graphId, "memory", n++);
+      must("memory", await writeContactTask(db, userId, { clientId, title: f.title, dueDate: f.dueDate, priority: "normal" }, { id }));
+      const row = await readRow(admin, "memory", "contact_tasks", userId, id);
+      writes.push({ table: "contact_tasks", rowId: id, action: "insert", before: null, after: row ?? { id } });
+    }
+    await record("memory", writes);
+    parts.push("memory");
+  }
+
+  // Deal: the closing date
+  if (plan.closingDate && loaded && (await todo("deal", true))) {
+    const s = loaded.snapshot;
+    const { date, quote } = plan.closingDate;
+    const table = s.kind === "pipeline" ? "pipeline_deals" : "transactions";
+    must(
+      "deal",
+      s.kind === "pipeline"
+        ? await writeDealCloseDate(db, userId, { dealId: s.id, dealDescription: "", closeDate: date })
+        : await writeTransactionCloseDate(db, userId, { transactionId: s.id, closeDate: date }),
+    );
+    const after = (await readRow(admin, "deal", table, userId, s.id)) ?? { id: s.id };
+    await record("deal", [{ table, rowId: s.id, action: "update", before: loaded.row, after: { ...after, reason: quote } }]);
+    parts.push("deal");
+  }
+
+  // The deal's file, made on first use, as the backfill does.
+  let dealFileId: string | null = null;
+  const ensureDealFile = async (ref: DealRef): Promise<string> => {
+    if (dealFileId) return dealFileId;
+    const existed = !!(await findDealFile(db, userId, ref));
+    const file = await getOrCreateDealFile(db, userId, ref);
+    dealFileId = file.id;
+    if (!existed) {
+      await record("documents", [{ table: "deal_files", rowId: file.id, action: "insert", before: null, after: file as unknown as Row }]);
+    }
+    return dealFileId;
+  };
+
+  // Documents
+  let filedNow: number | null = null;
+  if (dealRef && (await todo("documents", plan.fileDocuments))) {
+    const docs = await fileEmailAttachments(
+      { admin, graph: { getAttachmentBytes: deps.graph.getAttachmentBytes }, accessToken: deps.accessToken },
+      {
+        userId,
+        dealRef,
+        message: { graph_id: graphId, received_at: message.received_at, attachments: message.attachments ?? [] },
+        documents: u.documents ?? [],
+      },
+    );
+    filedNow = docs.filed + docs.duplicates;
+    parts.push("documents");
+  }
+
+  // People
+  if (dealRef && (await todo("people", plan.linkPeople))) {
+    await linkPeopleFromEmail(
+      { admin },
+      {
+        userId,
+        dealFileId: await ensureDealFile(dealRef),
+        ownAddresses: input.ownAddresses,
+        understanding: u,
+        message: { from_address: message.from_address, from_name: message.from_name, graph_id: graphId },
+      },
+    );
+    parts.push("people");
+  }
+
+  // Flags
+  const flags: RaisableFlag[] = [...plan.flags];
+  // A guessed contact linked as a work contact gets the same check-this flag.
+  if (plan.linkPeople && u.confidence.contact === "low" && !flags.some((f) => f.kind === "unsure_match")) {
+    flags.push(unsureMatchFlag(message.subject, u.confidence));
+  }
+  const wantsSigning = !!dealRef && !!u.signingNotice;
+  if ((flags.length > 0 || wantsSigning) && (await todo("flags", true))) {
+    const fileId = dealRef ? await ensureDealFile(dealRef) : null;
+    if (dealRef && fileId) {
+      // A signed copy on file (filed now or on an earlier run) needs no flag.
+      let signing = signingFlag(u, filedNow ?? (await filedFromEmail(admin, userId, fileId, graphId)));
+      // Nor does a signing link for a document type the file already holds.
+      if (signing) {
+        const type = signingDocType(signing.details.documentName);
+        if (type && (await docTypesOnFile(admin, userId, fileId)).has(type)) signing = null;
+      }
+      if (signing) flags.push({ kind: "signing_link", title: signing.title, details: signing.details });
+    }
+    if (flags.length > 0) {
+      await raiseFlags({ admin }, { userId, dealFileId: fileId, mailMessageId: message.id, messageGraphId: graphId, flags });
+      parts.push("flags");
+    }
+  }
+
+  // Receipt
+  if (plan.receipt && u.receipt && (await todo("receipt", true))) {
+    await deps.applyReceipt({
+      admin,
+      graph: deps.graph,
+      accessToken: deps.accessToken,
+      userId,
+      message: { id: message.id, graph_id: graphId, received_at: message.received_at, attachments: message.attachments ?? [] },
+      receipt: u.receipt,
+      decision: plan.receipt.decision,
+      decidedBy: plan.receipt.decidedBy,
+    });
+    parts.push("receipt");
+  }
+
+  return { parts, skipped: false };
+}
+
+/** How many documents on the file came from this email (0 or 1 is enough). */
+async function filedFromEmail(admin: SupabaseClient, userId: string, dealFileId: string, graphId: string): Promise<number> {
+  const { data, error } = await admin
+    .from("deal_documents")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("deal_file_id", dealFileId)
+    .eq("source_message_id", graphId)
+    .limit(1);
+  check("flags", error as DbError);
+  return (data ?? []).length;
+}
+
+async function docTypesOnFile(admin: SupabaseClient, userId: string, dealFileId: string): Promise<Set<string>> {
+  const { data, error } = await admin.from("deal_documents").select("doc_type").eq("user_id", userId).eq("deal_file_id", dealFileId);
+  check("flags", error as DbError);
+  return new Set((data ?? []).map((d) => String((d as { doc_type: string }).doc_type)));
+}

@@ -61,6 +61,15 @@ export function vendorKey(vendor: string): string {
     .join(" ");
 }
 
+/** The flag asking Andrew to check a guessed contact or deal. */
+export function unsureMatchFlag(subject: string | null, confidence: MailUnderstanding["confidence"]): RaisableFlag {
+  return {
+    kind: "unsure_match",
+    title: `Check this match: ${subject?.trim() || "no subject"}`,
+    details: { reason: "low confidence", contact: confidence.contact, deal: confidence.deal },
+  };
+}
+
 const firstWord = (s: string | null | undefined): string | null => s?.trim().split(/\s+/)[0] || null;
 
 export function planApply(ctx: ApplyContext): ApplyPlan {
@@ -137,13 +146,7 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
     }
   }
 
-  if ((contactLow && client) || (dealLow && dealRef)) {
-    flags.push({
-      kind: "unsure_match",
-      title: `Check this match: ${subject}`,
-      details: { reason: "low confidence", contact: u.confidence.contact, deal: u.confidence.deal },
-    });
-  }
+  if ((contactLow && client) || (dealLow && dealRef)) flags.push(unsureMatchFlag(ctx.subject, u.confidence));
 
   if (dealRef && ctx.openConditions.length > 0) {
     for (const f of u.facts) {
