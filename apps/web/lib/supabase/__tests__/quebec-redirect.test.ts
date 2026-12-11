@@ -51,6 +51,11 @@ describe("updateSession", () => {
     expect(res.headers.get("location")).toBeNull();
   });
 
+  it("does not redirect POST /api/connector/tools from Quebec (the connector's data centre)", async () => {
+    const res = await updateSession(req("/api/connector/tools", QC, "POST"));
+    expect(res.headers.get("location")).toBeNull();
+  });
+
   it("still redirects a Quebec page visit to /quebec", async () => {
     const res = await updateSession(req("/"));
     expect(res.headers.get("location")).toContain("/quebec");
