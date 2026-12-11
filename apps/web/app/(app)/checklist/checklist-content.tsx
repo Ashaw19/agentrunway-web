@@ -101,7 +101,7 @@ export function ChecklistContent({
   }
 
   return (
-    <div className="mx-auto w-full max-w-2xl px-4 py-6 sm:px-6 space-y-5">
+    <div className="mx-auto w-full max-w-2xl py-2 sm:px-6 sm:py-6 space-y-5">
       {/* Header */}
       <div className="flex items-start justify-between gap-3">
         <div>

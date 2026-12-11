@@ -272,7 +272,7 @@ export function OpenHouseSetupContent({
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6">
+    <div className="mx-auto max-w-3xl space-y-6 py-2 sm:px-6 sm:py-8">
 
       {/* ── Page header ─────────────────────────────────────────────────── */}
       <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
@@ -342,7 +342,7 @@ export function OpenHouseSetupContent({
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
             <span className="shrink-0 text-sm text-muted-foreground">
               agentrunway.ca/open-house/
             </span>

@@ -214,7 +214,7 @@ export function OpportunityCard({
       )}
 
       {/* ── Actions ───────────────────────────────────────────────────── */}
-      <div className="mt-3 flex items-center gap-2">
+      <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
         {isBuyer ? (
           <Button size="sm" onClick={() => onAdvance(opportunity)} className="gap-1.5">
             Advance Stage

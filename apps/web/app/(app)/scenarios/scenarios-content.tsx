@@ -174,7 +174,7 @@ export function ScenariosContent({ seed }: { seed: ScenarioSeedData }) {
   const gciStep = 5_000;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-6xl space-y-6 py-2 sm:px-6 sm:py-6">
       {/* Header */}
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-800 flex items-center gap-2">

@@ -793,7 +793,7 @@ export default async function Home() {
             TESTIMONIALS (dynamic — only renders when approved reviews exist)
         ════════════════════════════════════════════════════════ */}
         {testimonials && testimonials.length > 0 && (
-          <section className="relative px-6 py-16 sm:px-10" style={{ background: "#010D1F" }}>
+          <section className="relative overflow-x-clip px-6 py-16 sm:px-10" style={{ background: "#010D1F" }}>
             <div className="pointer-events-none absolute left-1/2 top-1/2 h-[500px] w-[500px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-emerald-500/15 blur-[120px]" />
 
             <div className="relative mx-auto max-w-6xl">

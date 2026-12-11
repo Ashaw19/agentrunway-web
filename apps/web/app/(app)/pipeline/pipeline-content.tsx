@@ -330,7 +330,7 @@ export function PipelineContent({ seed }: { seed: PipelineSeedData }) {
       <OpportunitiesSection opportunities={seed.opportunities} />
 
       {/* ── Page Header ─────────────────────────────────────────────── */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Pipeline</h1>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -338,7 +338,7 @@ export function PipelineContent({ seed }: { seed: PipelineSeedData }) {
             probability-weighted GCI forecasting.
           </p>
         </div>
-        <Button onClick={openAddListing} size="sm" className="gap-1.5">
+        <Button onClick={openAddListing} size="sm" className="gap-1.5 self-start sm:self-auto">
           <Plus className="h-4 w-4" />
           Add Listing
         </Button>

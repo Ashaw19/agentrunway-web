@@ -3658,7 +3658,7 @@ export function ClientsContent({
       </CockpitStrip>
 
       {/* ── Tabs ─────────────────────────────────────────────────────────── */}
-      <div className="flex gap-1 border-b border-border/60">
+      <div className="flex gap-1 overflow-x-auto scrollbar-none border-b border-border/60 sm:overflow-visible">
         {(["clients", "crm", "insights", "portfolio", "flight_plans", "pipeline"] as TabId[]).map((t) => {
           const label = t === "clients" ? "Clients" : t === "crm" ? "CRM" : t === "insights" ? "Insights" : t === "portfolio" ? "Portfolio" : t === "flight_plans" ? "Flight Plans" : "Pipeline";
           return (
@@ -3666,7 +3666,7 @@ export function ClientsContent({
               key={t}
               onClick={() => setTab(t)}
               className={cn(
-                "px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors",
+                "shrink-0 whitespace-nowrap px-3 py-2 text-sm font-medium border-b-2 transition-colors sm:-mb-px sm:px-4",
                 tab === t
                   ? "border-primary text-foreground"
                   : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300",

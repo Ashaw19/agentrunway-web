@@ -201,8 +201,8 @@ function OpportunityCard({
     )}>
       {/* Primary badge — gold, the single top opportunity to act on */}
       {isPrimary && (
-        <div className="flex items-center gap-2 -mt-1 mb-1">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F0A800]/15 ring-1 ring-[#F0A800]/35 text-[11px] font-bold text-[#F0A800] uppercase tracking-wider">
+        <div className="flex flex-wrap items-center gap-2 -mt-1 mb-1">
+          <span className="inline-flex shrink-0 items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F0A800]/15 ring-1 ring-[#F0A800]/35 text-[11px] font-bold text-[#F0A800] uppercase tracking-wider">
             <Zap className="h-3 w-3" />
             Start here
           </span>
@@ -214,9 +214,9 @@ function OpportunityCard({
         </div>
       )}
 
-      {/* Top row: icon + label + score */}
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-3 min-w-0 flex-1">
+      {/* Top row: icon + label + score (the score drops below the name on a phone) */}
+      <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+        <div className="flex items-start gap-3 min-w-[11rem] flex-1">
           <span className={cn(
             "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ring-1 shadow-sm",
             isPrimary ? "bg-[#F0A800]/15 ring-[#F0A800]/40" : cn(scoreColors.bg, scoreColors.ring),
@@ -337,7 +337,7 @@ function OpportunityCard({
 
       {/* Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <DropdownMenu onOpenChange={(open) => { if (open) setMenuNow(new Date()); }}>
             <DropdownMenuTrigger asChild>
               <Button
@@ -1123,7 +1123,7 @@ export function FlightControlContent({
       <div className="flex flex-col h-full">
         {/* ── Hero header ────────────────────────────────────────────────── */}
         <div className="shrink-0">
-          <div className="px-6 pt-6 pb-5 space-y-4">
+          <div className="pt-2 pb-5 space-y-4 sm:px-6 sm:pt-6">
             {/* Title row */}
             <div className="flex items-center justify-between gap-4">
               <div>
@@ -1292,7 +1292,7 @@ export function FlightControlContent({
         </div>
 
         {/* ── Tab content ──────────────────────────────────────────────── */}
-        <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="flex-1 overflow-y-auto py-5 sm:px-6">
           {activeTab === "newsletters" ? (
             <NewsletterSection
               initialNewsletters={initialNewsletters}

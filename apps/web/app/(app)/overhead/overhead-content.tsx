@@ -910,7 +910,7 @@ export function OverheadContent({
           {taxResult && settings && (
             <Card className="rounded-xl border-amber-200 bg-white shadow-sm">
               <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-start justify-between gap-3 sm:items-center">
                   <div>
                     <div className="flex items-center gap-1.5">
                       <CardTitle className="text-base">Tax Readiness</CardTitle>
@@ -922,7 +922,7 @@ export function OverheadContent({
                     </CardDescription>
                   </div>
                   <span className={cn(
-                    "rounded-full px-2.5 py-0.5 text-xs font-semibold border",
+                    "shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold border",
                     monthsElapsed <= 3
                       ? "bg-blue-100 text-blue-800 border-blue-200"
                       : monthsElapsed <= 6
@@ -1154,9 +1154,9 @@ export function OverheadContent({
       {corpTaxResult && settings && (
         <Card className="rounded-xl border-violet-200 bg-white shadow-sm">
           <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-start justify-between gap-3 sm:items-center">
               <div className="flex items-center gap-2">
-                <Building2 className="h-4 w-4 text-violet-600" />
+                <Building2 className="h-4 w-4 shrink-0 text-violet-600" />
                 <div>
                   <CardTitle className="text-base">Corporate Tax Estimate</CardTitle>
                   <CardDescription>
@@ -1165,7 +1165,7 @@ export function OverheadContent({
                 </div>
               </div>
               <span className={cn(
-                "rounded-full px-2.5 py-0.5 text-xs font-semibold border",
+                "shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold border",
                 corpTaxResult.taxSavingVsSoleProp >= 0
                   ? "bg-emerald-100 text-emerald-800 border-emerald-200"
                   : "bg-red-100 text-red-800 border-red-200"

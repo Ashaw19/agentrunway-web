@@ -114,7 +114,7 @@ export function PeopleContent({
   }, [contacts, query, role]);
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-5 px-4 py-6 sm:px-6">
+    <div className="mx-auto w-full max-w-3xl space-y-5 py-2 sm:px-6 sm:py-6">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-bold tracking-tight">
