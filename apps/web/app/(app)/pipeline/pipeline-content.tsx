@@ -144,7 +144,7 @@ export function PipelineContent({ seed }: { seed: PipelineSeedData }) {
   );
 
   const sortedItems = useMemo(
-    () => [...result.items].sort((a, b) => b.weightedGCI - a.weightedGCI),
+    () => [...result.items].sort((a, b) => b.estimatedGCI - a.estimatedGCI),
     [result],
   );
 
@@ -348,7 +348,7 @@ export function PipelineContent({ seed }: { seed: PipelineSeedData }) {
       {result.staleDealCount > 0 ? (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-900 dark:bg-amber-950/30 dark:border-amber-800/40 dark:text-amber-200">
           {result.staleDealCount} {result.staleDealCount === 1 ? "deal contributes" : "deals contribute"}{" "}
-          {fmtCurrency(result.staleWeightedGCI)} to the weighted total but{" "}
+          {fmtCurrency(result.staleEstimatedGCI)} to the total but{" "}
           {result.staleDealCount === 1 ? "has" : "have"} no expected close date or {" "}
           a date more than 180 days in the past — review before relying on the headline figure.
         </div>
@@ -357,27 +357,28 @@ export function PipelineContent({ seed }: { seed: PipelineSeedData }) {
       {/* ── Summary Strip ───────────────────────────────────────────── */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
         <SummaryCard
-          label="Total Weighted GCI"
-          value={fmtCurrency(result.totalWeightedGCI)}
+          label="Total GCI"
+          value={fmtCurrency(result.totalEstimatedGCI)}
+          subValue={`${fmtCurrency(result.totalWeightedGCI)} after odds`}
           icon={<TrendingUp className="h-4 w-4 text-cyan-500" />}
           primary
         />
         <SummaryCard
           label="Pipeline Deals"
           value={String(result.dealCount)}
-          subValue={fmtCurrency(result.dealWeightedGCI)}
+          subValue={fmtCurrency(result.dealEstimatedGCI)}
           icon={<Layers className="h-4 w-4 text-cyan-500" />}
         />
         <SummaryCard
           label="Active Listings"
           value={String(result.listingCount)}
-          subValue={fmtCurrency(result.listingWeightedGCI)}
+          subValue={fmtCurrency(result.listingEstimatedGCI)}
           icon={<Home className="h-4 w-4 text-amber-500" />}
         />
         <SummaryCard
           label="Tracked Buyers"
           value={String(result.buyerCount)}
-          subValue={fmtCurrency(result.buyerWeightedGCI)}
+          subValue={fmtCurrency(result.buyerEstimatedGCI)}
           icon={<User className="h-4 w-4 text-teal-500" />}
         />
         {result.accuracy.overallScore != null ? (
@@ -417,7 +418,7 @@ export function PipelineContent({ seed }: { seed: PipelineSeedData }) {
                 <TableHead>Stage</TableHead>
                 <TableHead>Side</TableHead>
                 <TableHead className="text-right">Est. Value</TableHead>
-                <TableHead className="text-right">Weighted GCI</TableHead>
+                <TableHead className="text-right">GCI</TableHead>
                 <TableHead className="text-right">Prob.</TableHead>
                 <TableHead className="text-right">Expected Close</TableHead>
               </TableRow>
@@ -744,7 +745,7 @@ function PipelineRow({
         {fmtCurrency(item.estimatedValue)}
       </TableCell>
       <TableCell className="text-right font-semibold text-foreground tabular-nums">
-        {fmtCurrency(item.weightedGCI)}
+        {fmtCurrency(item.estimatedGCI)}
       </TableCell>
       <TableCell className="text-right text-muted-foreground tabular-nums">
         <span className="inline-flex items-center gap-1.5">

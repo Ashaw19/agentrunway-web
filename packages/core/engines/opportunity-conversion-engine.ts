@@ -69,8 +69,28 @@ export function computeOpportunityWeightedGci(rows: OpportunityRow[]): number {
   return total;
 }
 
+/**
+ * Full GCI (price × commission) of open opportunities, with NO odds applied.
+ * What the Pipeline page shows: Andrew (2026-12-11) "The percentage of a deal
+ * happening shouldn't affect the weighted GCI." Pass `type` for one kind.
+ */
+export function computeOpportunityGci(
+  rows: OpportunityRow[],
+  type?: OpportunityType,
+): number {
+  let total = 0;
+  for (const r of rows) {
+    if (r.status !== "open") continue;
+    if (type && r.opportunity_type !== type) continue;
+    total += (r.estimated_price ?? 0) * (r.estimated_commission_pct ?? 0);
+  }
+  return total;
+}
+
 export interface OpportunityKpis {
   openCount: number;
+  /** Full GCI of open opportunities, no odds (computeOpportunityGci). */
+  openGci: number;
   weightedGci: number;
   conversionRatePct: number | null;
   lossRatePct: number | null;
@@ -120,6 +140,7 @@ export function computeOpportunityKpis(
 
   return {
     openCount,
+    openGci: computeOpportunityGci(rows),
     weightedGci: computeOpportunityWeightedGci(rows),
     conversionRatePct,
     lossRatePct,

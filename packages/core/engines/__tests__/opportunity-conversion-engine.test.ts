@@ -155,3 +155,28 @@ describe("computeOpportunityKpis", () => {
     expect(k.openCount).toBe(2);
   });
 });
+
+import { computeOpportunityGci } from "../opportunity-conversion-engine";
+
+describe("computeOpportunityGci (no odds, Andrew 2026-12-11)", () => {
+  const rows = [
+    row({ id: "a", opportunity_type: "buyer_prospect", estimated_price: 600_000, close_odds_pct: 0.1 }),
+    row({ id: "b", opportunity_type: "buyer_prospect", estimated_price: 250_000, close_odds_pct: 0.9 }),
+    row({ id: "c", opportunity_type: "listing_appointment", estimated_price: 400_000 }),
+    row({ id: "d", opportunity_type: "referral", estimated_price: 500_000, status: "lost" }),
+  ];
+
+  it("sums price × commission for open rows, odds ignored", () => {
+    // 15000 + 6250 + 10000; the lost referral is left out
+    expect(computeOpportunityGci(rows)).toBeCloseTo(31_250, 2);
+  });
+
+  it("filters by type", () => {
+    expect(computeOpportunityGci(rows, "buyer_prospect")).toBeCloseTo(21_250, 2);
+    expect(computeOpportunityGci(rows, "referral")).toBe(0);
+  });
+
+  it("is reported on the KPIs as openGci", () => {
+    expect(computeOpportunityKpis(rows, 90).openGci).toBeCloseTo(31_250, 2);
+  });
+});

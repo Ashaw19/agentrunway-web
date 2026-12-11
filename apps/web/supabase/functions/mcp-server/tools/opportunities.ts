@@ -221,7 +221,9 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
               appointment_date: a.appointment_date ?? atlanticISODate(),
               estimated_list_price: a.estimated_price ?? null,
               estimated_commission_pct: commission,
-              close_odds_pct: odds,
+              // Save the default the tool promises; null fell to the 15%
+              // status default and the pipeline disagreed with the answer.
+              close_odds_pct: odds ?? OPPORTUNITY_DEFAULT_ODDS.listing_appointment,
               expected_close_date: a.expected_close_date ?? null,
               client_id: a.client_id ?? null,
               notes: a.notes ?? null,
@@ -230,7 +232,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
             .select("id")
             .single();
           if (error) throw error;
-          return ok({ created: "listing_appointment", id: data.id, default_odds_pct: Math.round(OPPORTUNITY_DEFAULT_ODDS.listing_appointment * 100) });
+          return ok({ created: "listing_appointment", id: data.id, close_odds_pct_saved: Math.round((odds ?? OPPORTUNITY_DEFAULT_ODDS.listing_appointment) * 100) });
         }
 
         if (a.type === "buyer_prospect") {
@@ -247,7 +249,9 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
               address: "",
               estimated_price: a.estimated_price ?? 0,
               estimated_commission_pct: commission ?? 0.025,
-              probability_override: odds,
+              // Save the 25% default the tool promises. Null fell to the 10%
+              // lead-stage default (Ryan + Brett, 2026-12-11).
+              probability_override: odds ?? OPPORTUNITY_DEFAULT_ODDS.buyer_prospect,
               expected_close_date: a.expected_close_date ?? null,
               client_id: a.client_id,
               notes: a.notes ?? "",
@@ -255,7 +259,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
             .select("id")
             .single();
           if (error) throw error;
-          return ok({ created: "buyer_prospect", id: data.id, pipeline_deal_id: data.id, default_odds_pct: Math.round(OPPORTUNITY_DEFAULT_ODDS.buyer_prospect * 100) });
+          return ok({ created: "buyer_prospect", id: data.id, pipeline_deal_id: data.id, close_odds_pct_saved: Math.round((odds ?? OPPORTUNITY_DEFAULT_ODDS.buyer_prospect) * 100) });
         }
 
         // referral
@@ -276,7 +280,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
           .select("id")
           .single();
         if (error) throw error;
-        return ok({ created: "referral", id: data.id, default_odds_pct: Math.round(OPPORTUNITY_DEFAULT_ODDS.referral * 100) });
+        return ok({ created: "referral", id: data.id, close_odds_pct_saved: Math.round((odds ?? OPPORTUNITY_DEFAULT_ODDS.referral) * 100) });
       },
     },
 

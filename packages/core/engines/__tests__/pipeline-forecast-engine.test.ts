@@ -339,6 +339,25 @@ describe("computePipelineForecast — mixed input", () => {
     expect(result.totalWeightedGCI).toBeCloseTo(14_750, 2);
   });
 
+  it("full GCI totals ignore odds (Andrew 2026-12-11)", () => {
+    // deal 12500 + listing 15000 + buyer 10000, no probability applied
+    expect(result.dealEstimatedGCI).toBeCloseTo(12_500, 2);
+    expect(result.listingEstimatedGCI).toBeCloseTo(15_000, 2);
+    expect(result.buyerEstimatedGCI).toBeCloseTo(10_000, 2);
+    expect(result.referralEstimatedGCI).toBe(0);
+    expect(result.totalEstimatedGCI).toBeCloseTo(37_500, 2);
+  });
+
+  it("changing a deal's odds moves weighted GCI but not full GCI", () => {
+    const sure = computePipelineForecast(emptyInput({
+      pipelineDeals: [{ ...deal, probability_override: 0.9 }],
+      listingAppointments: [listing],
+      buyerClients: [buyer],
+    }));
+    expect(sure.totalEstimatedGCI).toBeCloseTo(result.totalEstimatedGCI, 2);
+    expect(sure.dealWeightedGCI).toBeGreaterThan(result.dealWeightedGCI);
+  });
+
   it("counts each source correctly", () => {
     expect(result.dealCount).toBe(1);
     expect(result.listingCount).toBe(1);
