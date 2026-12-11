@@ -63,7 +63,7 @@ const CLOSING_DATE_WRITERS: ReadonlySet<MailUnderstanding["senderRole"]> = new S
  * Stored work contact roles trusted to move a closing date. Brokerage admin
  * and transaction coordinator both count as the brokerage's admin.
  */
-const TRUSTED_WORK_ROLES: ReadonlySet<string> = new Set([
+export const TRUSTED_WORK_ROLES: ReadonlySet<string> = new Set([
   "lawyer",
   "lender",
   "mortgage_broker",
@@ -73,7 +73,12 @@ const TRUSTED_WORK_ROLES: ReadonlySet<string> = new Set([
 ]);
 
 /** A receipt that names US dollars: never an automatic CAD expense. */
-const USD = /\bUSD\b|\bUS\$|\bU\.S\./i;
+const USD = /\bUSD\b|\bUS\s*\$|\$\s*US\b|\bU\.S\.|\bUS\s+dollars?\b/i;
+
+/** True when the email states a new closing date: only then is the sender's work role looked up. */
+export function statesClosingDateChange(u: MailUnderstanding): boolean {
+  return u.facts.some((f) => f.kind === "closing_date" && f.statesChange);
+}
 
 /** Lower-case, punctuation and company suffixes stripped, spaces collapsed. */
 export function vendorKey(vendor: string): string {
@@ -121,6 +126,9 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
 
   // Client
   let client: ApplyPlan["client"] = null;
+  // A new person whose own email is not the sender's (a lead portal, someone
+  // writing for them) is not the sender: no client, an unsure_match instead.
+  let notSender = false;
   const np = u.contact.newPerson;
   if (u.contact.matchedClientId) {
     client = { kind: "existing", id: u.contact.matchedClientId };
@@ -128,8 +136,10 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
     // The email address is the one the message came from, never one read from
     // the body; the phone only when the new person is that sender.
     const from = ctx.fromAddress?.trim() || null;
-    const sameSender = !!from && !!np.email && np.email.trim().toLowerCase() === from.toLowerCase();
-    client = { kind: "create", name: np.name, email: from, phone: sameSender ? np.phone : null };
+    const npEmail = np.email?.trim().toLowerCase() || null;
+    const sameSender = !!from && !!npEmail && npEmail === from.toLowerCase();
+    if (npEmail && !sameSender) notSender = true;
+    else client = { kind: "create", name: np.name, email: from, phone: sameSender ? np.phone : null };
   }
 
   // Name for lines. Sent mail is from Andrew, so only the new person's name applies there.
@@ -178,7 +188,7 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
 
   // A guessed contact: the client logged on, or the sender linked as a work contact.
   const linkPeople = !!dealRef && !u.contact.matchedClientId && client?.kind !== "create" && inbox;
-  if ((contactLow && (client || linkPeople)) || (dealLow && dealRef)) flags.push(unsureMatchFlag(ctx.subject, u.confidence));
+  if (notSender || (contactLow && (client || linkPeople)) || (dealLow && dealRef)) flags.push(unsureMatchFlag(ctx.subject, u.confidence));
 
   if (dealRef && ctx.openConditions.length > 0) {
     for (const f of u.facts) {

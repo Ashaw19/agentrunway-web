@@ -655,7 +655,9 @@ describe("final review fixes", () => {
     db.failOn("contact_activities", "insert");
     await expect(applyMessage(deps(db), leadMail())).rejects.toThrow(/timeline/);
     expect(db.rows("clients")).toHaveLength(1);
-    expect(db.ledger("client")).toEqual([]);
+    // Recorded anyway (re-review 3), so it is undoable even if every retry fails.
+    expect(db.ledger("client").map((r) => r.action)).toEqual(["insert"]);
+    db.rows("ai_run_writes").splice(0); // and a retry that lost it is handled too
 
     db.clearFailures();
     const out = await applyMessage(deps(db), leadMail());
@@ -767,10 +769,87 @@ describe("final review fixes", () => {
     expect(db.rows("client_notes")).toEqual([]);
   });
 
-  it("M3: the new client gets the sender's address, not one from the body", async () => {
+  it("M3: the new client gets the sender's address", async () => {
     const db = fakeDb();
-    await applyMessage(deps(db), input(lead(), { from_address: "Lead.Form@Example.test" }));
+    const noEmail = u({ ...lead(), contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: { name: "Sam Sample", email: null, phone: "506-555-0100", company: null } } });
+    await applyMessage(deps(db), input(noEmail, { from_address: "Lead.Form@Example.test" }));
     expect(db.rows("clients")[0]).toMatchObject({ email: "Lead.Form@Example.test" });
     expect(db.rows("clients")[0]).not.toHaveProperty("phone");
+  });
+
+  it("re-review 1: a lead whose email is not the sender's makes no client and one unsure_match flag", async () => {
+    const db = fakeDb();
+    await applyMessage(deps(db), input(lead(), { from_address: "leads@portal.example.test" }));
+    expect(db.rows("clients")).toEqual([]);
+    expect(db.rows("contact_activities")).toEqual([]);
+    expect(db.rows("assistant_flags")).toEqual([expect.objectContaining({ kind: "unsure_match", deal_file_id: null })]);
+  });
+
+  it("re-review 2: several contacts on the sender's address: one Andrew entered with a trusted role is enough, in any order", async () => {
+    const made = (id: string) => ({ id: `w-${id}`, user_id: USER, tool_call_id: "graph-earlier:people", tool_name: "emailAssistant", table_name: "work_contacts", row_id: id, action: "insert" });
+    const cases: Array<{ contacts: Row[]; ledger: Row[]; moves: boolean }> = [
+      { contacts: [{ ...LAWYER, id: "wc-a" }, { ...LAWYER, id: "wc-b" }], ledger: [made("wc-a")], moves: true },
+      { contacts: [{ ...LAWYER, id: "wc-b" }, { ...LAWYER, id: "wc-a" }], ledger: [made("wc-a")], moves: true },
+      { contacts: [{ ...LAWYER, id: "wc-a", role: "inspector" }, { ...LAWYER, id: "wc-b" }], ledger: [], moves: true },
+      { contacts: [{ ...LAWYER, id: "wc-a" }, { ...LAWYER, id: "wc-b", role: "inspector" }], ledger: [made("wc-a")], moves: false },
+      { contacts: [{ ...LAWYER, id: "wc-a" }, { ...LAWYER, id: "wc-b" }], ledger: [made("wc-a"), made("wc-b")], moves: false },
+    ];
+    for (const c of cases) {
+      const db = fakeDb({ transactions: [tx()], work_contacts: c.contacts, ai_run_writes: c.ledger });
+      await applyMessage(deps(db), lawyerMail());
+      expect({ contacts: c.contacts.map((x) => x.id), date: db.rows("transactions")[0]!.date }).toEqual({
+        contacts: c.contacts.map((x) => x.id),
+        date: c.moves ? "2026-03-30" : "2026-03-23",
+      });
+    }
+  });
+
+  it("re-review 2: no work contact lookup unless the email states a closing date change", async () => {
+    for (const facts of [[], [{ kind: "closing_date" as const, value: "2026-03-30", quote: "closing on March 30", statesChange: false }]]) {
+      const db = fakeDb({ transactions: [tx()], work_contacts: [LAWYER] });
+      const mail = lawyerMail();
+      mail.understanding = { ...mail.understanding, facts };
+      await applyMessage(deps(db), mail);
+      expect(db.calls.filter((x) => x.table === "work_contacts")).toEqual([]);
+    }
+    const db = fakeDb({ transactions: [tx()], work_contacts: [LAWYER] });
+    await applyMessage(deps(db), lawyerMail());
+    expect(db.calls.filter((x) => x.table === "work_contacts")).toHaveLength(1);
+  });
+
+  it("re-review 3: a created client is recorded even when memory throws, and undoes after a retry", async () => {
+    const db = fakeDb();
+    db.failOn("client_notes", "insert");
+    await expect(applyMessage(deps(db), leadMail())).rejects.toThrow(/memory/);
+    const [w] = db.ledger("client");
+    expect(w).toMatchObject({ table_name: "clients", action: "insert", row_id: clientId });
+    expect(rowMatchesImage("clients", db.rows("clients")[0]!, w.after_image as Row)).toBe(true);
+
+    db.clearFailures();
+    await applyMessage(deps(db), leadMail());
+    expect(db.ledger("client")).toHaveLength(1);
+    for (const part of ["memory", "timeline", "client"]) {
+      expect((await undoAIAction(db.admin as never, USER, `${GRAPH}:${part}`, { now: UNDO_NOW })).status).toBe("undone");
+    }
+    expect(db.rows("clients")).toEqual([]);
+  });
+
+  it("re-review 3: a client recorded before its timeline landed gets the timeline's change recorded under the client part", async () => {
+    const db = fakeDb();
+    db.failOn("contact_activities", "insert");
+    await expect(applyMessage(deps(db), leadMail())).rejects.toThrow(/timeline/);
+    expect(db.ledger("client").map((r) => r.action)).toEqual(["insert"]);
+
+    db.clearFailures();
+    await applyMessage(deps(db), leadMail());
+    // The timeline itself records no client update; the client part carries it.
+    expect(db.ledger("timeline").map((r) => r.table_name)).toEqual(["contact_activities"]);
+    expect(db.ledger("client").map((r) => r.action)).toEqual(["insert", "update"]);
+    expect(actionUndoBlocker(actionOf(db, "client"), UNDO_NOW)).toBeNull();
+    for (const part of ["memory", "timeline", "client"]) {
+      const res = await undoAIAction(db.admin as never, USER, `${GRAPH}:${part}`, { now: UNDO_NOW });
+      expect({ part, status: res.status, message: res.message }).toMatchObject({ part, status: "undone" });
+    }
+    expect(db.rows("clients")).toEqual([]);
   });
 });

@@ -54,6 +54,7 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
       insert: (r: Row | Row[]) => ((op = "insert"), (payload = Array.isArray(r) ? r : [r]), q),
       update: (p: Row) => ((op = "update"), (patch = p), q),
       eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), q),
+      in: (c: string, v: unknown[]) => (filters.push((r) => v.includes(r[c])), q),
       is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), q),
       gte: () => q,
       order: () => q,
@@ -555,5 +556,19 @@ describe("applyReceipt", () => {
       }).input,
     );
     expect(db.rows("receipt_expenses")[0]!.expense_date).toBe("2026-03-09");
+  });
+
+  it("re-review 5: the repeat path never overwrites Andrew's own answer", async () => {
+    const stored = { id: deterministicId(GRAPH, "receipt", 0), user_id: USER, mail_message_id: MAIL_ID, vendor: "Staples Canada", vendor_key: "staples canada", total: 113, hst: null, receipt_date: "2026-03-05", category_key: "office_supplies", decision: "business" };
+    const twin = { id: "hand-1", user_id: USER, vendor: "Staples Canada", expense_date: "2026-03-05", total_amount: 113 };
+    const db = fakeDb({ mail_receipts: [{ ...stored, decided_by: "andrew" }], receipt_expenses: [twin] });
+    await applyReceipt(build(db).input);
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew" });
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+    for (const by of ["assistant", "vendor_rule"]) {
+      const db2 = fakeDb({ mail_receipts: [{ ...stored, decided_by: by }], receipt_expenses: [twin] });
+      await applyReceipt(build(db2).input);
+      expect(db2.rows("mail_receipts")[0]).toMatchObject({ decision: "ask", decided_by: "assistant" });
+    }
   });
 });

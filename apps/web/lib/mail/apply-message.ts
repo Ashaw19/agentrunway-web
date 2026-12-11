@@ -12,7 +12,11 @@
  * A client created by this email is recorded last, after its timeline and
  * memory, from a fresh read: the timeline's trigger changes the client row, and
  * undo compares the whole row. So the timeline part records no client update
- * for it, and undo runs memory, then timeline, then client. Every insert here carries an id made
+ * for it, and undo runs memory, then timeline, then client. If timeline or
+ * memory throws, the client is still recorded (fresh read) before the error
+ * goes on, so it is always undoable; when a retry's timeline then changes it,
+ * that change is added to the client part as an update (undo nets the two
+ * into one created row with the latest image). Every insert here carries an id made
  * from the email's Graph id, the part and a number (deterministicId), so a
  * retry after the row landed but its ledger row did not finds the row and
  * records it rather than writing a second one. A part's ledger rows are
@@ -37,7 +41,7 @@ import {
 } from "@agent-runway/core/lib/record-writers";
 import type { MailMessage } from "@agent-runway/core/types/database";
 import type { getAttachmentBytes } from "@/lib/microsoft/mail-client";
-import { planApply, vendorKey, type ApplyPlan, type DealSnapshot } from "./apply-plan";
+import { TRUSTED_WORK_ROLES, planApply, statesClosingDateChange, vendorKey, type ApplyPlan, type DealSnapshot } from "./apply-plan";
 import { partRecorded, recordAssistantWrites, type AssistantWrite, type AssistantWritePart } from "./assistant-writes";
 import { raiseFlags, signingDocType, signingFlag, type RaisableFlag } from "./deal-flags";
 import { fileEmailAttachments } from "./file-attachments";
@@ -111,29 +115,33 @@ async function readRow(admin: SupabaseClient, part: AssistantWritePart, table: s
 }
 
 /**
- * The role of the stored work contact this address belongs to (the user's
- * own, email matched ignoring case), or null. A contact the email assistant
- * created itself (a ledger insert under emailAssistant) does not count: only
- * people Andrew entered may move a closing date.
+ * The trusted role of a stored work contact this address belongs to (the
+ * user's own, email matched ignoring case), or null. With several contacts on
+ * the address, any one that has a trusted role and that the email assistant
+ * did not create itself (a ledger insert under emailAssistant) is enough:
+ * only people Andrew entered may move a closing date.
  */
 async function senderWorkRole(admin: SupabaseClient, userId: string, fromAddress: string | null): Promise<string | null> {
   const from = fromAddress?.trim().toLowerCase();
   if (!from) return null;
   const { data, error } = await admin.from("work_contacts").select("id, email, role").eq("user_id", userId);
   check("deal", error as DbError);
-  const contact = ((data ?? []) as Row[]).find((c) => typeof c.email === "string" && c.email.trim().toLowerCase() === from);
-  if (!contact) return null;
+  const trusted = ((data ?? []) as Row[]).filter(
+    (c) => typeof c.email === "string" && c.email.trim().toLowerCase() === from && TRUSTED_WORK_ROLES.has(String(c.role ?? "")),
+  );
+  if (trusted.length === 0) return null;
   const { data: made, error: madeError } = await admin
     .from("ai_run_writes")
-    .select("id")
+    .select("row_id")
     .eq("user_id", userId)
     .eq("tool_name", "emailAssistant")
     .eq("table_name", "work_contacts")
-    .eq("row_id", String(contact.id))
     .eq("action", "insert")
-    .limit(1);
+    .in("row_id", trusted.map((c) => String(c.id)));
   check("deal", madeError as DbError);
-  return (made ?? []).length > 0 ? null : String(contact.role ?? "") || null;
+  const madeIds = new Set(((made ?? []) as Row[]).map((r) => String(r.row_id)));
+  const entered = trusted.find((c) => !madeIds.has(String(c.id)));
+  return entered ? String(entered.role) : null;
 }
 
 /** The client's id when the row is there and not archived (in the Hangar), else null. */
@@ -211,8 +219,9 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
   const plan: ApplyPlan = planApply({
     ...base,
     deal: loaded?.snapshot ?? null,
-    // Only inbox mail on a deal can move a closing date.
-    senderWorkRole: loaded && folder === "inbox" ? await senderWorkRole(admin, userId, message.from_address) : null,
+    // Only inbox mail on a deal stating a new closing date can move it.
+    senderWorkRole:
+      loaded && folder === "inbox" && statesClosingDateChange(u) ? await senderWorkRole(admin, userId, message.from_address) : null,
     vendorRule: u.receipt ? await vendorRule(admin, userId, u.receipt.vendor) : null,
     openConditions: dealRef ? await openConditions(admin, userId, dealRef) : [],
   });
@@ -220,7 +229,8 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
 
   const parts: AssistantWritePart[] = [];
   const todo = async (part: AssistantWritePart, applies: boolean) => applies && !(await partRecorded(admin, userId, graphId, part));
-  const record = (part: AssistantWritePart, writes: AssistantWrite[]) => recordAssistantWrites(admin, userId, graphId, part, writes);
+  const record = (part: AssistantWritePart, writes: AssistantWrite[], firstSeq = 0) =>
+    recordAssistantWrites(admin, userId, graphId, part, writes, firstSeq);
   const now = deps.now();
 
   // Client
@@ -253,64 +263,79 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
     }
   }
 
-  // Timeline
-  if (plan.timeline && clientId && (await todo("timeline", true))) {
-    const id = deterministicId(graphId, "timeline", 0);
-    // Full rows, as the Flight Crew ledger records a trigger's parent (undo compares them whole).
-    const before = await readRow(admin, "timeline", "clients", userId, clientId);
-    must(
-      "timeline",
-      await writeContactActivity(
-        db,
-        userId,
-        { clientId, clientName: "", type: "email", description: plan.timeline.line, activityDate: atlanticDayOf(message.received_at, now) },
-        atlanticISODate(now),
-        { id },
-      ),
-    );
-    const activity = await readRow(admin, "timeline", "contact_activities", userId, id);
-    const after = await readRow(admin, "timeline", "clients", userId, clientId);
-    const writes: AssistantWrite[] = [{ table: "contact_activities", rowId: id, action: "insert", before: null, after: activity ?? { id } }];
-    // A client this email created records its row (trigger change included) under "client" instead.
-    if (clientId !== createdClientId && before && after && (before.last_contact_at !== after.last_contact_at || before.first_contacted_at !== after.first_contacted_at)) {
-      writes.push({ table: "clients", rowId: clientId, action: "update", before, after });
-    }
-    await record("timeline", writes);
-    parts.push("timeline");
-  }
-
-  // Memory: notes, then follow-ups
-  if (clientId && (await todo("memory", plan.notes.length + plan.followUps.length > 0))) {
-    const writes: AssistantWrite[] = [];
-    let n = 0;
-    for (const note of plan.notes) {
-      const id = deterministicId(graphId, "memory", n++);
-      const { error } = await admin.from("client_notes").insert({ id, user_id: userId, client_id: clientId, content: note.text.trim() });
-      const e = error as DbError;
-      if (e && e.code !== "23505") throw partError("memory", e.code);
-      const row = await readRow(admin, "memory", "client_notes", userId, id);
-      if (!row) throw partError("memory", e?.code);
-      writes.push({ table: "client_notes", rowId: id, action: "insert", before: null, after: row });
-    }
-    for (const f of plan.followUps) {
-      const id = deterministicId(graphId, "memory", n++);
-      must("memory", await writeContactTask(db, userId, { clientId, title: f.title, dueDate: f.dueDate, priority: "normal" }, { id }));
-      const row = await readRow(admin, "memory", "contact_tasks", userId, id);
-      writes.push({ table: "contact_tasks", rowId: id, action: "insert", before: null, after: row ?? { id } });
-    }
-    await record("memory", writes);
-    parts.push("memory");
-  }
-
-  // The client this email created, recorded now from a fresh read so its
-  // image matches the row after the timeline trigger.
-  if (createdClientId) {
+  // A client this email made (now or on an earlier run): its row, trigger
+  // changes included, is recorded under "client", never under "timeline".
+  const ownClient = !!clientId && clientId === deterministicId(graphId, "client", 0);
+  let clientRecorded = false;
+  const recordCreatedClient = async () => {
+    if (!createdClientId || clientRecorded) return;
+    clientRecorded = true;
+    // A fresh read, so the image matches the row after the timeline trigger.
     const row = await readRow(admin, "client", "clients", userId, createdClientId);
     if (row) {
       await record("client", [{ table: "clients", rowId: createdClientId, action: "insert", before: null, after: row }]);
       parts.push("client");
     }
+  };
+
+  try {
+    // Timeline
+    if (plan.timeline && clientId && (await todo("timeline", true))) {
+      const id = deterministicId(graphId, "timeline", 0);
+      // Full rows, as the Flight Crew ledger records a trigger's parent (undo compares them whole).
+      const before = await readRow(admin, "timeline", "clients", userId, clientId);
+      must(
+        "timeline",
+        await writeContactActivity(
+          db,
+          userId,
+          { clientId, clientName: "", type: "email", description: plan.timeline.line, activityDate: atlanticDayOf(message.received_at, now) },
+          atlanticISODate(now),
+          { id },
+        ),
+      );
+      const activity = await readRow(admin, "timeline", "contact_activities", userId, id);
+      const after = await readRow(admin, "timeline", "clients", userId, clientId);
+      const writes: AssistantWrite[] = [{ table: "contact_activities", rowId: id, action: "insert", before: null, after: activity ?? { id } }];
+      const moved = !!before && !!after && (before.last_contact_at !== after.last_contact_at || before.first_contacted_at !== after.first_contacted_at);
+      if (moved && !ownClient) writes.push({ table: "clients", rowId: clientId, action: "update", before: before!, after: after! });
+      await record("timeline", writes);
+      parts.push("timeline");
+      // Our client, recorded on an earlier run before this timeline landed:
+      // add the change to the client part, so its net image is the live row.
+      if (moved && ownClient && !createdClientId) {
+        await record("client", [{ table: "clients", rowId: clientId, action: "update", before: before!, after: after! }], 1);
+      }
+    }
+
+    // Memory: notes, then follow-ups
+    if (clientId && (await todo("memory", plan.notes.length + plan.followUps.length > 0))) {
+      const writes: AssistantWrite[] = [];
+      let n = 0;
+      for (const note of plan.notes) {
+        const id = deterministicId(graphId, "memory", n++);
+        const { error } = await admin.from("client_notes").insert({ id, user_id: userId, client_id: clientId, content: note.text.trim() });
+        const e = error as DbError;
+        if (e && e.code !== "23505") throw partError("memory", e.code);
+        const row = await readRow(admin, "memory", "client_notes", userId, id);
+        if (!row) throw partError("memory", e?.code);
+        writes.push({ table: "client_notes", rowId: id, action: "insert", before: null, after: row });
+      }
+      for (const f of plan.followUps) {
+        const id = deterministicId(graphId, "memory", n++);
+        must("memory", await writeContactTask(db, userId, { clientId, title: f.title, dueDate: f.dueDate, priority: "normal" }, { id }));
+        const row = await readRow(admin, "memory", "contact_tasks", userId, id);
+        writes.push({ table: "contact_tasks", rowId: id, action: "insert", before: null, after: row ?? { id } });
+      }
+      await record("memory", writes);
+      parts.push("memory");
+    }
+  } catch (err) {
+    // The client stays undoable even when every retry fails.
+    await recordCreatedClient().catch(() => undefined);
+    throw err;
   }
+  await recordCreatedClient();
 
   // Deal: the closing date
   if (plan.closingDate && loaded && (await todo("deal", true))) {

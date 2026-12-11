@@ -44,6 +44,8 @@ export const DAILY_UNDERSTAND_CAP = 300;
 const RETRY_LIMIT = 5;
 /** Attempts at acting on one message before the run stops retrying it. */
 const MAX_APPLY_ATTEMPTS = 3;
+/** The error a message carries while it is being acted on; markApplied clears it. */
+const APPLY_INTERRUPTED = "Interrupted before finishing";
 /** Longest apply error stored. */
 const APPLY_ERROR_MAX = 300;
 /** A row still 'processing' this long after its claim belongs to a dead run. */
@@ -99,7 +101,9 @@ export interface MailSyncDb {
    * goes from `attempts` to `attempts + 1` only WHERE it is still `attempts`
    * and applied_at is null. True when this call moved it, so of two
    * overlapping runs that read the same count only one acts, and a run killed
-   * mid-apply has still used up its attempt.
+   * mid-apply has still used up its attempt. apply_error is set to
+   * "Interrupted before finishing" until markApplied clears it or
+   * markApplyFailed replaces it.
    */
   claimApplyAttempt(id: string, attempts: number): Promise<boolean>;
   /** Acting on the message failed: store a short error (the attempt is already counted). Status stays 'understood'. */
@@ -660,7 +664,8 @@ export function supabaseMailSyncDb(admin: SupabaseClient): MailSyncDb {
     async claimApplyAttempt(id, attempts) {
       const { data, error } = await admin
         .from("mail_messages")
-        .update({ apply_attempts: attempts + 1 })
+        // A placeholder error until it finishes, so a killed run leaves a reason.
+        .update({ apply_attempts: attempts + 1, apply_error: APPLY_INTERRUPTED })
         .eq("id", id)
         .eq("apply_attempts", attempts)
         .is("applied_at", null)

@@ -9,6 +9,7 @@ import type { MailDirectory } from "@/lib/mail/triage";
 import {
   mailSyncOutcome,
   runMailSync,
+  supabaseMailSyncDb,
   type MailSyncConnection,
   type MailSyncDb,
   type NewMailRow,
@@ -120,7 +121,7 @@ class FakeDb implements MailSyncDb {
   async claimApplyAttempt(id: string, attempts: number) {
     const m = this.messages.find((x) => x.id === id)!;
     if (m.applied_at != null || m.apply_attempts !== attempts) return false;
-    m.apply_attempts = attempts + 1;
+    Object.assign(m, { apply_attempts: attempts + 1, apply_error: "Interrupted before finishing" });
     return true;
   }
   async markApplyFailed(id: string, error: string) {
@@ -803,5 +804,51 @@ describe("runMailSync: acting on understood mail", () => {
     const graph2 = fakeGraph({ inbox: [{ messages: [gm("b", { receivedDateTime: "2026-12-11T10:30:00-04:00" })], deltaLink: "d" }], sent: [] }).graph;
     await runMailSync(deps(db2, graph2, okUnderstand, apply));
     expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-review 4: a run killed mid-apply leaves a placeholder error; three of them stop with it", async () => {
+    const db = await dbWithStates();
+    const never = vi.fn(() => new Promise<void>(() => undefined));
+    void runMailSync(deps(db, oneMail().graph, okUnderstand, never as never));
+    await vi.waitFor(() => expect(never).toHaveBeenCalledTimes(1));
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 1, apply_error: "Interrupted before finishing" });
+    for (let i = 2; i <= 3; i++) {
+      void runMailSync(deps(db, fakeGraph({ inbox: [], sent: [] }).graph, okUnderstand, never as never));
+      await vi.waitFor(() => expect(never).toHaveBeenCalledTimes(i));
+    }
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 3, apply_error: "Interrupted before finishing", applied_at: null });
+  });
+
+  it("re-review 4: a finished apply clears the placeholder", async () => {
+    const db = await dbWithStates();
+    await runMailSync(deps(db, oneMail().graph, okUnderstand, vi.fn(async () => undefined) as never));
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 1, apply_error: null, applied_at: NOW.toISOString() });
+  });
+
+  it("re-review 4: the Supabase claim is conditional and sets the placeholder; markApplied clears it", async () => {
+    const seen: Array<{ op: string; payload?: unknown; filters: string[] }> = [];
+    const admin = {
+      from: () => {
+        const entry: { op: string; payload?: unknown; filters: string[] } = { op: "", filters: [] };
+        seen.push(entry);
+        const q: Record<string, unknown> = {
+          update: (p: unknown) => ((entry.op = "update"), (entry.payload = p), q),
+          eq: (c: string, v: unknown) => (entry.filters.push(`${c}=${v}`), q),
+          is: (c: string, v: unknown) => (entry.filters.push(`${c} is ${v}`), q),
+          select: () => q,
+          then: (ok: (v: unknown) => unknown) => Promise.resolve({ data: [{ id: "m1" }], error: null }).then(ok),
+        };
+        return q;
+      },
+    };
+    const db = supabaseMailSyncDb(admin as never);
+    expect(await db.claimApplyAttempt("m1", 2)).toBe(true);
+    expect(seen[0]).toEqual({
+      op: "update",
+      payload: { apply_attempts: 3, apply_error: "Interrupted before finishing" },
+      filters: ["id=m1", "apply_attempts=2", "applied_at is null"],
+    });
+    await db.markApplied("m1", "2026-12-11T15:00:00.000Z");
+    expect(seen[1]!.payload).toEqual({ applied_at: "2026-12-11T15:00:00.000Z", apply_error: null });
   });
 });

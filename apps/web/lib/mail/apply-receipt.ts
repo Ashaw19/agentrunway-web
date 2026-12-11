@@ -259,7 +259,14 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
     const storedKey = String(mr.vendor_key);
     const bill = { key: storedKey, total: storedTotal, day: storedDay, messageId: message.id, receiptId: String(mr.id), expenseId };
     if (await mayAlreadyBeInAR(admin, userId, bill)) {
-      const { error } = await admin.from("mail_receipts").update({ decision: "ask", decided_by: "assistant" }).eq("id", String(mr.id)).eq("user_id", userId);
+      // Only a decision the assistant or a vendor rule made: never Andrew's own answer.
+      const { error } = await admin
+        .from("mail_receipts")
+        .update({ decision: "ask", decided_by: "assistant" })
+        .eq("id", String(mr.id))
+        .eq("user_id", userId)
+        .eq("decision", "business")
+        .in("decided_by", ["assistant", "vendor_rule"]);
       if (error) throw fail("mail_receipts ask", error as DbError);
       return;
     }

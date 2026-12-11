@@ -96,6 +96,8 @@ export async function recordAssistantWrites(
   messageGraphId: string,
   part: AssistantWritePart,
   writes: AssistantWrite[],
+  /** seq of the first write: more than 0 when adding to a part recorded earlier. */
+  firstSeq = 0,
 ): Promise<void> {
   try {
     const allowed = PART_TABLES[part] ?? [];
@@ -113,7 +115,7 @@ export async function recordAssistantWrites(
       tool_call_id: assistantToolCallId(messageGraphId, part),
       tool_name: "emailAssistant",
       source: "other",
-      seq,
+      seq: firstSeq + seq,
       table_name: w.table,
       row_id: String(w.rowId).slice(0, 100),
       action: w.action,

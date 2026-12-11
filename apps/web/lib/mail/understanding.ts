@@ -215,7 +215,7 @@ ${DOC_TYPE_LINES}
 
 Signing notice: fill it only when the email is an e-signature service saying a document was signed or completed.
 
-Receipt: fill it only for a receipt or bill, with the total and HST as printed. Set receiptDate to the date printed on the receipt (YYYY-MM-DD), or null. Set categoryKey to the best fit from these ids, or null:
+Receipt: fill it only for a receipt or bill, with the total and HST as printed. Set receiptDate to the date printed on the receipt (YYYY-MM-DD), or null. If the receipt's date is not beside the total and HST in one quote, set receiptDate to null. Set categoryKey to the best fit from these ids, or null:
 ${CATEGORY_LINES}
 
 Reply:

@@ -478,6 +478,11 @@ describe("stated changes, receipt date and category", () => {
     expect(run({ receipt: receipt({ categoryKey: "made_up" }) }).receipt!.categoryKey).toBeNull();
   });
 
+  it("re-review 6: the prompt says to leave receiptDate null when the date is not in the same quote", () => {
+    const { system } = buildPrompt(msg, candidates, directoryNames);
+    expect(system).toContain("If the receipt's date is not beside the total and HST in one quote, set receiptDate to null.");
+  });
+
   it("the prompt explains statesChange and lists category ids, without dashes", () => {
     const { system } = buildPrompt(msg, candidates, directoryNames);
     expect(system).toContain("statesChange");

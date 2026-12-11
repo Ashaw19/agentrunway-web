@@ -313,14 +313,8 @@ describe("final review fixes", () => {
     expect(planApply(ctx({ fromAddress: "pat@example.test" }, lead({ email: "Pat@Example.TEST", phone: "506-555-0100" }))).client).toEqual({
       kind: "create", name: "Pat Made", email: "pat@example.test", phone: "506-555-0100",
     });
-    expect(planApply(ctx({ fromAddress: "pat@example.test" }, lead({ email: "someone.else@example.test", phone: "506-555-0100" }))).client).toEqual({
-      kind: "create", name: "Pat Made", email: "pat@example.test", phone: null,
-    });
     expect(planApply(ctx({ fromAddress: "pat@example.test" }, lead({ email: null, phone: "506-555-0100" }))).client).toEqual({
       kind: "create", name: "Pat Made", email: "pat@example.test", phone: null,
-    });
-    expect(planApply(ctx({ fromAddress: null }, lead({ email: "pat@example.test", phone: "506-555-0100" }))).client).toEqual({
-      kind: "create", name: "Pat Made", email: null, phone: null,
     });
   });
 
@@ -357,5 +351,38 @@ describe("vendorKey", () => {
   it("normalises", () => {
     expect(vendorKey("Staples Canada Inc.")).toBe(vendorKey("staples canada"));
     expect(vendorKey("Café Ltée")).toBe("café");
+  });
+
+  it("re-review 1: a newPerson whose email is not the sender's is not created; one unsure_match instead", () => {
+    const lead = (email: string | null, over: Partial<MailUnderstanding> = {}) => ({
+      senderRole: "new_lead" as const,
+      deal: { ref: null, evidence: "" },
+      contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: { name: "Pat Made", email, phone: "506-555-0100", company: null } },
+      ...over,
+    });
+    for (const [from, email] of [["leads@portal.example.test", "pat@example.test"], [null, "pat@example.test"]] as const) {
+      const p = planApply(ctx({ fromAddress: from }, lead(email)));
+      expect(p.client).toBeNull();
+      expect(p.timeline).toBeNull();
+      expect(p.flags).toEqual([
+        { kind: "unsure_match", title: "Check this match: Re: 10 Example Court", details: { reason: "low confidence", contact: "high", deal: "high" } },
+      ]);
+    }
+    // With a low-confidence deal too: still one flag.
+    const both = planApply(ctx({ fromAddress: "leads@portal.example.test" }, lead("pat@example.test", { deal: { ref: { pipelineDealId: "d1" }, evidence: "" }, confidence: { contact: "high", deal: "low" } })));
+    expect(both.flags.filter((f) => f.kind === "unsure_match")).toHaveLength(1);
+    // Null or the same address: created as before, no flag.
+    expect(planApply(ctx({ fromAddress: "pat@example.test" }, lead(null))).client).toMatchObject({ kind: "create", email: "pat@example.test", phone: null });
+    expect(planApply(ctx({ fromAddress: "pat@example.test" }, lead("PAT@example.test"))).client).toMatchObject({ kind: "create", phone: "506-555-0100" });
+    expect(planApply(ctx({ fromAddress: "pat@example.test" }, lead("PAT@example.test"))).flags).toEqual([]);
+  });
+
+  it("re-review 7: more ways of writing US dollars ask", () => {
+    const bill = { senderRole: "receipt_or_bill" as const, deal: { ref: null, evidence: "" } };
+    const ask = { decision: "ask", decidedBy: "assistant" };
+    for (const quote of ["total $10.00 US dollars hst $1.30", "total US $10.00 hst $1.30", "total 10.00 $ US hst $1.30", "total USD$10.00 hst $1.30", "TOTAL $10.00 us DOLLARS hst $1.30"]) {
+      expect(planApply(ctx({}, { ...bill, receipt: receipt({ quote }) })).receipt).toEqual(ask);
+    }
+    expect(planApply(ctx({}, { ...bill, receipt: receipt({ quote: "total $10.00 hst $1.30 used" }) })).receipt).toEqual({ decision: "business", decidedBy: "assistant" });
   });
 });
