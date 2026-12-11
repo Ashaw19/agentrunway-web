@@ -3,9 +3,10 @@
  * Graph for each connected account, store it once, mark the mail to skip,
  * then understand the oldest pending messages.
  *
- * Writes go to mail_messages and mail_sync_state only (plus the token
- * refresh the route persists). Nothing here sends mail or touches contacts,
- * clients, deals, transactions, tasks, expenses, drafts or calendars.
+ * Writes go to mail_messages and mail_sync_state, plus whatever `apply` does
+ * for each understood message (the route wires it to applyMessage), plus the
+ * token refresh the route persists. Nothing here sends mail or touches drafts
+ * or calendars.
  *
  * Every dependency is injected so the run can be tested with fakes.
  */
@@ -23,7 +24,8 @@ import {
   type listAttachments as ListAttachments,
 } from "@/lib/microsoft/mail-client";
 import { isKnownSender, matchCandidates, skipReason, type MailDirectory } from "@/lib/mail/triage";
-import type { understandMessage } from "@/lib/mail/understanding";
+import type { MailUnderstanding, understandMessage } from "@/lib/mail/understanding";
+import { normaliseUnderstanding } from "@/lib/mail/review-display";
 import { atlanticDayStart, atlanticISODate } from "@agent-runway/core/lib/local-date";
 
 const FOLDERS: MailFolder[] = ["inbox", "sent"];
@@ -38,6 +40,12 @@ const LOOKUP_CHUNK = 20;
 const DIRECTORY_PAGE = 1000;
 /** Model calls per account per Atlantic day. */
 export const DAILY_UNDERSTAND_CAP = 300;
+/** Understood rows retried per account per run. */
+const RETRY_LIMIT = 5;
+/** Attempts at acting on one message before the run stops retrying it. */
+const MAX_APPLY_ATTEMPTS = 3;
+/** Longest apply error stored. */
+const APPLY_ERROR_MAX = 300;
 /** A row still 'processing' this long after its claim belongs to a dead run. */
 const STALE_CLAIM_MS = 15 * 60_000;
 
@@ -82,8 +90,18 @@ export interface MailSyncDb {
   countClaimedSince(userId: string, since: string): Promise<number>;
   markUnderstood(
     id: string,
-    patch: { understanding: unknown; model: string; understood_at: string },
+    patch: { understanding: unknown; model: string; understood_at: string; applied_at?: string },
   ): Promise<void>;
+  /** The message was acted on. */
+  markApplied(id: string, appliedAt: string): Promise<void>;
+  /** Acting on the message failed: store a short error and the new attempt count. Status stays 'understood'. */
+  markApplyFailed(id: string, error: string, attempts: number): Promise<void>;
+  /**
+   * Understood rows not yet acted on, oldest first: applied_at null,
+   * apply_attempts under 3, and received at or after the sync began for their
+   * folder (mail this run pulled itself, never the deal backfill's).
+   */
+  listUnapplied(userId: string, limit: number): Promise<MailMessage[]>;
   markError(id: string, error: string): Promise<void>;
   loadDirectory(userId: string, now: Date): Promise<MailDirectory>;
 }
@@ -93,6 +111,12 @@ export interface MailSyncDeps {
   now: () => Date;
   graph: { deltaPage: typeof DeltaPage; listAttachments: typeof ListAttachments };
   understand: typeof understandMessage;
+  /** Act on one understood message. Throws when a part fails. */
+  apply: (
+    row: MailMessage,
+    understanding: MailUnderstanding,
+    ctx: { userId: string; ownAddresses: string[]; accessToken: string },
+  ) => Promise<void>;
   tokenFor: (conn: MailSyncConnection) => Promise<string>;
 }
 
@@ -104,6 +128,10 @@ export interface MailSyncResult {
   errors: number;
   /** Connections whose Outlook token could not be had (also counted in errors). */
   tokenFailures: number;
+  /** Messages acted on this run (new and retried). */
+  applied: number;
+  /** Messages whose apply threw this run. Not counted in errors. */
+  applyErrors: number;
   /** Accounts that reached the daily cap of model calls this run. */
   capped: number;
   /** True when the deadline cut the run short; the next run carries on. */
@@ -134,7 +162,7 @@ export async function runMailSync(
 ): Promise<MailSyncResult> {
   const { db } = deps;
   const result: MailSyncResult = {
-    users: 0, stored: 0, skipped: 0, understood: 0, errors: 0, tokenFailures: 0, capped: 0, partial: false,
+    users: 0, stored: 0, skipped: 0, understood: 0, errors: 0, tokenFailures: 0, applied: 0, applyErrors: 0, capped: 0, partial: false,
   };
   let budget = opts.maxUnderstand ?? 25;
   const dailyCap = opts.dailyCap ?? DAILY_UNDERSTAND_CAP;
@@ -186,6 +214,50 @@ export async function runMailSync(
         }
       }
 
+      // Mail pulled by this run's own sync, never the deal backfill's.
+      const startedAt = new Map<MailFolder, string>();
+      for (const folder of FOLDERS) {
+        const st = await db.getSyncState(conn.user_id, folder).catch(() => null);
+        if (st) startedAt.set(folder, st.started_at);
+      }
+      const ctx = { userId: conn.user_id, ownAddresses, accessToken: token };
+      const applyRow = async (row: MailMessage, understanding: MailUnderstanding): Promise<void> => {
+        try {
+          await deps.apply(row, understanding, ctx);
+          await db.markApplied(row.id, deps.now().toISOString());
+          result.applied++;
+        } catch (err) {
+          result.applyErrors++;
+          console.error("[mail-sync] acting on a message failed:", messageOf(err).slice(0, APPLY_ERROR_MAX));
+          await db
+            .markApplyFailed(row.id, messageOf(err).slice(0, APPLY_ERROR_MAX), (row.apply_attempts ?? 0) + 1)
+            .catch((e) => console.error("[mail-sync] saving an apply failure failed:", messageOf(e)));
+        }
+      };
+
+      // Retry understood mail that was not acted on, before taking new mail.
+      if (!pastDeadline()) {
+        try {
+          const unapplied = await db.listUnapplied(conn.user_id, RETRY_LIMIT);
+          for (const row of unapplied) {
+            if (pastDeadline()) break;
+            if ((row.apply_attempts ?? 0) >= MAX_APPLY_ATTEMPTS) continue;
+            const understanding = normaliseUnderstanding(row.understanding);
+            if (!understanding) {
+              result.applyErrors++;
+              await db
+                .markApplyFailed(row.id, "no understanding stored", (row.apply_attempts ?? 0) + 1)
+                .catch(() => undefined);
+              continue;
+            }
+            await applyRow(row, understanding);
+          }
+        } catch (err) {
+          console.error("[mail-sync] retrying unapplied mail failed:", messageOf(err));
+          result.applyErrors++;
+        }
+      }
+
       if (budget > 0 && !pastDeadline()) {
         const now = deps.now();
         const dayStart = atlanticDayStart(atlanticISODate(now)).toISOString();
@@ -224,6 +296,8 @@ export async function runMailSync(
                 understood_at: deps.now().toISOString(),
               });
               result.understood++;
+              const from = startedAt.get(row.folder);
+              if (from && row.received_at >= from) await applyRow(row, understanding);
             } catch (err) {
               result.errors++;
               await db.markError(row.id, messageOf(err));
@@ -555,6 +629,41 @@ export function supabaseMailSyncDb(admin: SupabaseClient): MailSyncDb {
         .update({ status: "understood", error: null, ...patch })
         .eq("id", id);
       fail("mail_messages understood", error);
+    },
+    async markApplied(id, appliedAt) {
+      const { error } = await admin
+        .from("mail_messages")
+        .update({ applied_at: appliedAt, apply_error: null })
+        .eq("id", id);
+      fail("mail_messages applied", error);
+    },
+    async markApplyFailed(id, message, attempts) {
+      const { error } = await admin
+        .from("mail_messages")
+        .update({ apply_error: message.slice(0, APPLY_ERROR_MAX), apply_attempts: attempts })
+        .eq("id", id);
+      fail("mail_messages apply failed", error);
+    },
+    async listUnapplied(userId, limit) {
+      const rows: MailMessage[] = [];
+      for (const folder of FOLDERS) {
+        const state = await this.getSyncState(userId, folder);
+        if (!state) continue;
+        const { data, error } = await admin
+          .from("mail_messages")
+          .select("*")
+          .eq("user_id", userId)
+          .eq("folder", folder)
+          .eq("status", "understood")
+          .is("applied_at", null)
+          .lt("apply_attempts", MAX_APPLY_ATTEMPTS)
+          .gte("received_at", state.started_at)
+          .order("received_at", { ascending: true })
+          .limit(limit);
+        fail("mail_messages unapplied", error);
+        rows.push(...((data ?? []) as MailMessage[]));
+      }
+      return rows.sort((a, b) => a.received_at.localeCompare(b.received_at)).slice(0, limit);
     },
     async markError(id, message) {
       const { error } = await admin

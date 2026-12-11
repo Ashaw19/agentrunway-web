@@ -17,6 +17,8 @@ export interface MailReviewItem {
   status: string;
   skipReason: string | null;
   error: string | null;
+  /** Acting on this email failed three times. */
+  applyFailed: boolean;
   understanding: MailUnderstanding | null;
   /** Display names resolved server-side from the ids in the understanding. */
   names: {
