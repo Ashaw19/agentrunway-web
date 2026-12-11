@@ -12,6 +12,8 @@ import { fileEmailAttachments } from "../mail/file-attachments";
 import { linkPeopleFromEmail } from "../mail/people-from-email";
 import { applyMessage, deterministicId, type ApplyMessageDeps, type ApplyMessageInput } from "../mail/apply-message";
 import type { MailUnderstanding } from "../mail/understanding";
+import { actionUndoBlocker, groupWritesIntoActions, rowMatchesImage } from "@agent-runway/core/lib/ai-activity";
+import type { AiRunWrite } from "@agent-runway/core/types/database";
 
 type Row = Record<string, unknown>;
 type Err = { code?: string; message: string };
@@ -165,6 +167,14 @@ function deps(db: ReturnType<typeof fakeDb>, applyReceipt = vi.fn(async () => un
   };
 }
 
+/** The ledger rows of one part as undo sees them: one action. */
+function actionOf(db: ReturnType<typeof fakeDb>, part: string) {
+  const writes = db.ledger(part).map((r, i) => ({ id: `w-${i}`, created_at: "2026-03-11T15:00:00Z", undone_at: null, ...r })) as unknown as AiRunWrite[];
+  const [action] = groupWritesIntoActions(writes);
+  return action!;
+}
+const UNDO_NOW = new Date("2026-03-11T16:00:00Z");
+
 beforeEach(() => {
   vi.mocked(fileEmailAttachments).mockClear();
   vi.mocked(linkPeopleFromEmail).mockClear();
@@ -201,12 +211,16 @@ describe("applyMessage", () => {
       ["contact_activities", "insert"],
       ["clients", "update"],
     ]);
-    expect(ledger[1].before_image).toEqual({ id: "client-1", last_contact_at: null, first_contacted_at: null });
+    // Full rows, as the Flight Crew ledger records a trigger's parent.
+    expect(ledger[1].before_image).toEqual(CLIENT);
     expect(ledger[1].after_image).toEqual({
-      id: "client-1",
+      ...CLIENT,
       last_contact_at: "2026-03-09T12:00:00.000Z",
       first_contacted_at: "2026-03-09T12:00:00.000Z",
     });
+    // Undo sees the live client unchanged since and offers the timeline action.
+    expect(rowMatchesImage("clients", db.rows("clients")[0]!, ledger[1].after_image as Row)).toBe(true);
+    expect(actionUndoBlocker(actionOf(db, "timeline"), UNDO_NOW)).toBeNull();
   });
 
   it("writes nothing new the second time", async () => {
@@ -325,7 +339,11 @@ describe("applyMessage", () => {
     const [w] = db.ledger("deal");
     expect(w).toMatchObject({ table_name: "transactions", action: "update", row_id: "tx-1" });
     expect(w.before_image).toMatchObject({ date: "2026-03-23" });
-    expect(w.after_image).toMatchObject({ date: "2026-03-30", reason: "closing moved to March 30" });
+    expect(w.after_image).toMatchObject({ date: "2026-03-30" });
+    expect(w.after_image).not.toHaveProperty("reason");
+    // Undo compares the live row with the after image key by key: it must match.
+    expect(rowMatchesImage("transactions", db.rows("transactions")[0]!, w.after_image as Row)).toBe(true);
+    expect(actionUndoBlocker(actionOf(db, "deal"), UNDO_NOW)).toBeNull();
   });
 
   it("a pipeline deal's expected close date moves through writeDealCloseDate", async () => {
@@ -338,7 +356,10 @@ describe("applyMessage", () => {
     });
     await applyMessage(deps(db), input(understanding));
     expect(db.rows("pipeline_deals")[0].expected_close_date).toBe("2026-04-15");
-    expect(db.ledger("deal")[0].after_image).toMatchObject({ expected_close_date: "2026-04-15", reason: "closing April 15" });
+    const [w] = db.ledger("deal");
+    expect(w.before_image).toEqual({ id: "d-1", user_id: USER, expected_close_date: null, estimated_price: 400000 });
+    expect(w.after_image).toEqual({ id: "d-1", user_id: USER, expected_close_date: "2026-04-15", estimated_price: 400000, updated_at: expect.any(String) });
+    expect(rowMatchesImage("pipeline_deals", db.rows("pipeline_deals")[0]!, w.after_image as Row)).toBe(true);
   });
 
   it("a personal email touches no table", async () => {
@@ -507,5 +528,32 @@ describe("applyMessage", () => {
     expect(out.parts).toEqual([]);
     expect(fileEmailAttachments).not.toHaveBeenCalled();
     expect(db.rows("deal_files")).toEqual([]);
+  });
+  it("files documents even when a documents ledger row exists from the deal file alone", async () => {
+    const db = fakeDb({ pipeline_deals: [{ id: "d-1", user_id: USER, expected_close_date: null, estimated_price: null }] });
+    db.rows("ai_run_writes").push({ user_id: USER, tool_call_id: `${GRAPH}:documents`, table_name: "deal_files" });
+    const understanding = u({
+      senderRole: "lawyer",
+      contact: { matchedClientId: null, matchedWorkContactId: "wc-1", newPerson: null },
+      deal: { ref: { pipelineDealId: "d-1" }, evidence: "" },
+      documents: [{ attachmentName: "aps.pdf", docType: "aps" }],
+    });
+    const out = await applyMessage(deps(db), input(understanding));
+    expect(out.parts).toContain("documents");
+    expect(fileEmailAttachments).toHaveBeenCalledTimes(1);
+  });
+
+  it("a matched client deleted or archived since is skipped quietly", async () => {
+    const understanding = u({ personalDetails: [{ detail: "Moving in June", followUpOn: "2026-04-01", quote: "moving in June" }] });
+    const seeds: Record<string, Row[]>[] = [{}, { clients: [{ ...CLIENT, archived_at: "2026-03-01T00:00:00Z" }] }];
+    for (const seed of seeds) {
+      const db = fakeDb(seed);
+      const out = await applyMessage(deps(db), input(understanding));
+      expect(out).toEqual({ parts: [], skipped: false });
+      expect(db.rows("contact_activities")).toEqual([]);
+      expect(db.rows("client_notes")).toEqual([]);
+      expect(db.rows("contact_tasks")).toEqual([]);
+      expect(db.ledger()).toEqual([]);
+    }
   });
 });

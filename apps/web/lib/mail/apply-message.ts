@@ -5,7 +5,8 @@
  * documents, people, flags, receipt.
  *
  * A part runs only while the ledger (ai_run_writes) has no row for it, so a
- * retry never repeats a finished part. Every insert here carries an id made
+ * retry never repeats a finished part. Documents are the exception: filing is
+ * safe to repeat and always runs. Every insert here carries an id made
  * from the email's Graph id, the part and a number (deterministicId), so a
  * retry after the row landed but its ledger row did not finds the row and
  * records it rather than writing a second one. A part's ledger rows are
@@ -30,7 +31,7 @@ import {
 } from "@agent-runway/core/lib/record-writers";
 import type { MailMessage } from "@agent-runway/core/types/database";
 import type { getAttachmentBytes } from "@/lib/microsoft/mail-client";
-import { planApply, unsureMatchFlag, vendorKey, type ApplyPlan, type DealSnapshot } from "./apply-plan";
+import { planApply, vendorKey, type ApplyPlan, type DealSnapshot } from "./apply-plan";
 import { partRecorded, recordAssistantWrites, type AssistantWrite, type AssistantWritePart } from "./assistant-writes";
 import { raiseFlags, signingDocType, signingFlag, type RaisableFlag } from "./deal-flags";
 import { fileEmailAttachments } from "./file-attachments";
@@ -103,9 +104,11 @@ async function readRow(admin: SupabaseClient, part: AssistantWritePart, table: s
   return (data as Row | null) ?? null;
 }
 
-const CONTACT_DATES = "id, last_contact_at, first_contacted_at";
-const contactDates = (r: Row | null): Row =>
-  ({ id: r?.id ?? null, last_contact_at: r?.last_contact_at ?? null, first_contacted_at: r?.first_contacted_at ?? null });
+/** The client's id when the row is there and not archived (in the Hangar), else null. */
+async function liveClient(admin: SupabaseClient, userId: string, id: string): Promise<string | null> {
+  const row = await readRow(admin, "client", "clients", userId, id, "id, archived_at");
+  return row && !row.archived_at ? id : null;
+}
 
 function atlanticDayOf(iso: string | null | undefined, fallback: Date): string {
   const t = iso ? Date.parse(iso) : NaN;
@@ -187,12 +190,13 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
   const now = deps.now();
 
   // Client
-  let clientId: string | null = plan.client?.kind === "existing" ? plan.client.id : null;
+  // A matched client deleted or archived since is left alone: no timeline, no memory.
+  let clientId: string | null = plan.client?.kind === "existing" ? await liveClient(admin, userId, plan.client.id) : null;
   if (plan.client?.kind === "create") {
     const id = deterministicId(graphId, "client", 0);
     if (!(await todo("client", true))) {
-      // Made on an earlier run; undone since, it is left alone.
-      clientId = (await readRow(admin, "client", "clients", userId, id, "id")) ? id : null;
+      // Made on an earlier run; undone or archived since, it is left alone.
+      clientId = await liveClient(admin, userId, id);
     } else {
       const c = plan.client;
       const outcome = await writeClient(
@@ -216,7 +220,8 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
   // Timeline
   if (plan.timeline && clientId && (await todo("timeline", true))) {
     const id = deterministicId(graphId, "timeline", 0);
-    const before = contactDates(await readRow(admin, "timeline", "clients", userId, clientId, CONTACT_DATES));
+    // Full rows, as the Flight Crew ledger records a trigger's parent (undo compares them whole).
+    const before = await readRow(admin, "timeline", "clients", userId, clientId);
     must(
       "timeline",
       await writeContactActivity(
@@ -228,9 +233,9 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
       ),
     );
     const activity = await readRow(admin, "timeline", "contact_activities", userId, id);
-    const after = contactDates(await readRow(admin, "timeline", "clients", userId, clientId, CONTACT_DATES));
+    const after = await readRow(admin, "timeline", "clients", userId, clientId);
     const writes: AssistantWrite[] = [{ table: "contact_activities", rowId: id, action: "insert", before: null, after: activity ?? { id } }];
-    if (before.last_contact_at !== after.last_contact_at || before.first_contacted_at !== after.first_contacted_at) {
+    if (before && after && (before.last_contact_at !== after.last_contact_at || before.first_contacted_at !== after.first_contacted_at)) {
       writes.push({ table: "clients", rowId: clientId, action: "update", before, after });
     }
     await record("timeline", writes);
@@ -263,7 +268,7 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
   // Deal: the closing date
   if (plan.closingDate && loaded && (await todo("deal", true))) {
     const s = loaded.snapshot;
-    const { date, quote } = plan.closingDate;
+    const { date } = plan.closingDate;
     const table = s.kind === "pipeline" ? "pipeline_deals" : "transactions";
     must(
       "deal",
@@ -271,8 +276,10 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
         ? await writeDealCloseDate(db, userId, { dealId: s.id, dealDescription: "", closeDate: date })
         : await writeTransactionCloseDate(db, userId, { transactionId: s.id, closeDate: date }),
     );
+    // Plain full rows: undo compares the live row with the after image key by key.
+    // The quote stays in the stored understanding, which the tool_call_id leads back to.
     const after = (await readRow(admin, "deal", table, userId, s.id)) ?? { id: s.id };
-    await record("deal", [{ table, rowId: s.id, action: "update", before: loaded.row, after: { ...after, reason: quote } }]);
+    await record("deal", [{ table, rowId: s.id, action: "update", before: loaded.row, after }]);
     parts.push("deal");
   }
 
@@ -291,7 +298,9 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
 
   // Documents
   let filedNow: number | null = null;
-  if (dealRef && (await todo("documents", plan.fileDocuments))) {
+  // Not gated by the ledger: a deal file made for people or flags records under
+  // "documents" too, and filing again is safe (content hash, names already filed).
+  if (dealRef && plan.fileDocuments) {
     const docs = await fileEmailAttachments(
       { admin, graph: { getAttachmentBytes: deps.graph.getAttachmentBytes }, accessToken: deps.accessToken },
       {
@@ -322,10 +331,6 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
 
   // Flags
   const flags: RaisableFlag[] = [...plan.flags];
-  // A guessed contact linked as a work contact gets the same check-this flag.
-  if (plan.linkPeople && u.confidence.contact === "low" && !flags.some((f) => f.kind === "unsure_match")) {
-    flags.push(unsureMatchFlag(message.subject, u.confidence));
-  }
   const wantsSigning = !!dealRef && !!u.signingNotice;
   if ((flags.length > 0 || wantsSigning) && (await todo("flags", true))) {
     const fileId = dealRef ? await ensureDealFile(dealRef) : null;

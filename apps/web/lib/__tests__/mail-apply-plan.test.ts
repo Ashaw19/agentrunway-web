@@ -203,6 +203,17 @@ describe("planApply", () => {
 });
 
 describe("review fixes", () => {
+  it("linking a guessed sender as a work contact raises one unsure_match", () => {
+    const guess = { matchedClientId: null, matchedWorkContactId: null, newPerson: { name: "Lee Lawyer", email: null, phone: null, company: null } };
+    const p = planApply(ctx({}, { contact: guess, confidence: { contact: "low", deal: "high" } }));
+    expect(p.linkPeople).toBe(true);
+    expect(p.flags).toEqual([
+      { kind: "unsure_match", title: "Check this match: Re: 10 Example Court", details: { reason: "low confidence", contact: "low", deal: "high" } },
+    ]);
+    const both = planApply(ctx({}, { contact: guess, confidence: { contact: "low", deal: "low" } }));
+    expect(both.flags.filter((f) => f.kind === "unsure_match")).toHaveLength(1);
+    expect(planApply(ctx({}, { contact: guess })).flags).toEqual([]);
+  });
   it("low deal confidence suppresses price and date discrepancy flags", () => {
     const p = planApply(ctx({}, {
       confidence: { contact: "high", deal: "low" },

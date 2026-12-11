@@ -146,7 +146,9 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
     }
   }
 
-  if ((contactLow && client) || (dealLow && dealRef)) flags.push(unsureMatchFlag(ctx.subject, u.confidence));
+  // A guessed contact: the client logged on, or the sender linked as a work contact.
+  const linkPeople = !!dealRef && !u.contact.matchedClientId && client?.kind !== "create" && inbox;
+  if ((contactLow && (client || linkPeople)) || (dealLow && dealRef)) flags.push(unsureMatchFlag(ctx.subject, u.confidence));
 
   if (dealRef && ctx.openConditions.length > 0) {
     for (const f of u.facts) {
@@ -182,7 +184,7 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
     closingDate,
     flags,
     fileDocuments: !!dealRef && u.documents.length > 0,
-    linkPeople: !!dealRef && !u.contact.matchedClientId && client?.kind !== "create" && inbox,
+    linkPeople,
     receipt,
   };
 }
