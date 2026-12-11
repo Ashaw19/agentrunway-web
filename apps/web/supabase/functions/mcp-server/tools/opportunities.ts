@@ -160,7 +160,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
     {
       name: "create_opportunity",
       description:
-        "Logs a new pre-transactional opportunity. type='listing_appointment' inserts a listing appointment (name=property address, appointment_date used). type='buyer_prospect' inserts a buyer-side pipeline deal at stage 'lead' (client_id REQUIRED). type='referral' inserts a referral lead (name=referred person; referrer_name and referral_type optional). Odds and commission accept a percentage (e.g. 60 for 60%) or a fraction (0.6). Defaults when omitted: listing 40% / buyer 25% / referral 20% odds; 2.5% commission.",
+        "Logs a new pre-transactional opportunity. type='listing_appointment' inserts a listing appointment (name=property address, appointment_date used). type='buyer_prospect' adds a buyer-side potential deal to the pipeline at stage 'lead' (client_id REQUIRED). type='referral' inserts a referral lead (name=referred person; referrer_name and referral_type optional). Odds and commission accept a percentage (e.g. 60 for 60%) or a fraction (0.6). Defaults when omitted: listing 40% / buyer 25% / referral 20% odds; 2.5% commission.",
       inputSchema: {
         type: "object",
         properties: {
@@ -295,7 +295,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
     {
       name: "promote_opportunity",
       description:
-        "Promotes a listing appointment or a referral into the pipeline as a potential deal (still not a deal: nothing has closed) via an atomic RPC. Listing appointment → seller-side pipeline deal at stage 'showing'. Referral → either a new listing appointment OR a buyer-side pipeline deal (target REQUIRED for referral). NOTE: buyer prospects are NOT promoted here — they are already potential deals in the pipeline; use advance_buyer_prospect_stage to move them forward.",
+        "Promotes a listing appointment or a referral into the pipeline as a potential deal (still not a deal: nothing has closed) via an atomic RPC. Listing appointment → a seller-side potential deal at stage 'showing'. Referral → either a new listing appointment OR a buyer-side potential deal (target REQUIRED for referral). NOTE: buyer prospects are NOT promoted here — they are already potential deals in the pipeline; use advance_buyer_prospect_stage to move them forward.",
       inputSchema: {
         type: "object",
         properties: {

@@ -28,26 +28,65 @@ import { createAgentTools, describeApproval } from "@/lib/ai/tools";
 import { UNDO_FINGERPRINT_ARG, undoApprovalCard } from "@/lib/ai/undo-approval";
 import type { UndoClient } from "@agent-runway/core/lib/ai-undo";
 
-/** Tools the connector already has natively (same job, its own name). */
-export const BRIDGE_EXCLUDED: ReadonlySet<string> = new Set([
-  "logMileage",
-  "startLogbookPeriod",
-  "recordOdometerReading",
-  "logbookStatus",
-  "recordConsent",
-  "withdrawConsent",
-  "listConsentLapsing",
-  "skipSuggestedClient",
-  "snoozeSuggestedClient",
-  "stopSuggestingClient",
-  "captureNote",
-  "getNextUp",
-  "listImportReviewLines",
-  "draftLineCategories",
-  "explainImportLine",
-  "matchReceiptToLine",
-  "confirmImportLines",
-]);
+/**
+ * Flight Crew tools the connector already has natively (same job, its own
+ * name), with the connector's name for each. They are left out of the bridge,
+ * and a bridged description that names one points at the connector's tool.
+ */
+export const NATIVE_EQUIVALENT: Readonly<Record<string, string>> = {
+  logMileage: "log_mileage",
+  startLogbookPeriod: "start_logbook_period",
+  recordOdometerReading: "record_odometer_reading",
+  logbookStatus: "get_logbook_status",
+  recordConsent: "record_consent",
+  withdrawConsent: "withdraw_consent",
+  listConsentLapsing: "list_consent_lapsing",
+  skipSuggestedClient: "skip_suggested_client",
+  snoozeSuggestedClient: "snooze_suggested_client",
+  stopSuggestingClient: "stop_suggesting_client",
+  captureNote: "capture_note",
+  getNextUp: "get_next_up",
+  listImportReviewLines: "list_import_review_lines",
+  draftLineCategories: "draft_line_categories",
+  explainImportLine: "explain_import_line",
+  matchReceiptToLine: "match_receipt_to_line",
+  confirmImportLines: "confirm_import_lines",
+  // The same report, toolCallIds included.
+  getAIActivity: "get_ai_activity",
+  // create_opportunity adds a listing appointment with the default odds.
+  addListingAppointment: "create_opportunity",
+};
+
+export const BRIDGE_EXCLUDED: ReadonlySet<string> = new Set(Object.keys(NATIVE_EQUIVALENT));
+
+/**
+ * Where a bridged tool and a connector tool overlap without doing the same
+ * job, which to use when: appended to the bridged description (Flight Crew's
+ * own descriptions don't name connector tools).
+ */
+export const BRIDGE_NOTES: Readonly<Record<string, string>> = {
+  getClientSummary: "Fuller than get_client_detail: adds open Checklist items, relationships and closed-deal history.",
+  searchClients: "Finds a client's id by name; get_clients lists clients by flight status.",
+  searchClientsByFilter: "get_clients also filters by flight status and name.",
+  searchTransactions: "Finds one closed deal's id; get_transactions lists a year's closed deals and get_transaction_summary totals them.",
+  searchPipelineDeals: "Finds one potential deal's id; get_pipeline lists the whole pipeline with full GCI and odds.",
+  searchPipelineByStage: "get_pipeline lists the whole pipeline with full GCI and odds; get_pipeline_forecast totals it by close year.",
+  createPipelineDeal: "For a new lead (a listing appointment, a buyer prospect or a referral) use create_opportunity; this adds a potential deal at a later stage.",
+  getExpenseBreakdown: "For year-to-date totals that match the dashboard, use get_expenses.",
+  searchExpenses: "For year-to-date totals that match the dashboard, use get_expenses.",
+  searchMileageLogs: "For the year's business km and vehicle business-use share, use get_mileage_summary.",
+  getQuickStats: "For the dashboard's own figures use get_dashboard_kpis; for the year-end projection use get_forecast.",
+  getPerformanceSummary: "For the dashboard's own figures use get_dashboard_kpis.",
+  updateUserSettings: "get_user_settings reads the current settings first.",
+};
+
+/** A Flight Crew description, its excluded tools renamed to the connector's, plus any note. */
+export function bridgeDescription(name: string, description: string): string {
+  let out = description;
+  for (const [fc, native] of Object.entries(NATIVE_EQUIVALENT)) out = out.replace(new RegExp(`\\b${fc}\\b`, "g"), native);
+  const note = BRIDGE_NOTES[name];
+  return note ? `${out} ${note}` : out;
+}
 
 /** Name starts that mark a tool as only reading. */
 const READ_PREFIXES = ["search", "get", "list", "explain", "logbookStatus", "compare"];
@@ -169,8 +208,8 @@ export async function listBridgeTools(tools: ToolSet): Promise<BridgeToolInfo[]>
     out.push({
       name,
       description: confirmable
-        ? `${def.description ?? name} Asks for Andrew's OK first: the first call changes nothing and answers with what will happen and a confirmToken. Show him that, and call again with the same arguments plus the token only if he says yes.`
-        : def.description ?? name,
+        ? `${bridgeDescription(name, def.description ?? name)} Asks for Andrew's OK first: the first call changes nothing and answers with what will happen and a confirmToken. Show him that, and call again with the same arguments plus the token only if he says yes.`
+        : bridgeDescription(name, def.description ?? name),
       inputSchema: schema,
       readOnly: isReadOnlyTool(name),
       destructive: isDestructiveTool(name),

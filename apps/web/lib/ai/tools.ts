@@ -304,7 +304,7 @@ export const APPROVAL_DESCRIPTIONS: Record<string, (args: Record<string, unknown
     `Link referral: ${args.referrerName ?? "referrer"} → ${args.referredName ?? "referred"}`,
   // Pipeline
   createPipelineDeal: (args) =>
-    `Add pipeline deal: ${args.address ?? "new property"}${args.clientName ? ` for ${args.clientName}` : ""}`,
+    `Add potential deal: ${args.address ?? "new property"}${args.clientName ? ` for ${args.clientName}` : ""}`,
   updatePipelineDealStage: (args) =>
     `Move ${args.dealDescription ?? "deal"} to ${args.stage}${args.address ? ` (${args.address})` : ""}`,
   updatePipelineDealCloseDate: (args) =>
@@ -723,9 +723,9 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
       },
     }),
 
-    // ── SEARCH: Find pipeline deals ───────────────────────────────────────────
+    // ── SEARCH: Find potential deals ───────────────────────────────────────────
     searchPipelineDeals: tool({
-      description: "Search for pipeline deals by address or client name to find their ID before taking action. Always search first when the user mentions a specific deal.",
+      description: "Search for potential deals by address or client name to find their ID before taking action. Always search first when the user mentions a specific potential deal.",
       inputSchema: z.object({
         query: z.string().describe("The property address or client name to search for"),
       }),
@@ -739,13 +739,13 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
             .limit(5);
 
           if (error) return `Search failed: ${error.message}`;
-          if (!data || data.length === 0) return `No pipeline deals found matching "${query}". Ask the user to confirm the address or client name.`;
+          if (!data || data.length === 0) return `No potential deals found matching "${query}". Ask the user to confirm the address or client name.`;
 
           return data.map((d: { id: string; address: string; client_name: string; stage: string; estimated_price: number; expected_close_date: string | null }) =>
             `${d.address} — ${d.client_name} (ID: ${d.id}, Stage: ${d.stage}, Price: $${Number(d.estimated_price).toLocaleString()}, Close: ${d.expected_close_date ?? "not set"})`
           ).join("\n");
         } catch {
-          return "Pipeline deal search temporarily unavailable.";
+          return "Potential deal search temporarily unavailable.";
         }
       },
     }),
@@ -814,7 +814,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── CREATE PIPELINE DEAL ──────────────────────────────────────────────────
     createPipelineDeal: tool({
-      description: "Create a new pipeline deal (active or prospective listing/purchase). Use this when the agent mentions a new property they're working on. If the client already exists, pass their clientId to link it. Always searchClients first if a client name is mentioned.",
+      description: "Create a new potential deal (active or prospective listing/purchase). Use this when the agent mentions a new property they're working on. If the client already exists, pass their clientId to link it. Always searchClients first if a client name is mentioned.",
       inputSchema: z.object({
         address: z.string().describe("Property address (e.g. '44 Main Street, Saint John')"),
         clientName: z.string().describe("Client name associated with this deal"),
@@ -857,7 +857,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
             .select("id")
             .single();
 
-          if (error) return `Failed to create pipeline deal: ${error.message}`;
+          if (error) return `Failed to create potential deal: ${error.message}`;
 
           const gci = estimatedPrice * commissionDecimal;
 
@@ -867,7 +867,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           if (!clientId) missing.push("linked CRM client");
           if (!notes) missing.push("deal notes");
 
-          let result = `✓ Pipeline deal created — ${address} (${clientName}, ${side} side), $${estimatedPrice.toLocaleString()} list price, ~$${gci.toLocaleString()} GCI, stage: ${stage ?? "lead"}. Deal ID: ${data.id}`;
+          let result = `✓ Potential deal created — ${address} (${clientName}, ${side} side), $${estimatedPrice.toLocaleString()} list price, ~$${gci.toLocaleString()} GCI, stage: ${stage ?? "lead"}. ID: ${data.id}`;
 
           if (missing.length > 0) {
             result += `\n\nMISSING_FIELDS: ${missing.join(", ")}. Direct the agent to /pipeline to fill in remaining details.`;
@@ -875,7 +875,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return result;
         } catch {
-          return "Failed to create pipeline deal. Please try again.";
+          return "Failed to create potential deal. Please try again.";
         }
       },
     }),
@@ -1071,7 +1071,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── UPDATE PIPELINE DEAL STAGE ────────────────────────────────────────────
     updatePipelineDealStage: tool({
-      description: "Update the stage of a pipeline deal. Stages: lead → showing → offer → conditional → firm → closed.",
+      description: "Update the stage of a potential deal. Stages: lead → showing → offer → conditional → firm → closed.",
       inputSchema: z.object({
         dealId: z.string().uuid().describe("The deal UUID from searchPipelineDeals"),
         dealDescription: z.string().describe("Brief deal description for confirmation (e.g. '123 Elm St — Johnson')"),
@@ -1085,14 +1085,14 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${dealDescription} moved to ${stage} stage.`;
         } catch {
-          return "Failed to update pipeline deal stage. Please try again.";
+          return "Failed to update potential deal stage. Please try again.";
         }
       },
     }),
 
     // ── UPDATE PIPELINE DEAL PROBABILITY ─────────────────────────────────────
     updatePipelineDealProbability: tool({
-      description: "Set a custom probability override on a pipeline deal (0–100%). This overrides the default stage-based probability in the weighted pipeline calculation.",
+      description: "Set a custom probability override on a potential deal (0–100%). This overrides the default stage-based probability in the weighted pipeline calculation.",
       inputSchema: z.object({
         dealId: z.string().uuid().describe("The deal UUID from searchPipelineDeals"),
         dealDescription: z.string().describe("Brief deal description for confirmation"),
@@ -1118,7 +1118,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── UPDATE PIPELINE DEAL CLOSE DATE ──────────────────────────────────────
     updatePipelineDealCloseDate: tool({
-      description: "Update the expected close date on a pipeline deal.",
+      description: "Update the expected close date on a potential deal.",
       inputSchema: z.object({
         dealId: z.string().uuid().describe("The deal UUID from searchPipelineDeals"),
         dealDescription: z.string().describe("Brief deal description for confirmation"),
@@ -1311,7 +1311,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── REMOVE PIPELINE DEAL ─────────────────────────────────────────────────
     removePipelineDeal: tool({
-      description: "Delete a pipeline deal that fell through or was entered by mistake. This permanently removes the deal. Always confirm with the agent before calling this tool.",
+      description: "Delete a potential deal that fell through or was entered by mistake. This permanently removes the potential deal. Always confirm with the agent before calling this tool.",
       inputSchema: z.object({
         dealId: z.string().uuid().describe("The deal UUID from searchPipelineDeals"),
         dealDescription: z.string().describe("Brief description for confirmation (e.g. '44 Main St — John Smith')"),
@@ -1326,16 +1326,16 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           if (error) return `Failed to remove deal: ${error.message}`;
 
-          return `✓ Pipeline deal removed — ${dealDescription}. This will no longer appear in your pipeline or forecasts.`;
+          return `✓ Potential deal removed — ${dealDescription}. This will no longer appear in your pipeline or forecasts.`;
         } catch {
-          return "Failed to remove pipeline deal. Please try again.";
+          return "Failed to remove potential deal. Please try again.";
         }
       },
     }),
 
     // ── UPDATE PIPELINE DEAL DETAILS ─────────────────────────────────────────
     updatePipelineDealDetails: tool({
-      description: "Update multiple fields on a pipeline deal at once — address, client name, side, commission rate, or notes. Only pass the fields that need updating. For stage, probability, close date, or estimated price, use the dedicated tools instead.",
+      description: "Update multiple fields on a potential deal at once — address, client name, side, commission rate, or notes. Only pass the fields that need updating. For stage, probability, close date, or estimated price, use the dedicated tools instead.",
       inputSchema: z.object({
         dealId: z.string().uuid().describe("The deal UUID from searchPipelineDeals"),
         dealDescription: z.string().describe("Brief deal description for confirmation"),
@@ -1371,7 +1371,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${dealDescription} updated: ${changed.join(", ")}.`;
         } catch {
-          return "Failed to update pipeline deal. Please try again.";
+          return "Failed to update potential deal. Please try again.";
         }
       },
     }),
@@ -1423,7 +1423,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── UPDATE PIPELINE DEAL VALUE (confirm required) ─────────────────────────
     updatePipelineDealValue: tool({
-      description: "Update the estimated sale price of a pipeline deal. Gated by the approval card — just call the tool when the agent describes a price change.",
+      description: "Update the estimated sale price of a potential deal. Gated by the approval card — just call the tool when the agent describes a price change.",
       inputSchema: z.object({
         dealId: z.string().uuid().describe("The deal UUID from searchPipelineDeals"),
         dealDescription: z.string().describe("Brief deal description for the approval card"),
@@ -1442,7 +1442,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${dealDescription} estimated price updated to $${estimatedPrice.toLocaleString()}.`;
         } catch {
-          return "Failed to update pipeline deal value. Please try again.";
+          return "Failed to update potential deal value. Please try again.";
         }
       },
     }),
@@ -1822,7 +1822,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── GET CLIENT SUMMARY (read-only power tool) ─────────────────────────
     getClientSummary: tool({
-      description: "Get a comprehensive summary of a client — their profile details, recent activities, open tasks, pipeline deals, relationships, and deal history. Use this when the agent says 'tell me about [name]' or 'what do we know about [name]'. Always searchClients first to get the ID.",
+      description: "Get a comprehensive summary of a client — their profile details, recent activities, open tasks, potential deals, relationships, and deal history. Use this when the agent says 'tell me about [name]' or 'what do we know about [name]'. Always searchClients first to get the ID.",
       inputSchema: z.object({
         clientId: z.string().uuid().describe("The client UUID from searchClients"),
         clientName: z.string().describe("Client name for the summary header"),
@@ -1887,10 +1887,10 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
             tasks.forEach((t: any) => parts.push(`  "${t.title}", due ${t.due_date}${t.priority === "high" ? " ⚡" : ""}`));
           }
 
-          // Pipeline deals
+          // Potential deals
           const deals = dealsRes.data ?? [];
           if (deals.length > 0) {
-            parts.push(`\nPipeline Deals (${deals.length}):`);
+            parts.push(`\nPotential Deals (${deals.length}):`);
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             deals.forEach((d: any) => parts.push(`  ${d.address} — ${d.side} side, ${d.stage} stage, $${Number(d.estimated_price).toLocaleString()}${d.expected_close_date ? `, close: ${d.expected_close_date}` : ""}`));
           }
@@ -2341,7 +2341,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           if (error) return `Failed to create listing appointment: ${error.message}`;
 
           const priceStr = estimatedListPrice ? ` (estimated $${estimatedListPrice.toLocaleString()})` : "";
-          return `✓ Listing appointment scheduled — ${propertyAddress}${priceStr} with ${clientName} on ${appointmentDate}. Once the listing is secured, create a pipeline deal from **Pipeline** (/pipeline) to track it through to close.`;
+          return `✓ Listing appointment scheduled — ${propertyAddress}${priceStr} with ${clientName} on ${appointmentDate}. Once the listing is secured, create a potential deal from **Pipeline** (/pipeline) to track it through to close.`;
         } catch {
           return "Failed to create listing appointment. Please try again.";
         }
@@ -3152,7 +3152,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           // Pipeline
           if (newDeals.length > 0) {
-            sections.push(`📋 **New Pipeline Deals**: ${newDeals.length} added — $${pipelineValue.toFixed(2)} total value`);
+            sections.push(`📋 **New Potential Deals**: ${newDeals.length} added — $${pipelineValue.toFixed(2)} total value`);
           }
 
           // Expenses
@@ -3666,9 +3666,9 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
       },
     }),
 
-    // ── SEARCH: Pipeline deals by stage ───────────────────────────────────────
+    // ── SEARCH: Potential deals by stage ───────────────────────────────────────
     searchPipelineByStage: tool({
-      description: "Search pipeline deals filtered by stage. Use when the user asks 'show me all conditional deals', 'what's in the offer stage?', or 'how many leads do I have?'.",
+      description: "Search potential deals filtered by stage. Use when the user asks 'show me all conditional deals', 'what's in the offer stage?', or 'how many leads do I have?'.",
       inputSchema: z.object({
         stage: z.enum([...PIPELINE_STAGES]).optional().describe("Filter by stage (lead/showing/offer/conditional/firm/closed)"),
         side: z.enum([...TRANSACTION_SIDES]).optional().describe("Filter by buyer/seller/both"),
@@ -3689,7 +3689,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           if (error) return `Search failed: ${error.message}`;
           if (!data || data.length === 0) {
             const filters = [stage && `stage=${stage}`, side && `side=${side}`].filter(Boolean).join(", ");
-            return `No pipeline deals found${filters ? ` matching ${filters}` : ""}.`;
+            return `No potential deals found${filters ? ` matching ${filters}` : ""}.`;
           }
 
           const totalValue = data.reduce((s: number, d: { estimated_price: number }) => s + Number(d.estimated_price || 0), 0);
@@ -3751,11 +3751,11 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
               return `You have **${count ?? 0} archived clients** in the Hangar.`;
             }
             case "pipeline_count": {
-              // ACTIVE only — this said "active pipeline deals" while counting
+              // ACTIVE only — this said "active potential deals" while counting
               // every deal ever, including closed and lost (#258).
               const { count, error } = await supabase.from("pipeline_deals").select("id", { count: "exact", head: true }).eq("user_id", userId).in("stage", ACTIVE_PIPELINE_STAGES as unknown as string[]);
               if (error) return `Query failed: ${error.message}`;
-              return `You have **${count ?? 0} active pipeline deals**.`;
+              return `You have **${count ?? 0} active potential deals**.`;
             }
             case "pipeline_value": {
               const { data, error } = await supabase.from("pipeline_deals").select("estimated_price").eq("user_id", userId).in("stage", ACTIVE_PIPELINE_STAGES as unknown as string[]);
