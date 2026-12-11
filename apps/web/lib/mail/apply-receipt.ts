@@ -27,7 +27,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { atlanticISODate } from "@agent-runway/core/lib/local-date";
 import { receiptExpenseRow } from "@agent-runway/core/lib/write-rows";
-import type { MailAttachmentMeta } from "@agent-runway/core/types/database";
+import type { MailAttachmentMeta, MailMessage } from "@agent-runway/core/types/database";
 import { vendorKey } from "./apply-plan";
 import { deterministicId, type ApplyReceiptInput } from "./apply-message";
 import { partRecorded, recordAssistantWrites } from "./assistant-writes";
@@ -96,13 +96,15 @@ async function readOne(admin: SupabaseClient, step: string, table: string, userI
 }
 
 /** Stores the receipt attachment; returns its path, or null on any failure (logged without content). */
-async function storeAttachment(input: ApplyReceiptInput, expenseId: string): Promise<string | null> {
+async function storeAttachment(input: ReceiptExpenseInput, expenseId: string): Promise<string | null> {
   const att = pickAttachment(input.message.attachments);
   if (!att) return null;
   const type = mimeOf(att.contentType);
   const path = `${input.userId}/${expenseId}.${EXT_BY_TYPE[type]}`;
   try {
-    const { bytes } = await input.graph.getAttachmentBytes(input.accessToken, input.message.graph_id, att.id);
+    const accessToken = await input.accessToken();
+    if (!accessToken) return null;
+    const { bytes } = await input.graph.getAttachmentBytes(accessToken, input.message.graph_id, att.id);
     if (bytes.length > MAX_RECEIPT_BYTES) return null;
     const { error } = await input.admin.storage
       .from("receipts")
@@ -133,13 +135,28 @@ function usableReceiptDate(date: unknown, receivedDay: string): string | null {
 /**
  * True when this bill may already be in AR, so a business expense would count
  * it twice. Our own rows (this email's receipt and expense) never count.
+ * With holdBackOn "same_bill" only an expense on the same day with the same
+ * total counts (from any vendor: a statement line names vendors its own way);
+ * the softer signs (a recurring entry, the same vendor and total within 35
+ * days) are left out.
  */
 async function mayAlreadyBeInAR(
   admin: SupabaseClient,
   userId: string,
   bill: { key: string; total: number; day: string; messageId: string; receiptId: string; expenseId: string },
+  holdBackOn: ReceiptExpenseInput["holdBackOn"] = "any_sign",
 ): Promise<boolean> {
   const near = (day: unknown) => typeof day === "string" && Math.abs(daysBetween(bill.day, day.slice(0, 10))) <= SAME_BILL_DAYS;
+
+  if (holdBackOn === "same_bill") {
+    const { data, error } = await admin
+      .from("receipt_expenses")
+      .select("id, expense_date")
+      .eq("user_id", userId)
+      .eq("total_amount", bill.total);
+    if (error) throw fail("expense duplicate check", error as DbError);
+    return ((data as Row[] | null) ?? []).some((r) => r.id !== bill.expenseId && String(r.expense_date ?? "").slice(0, 10) === bill.day);
+  }
 
   const { data: recurring, error: recurringError } = await admin
     .from("recurring_expenses")
@@ -175,6 +192,98 @@ async function mayAlreadyBeInAR(
     if (near(day)) return true;
   }
   return false;
+}
+
+export interface ReceiptExpenseInput {
+  admin: SupabaseClient;
+  userId: string;
+  graph: ApplyReceiptInput["graph"];
+  /** The Outlook token for the attachment; null makes the expense without it. */
+  accessToken: () => Promise<string | null>;
+  /** The receipt's email (user-scoped): its Graph id makes the expense id and the ledger key. */
+  message: Pick<MailMessage, "id" | "graph_id" | "received_at" | "attachments">;
+  /** The stored mail_receipts row; its category_key is the expense's category. */
+  receipt: Row;
+  /**
+   * Which signs that the bill may already be in AR hold the expense back.
+   * "any_sign" (the assistant's or a vendor rule's decision): any of them.
+   * "same_bill" (Andrew's own "Business"): only an expense already in AR on
+   * the same day with the same total, a true duplicate; for a recurring entry
+   * or the same vendor and total within 35 days his answer wins.
+   */
+  holdBackOn: "any_sign" | "same_bill";
+}
+
+export type ReceiptExpenseStatus =
+  /** The expense was inserted now. */
+  | "made"
+  /** The expense was already there (an earlier run or answer). */
+  | "exists"
+  /** Recorded earlier and gone now: Andrew undid it. Left undone. */
+  | "undone"
+  /** The stored row has no total or no category. */
+  | "incomplete"
+  /** The bill may already be in AR (see holdBackOn): no expense. */
+  | "held";
+
+/**
+ * The expense for a business receipt, one per email: deterministic id
+ * (`expense`/0 from the Graph id), HST only as printed, notes "From email",
+ * never source or statement_line_id, the attachment in the receipts bucket,
+ * re-read after the insert, recorded under the part "expense" so it undoes
+ * alone, and linked back onto mail_receipts.expense_id. Used by applyReceipt
+ * and by Andrew's answer to a receipt question (receipt-answer.ts).
+ */
+export async function createReceiptExpense(input: ReceiptExpenseInput): Promise<{ status: ReceiptExpenseStatus; expenseId: string }> {
+  const { admin, userId, message, receipt: mr } = input;
+  const expenseId = deterministicId(message.graph_id, "expense", 0);
+  const receivedDay = atlanticISODate(new Date(Date.parse(message.received_at)));
+  let status: ReceiptExpenseStatus = "exists";
+
+  const expenseRecorded = await partRecorded(admin, userId, message.graph_id, "expense");
+  let expense = await readOne(admin, "expense read", "receipt_expenses", userId, { id: expenseId });
+  if (!expense) {
+    // Recorded on an earlier run and gone now: Andrew undid it. Leave it undone.
+    if (expenseRecorded) return { status: "undone", expenseId };
+    const storedTotal = Number(mr.total);
+    if (!(storedTotal > 0) || !mr.category_key) return { status: "incomplete", expenseId };
+    const storedTax = mr.hst == null ? null : Number(mr.hst);
+    const storedDay = usableReceiptDate(mr.receipt_date, receivedDay) ?? receivedDay;
+    const storedKey = String(mr.vendor_key);
+    const bill = { key: storedKey, total: storedTotal, day: storedDay, messageId: message.id, receiptId: String(mr.id), expenseId };
+    if (await mayAlreadyBeInAR(admin, userId, bill, input.holdBackOn)) return { status: "held", expenseId };
+
+    const path = await storeAttachment(input, expenseId);
+    const row = receiptExpenseRow({
+      id: expenseId,
+      user_id: userId,
+      vendor: String(mr.vendor),
+      expense_date: storedDay,
+      total_amount: storedTotal,
+      tax_amount: storedTax,
+      category_key: String(mr.category_key),
+      notes: "From email",
+    });
+    if (path) row.receipt_path = path;
+    const { data, error } = await admin.from("receipt_expenses").insert(row).select("*").single();
+    if (error && !isUniqueViolation(error as DbError)) throw fail("expense insert", error as DbError);
+    // Re-read: a statement-line trigger may have changed the row on insert.
+    expense = (await readOne(admin, "expense read", "receipt_expenses", userId, { id: expenseId })) ?? (data as Row | null);
+    if (!expense) throw fail("expense read", null);
+    status = "made";
+  }
+
+  if (!expenseRecorded) {
+    await recordAssistantWrites(admin, userId, message.graph_id, "expense", [
+      { table: "receipt_expenses", rowId: expenseId, action: "insert", before: null, after: expense },
+    ]);
+  }
+
+  if (mr.expense_id !== expenseId) {
+    const { error } = await admin.from("mail_receipts").update({ expense_id: expenseId }).eq("id", String(mr.id)).eq("user_id", userId);
+    if (error) throw fail("mail_receipts link", error as DbError);
+  }
+  return { status, expenseId };
 }
 
 export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
@@ -247,57 +356,24 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
   // ── the expense (only for what the stored row decided) ──
   if (mr.decision !== "business") return;
 
-  const expenseRecorded = await partRecorded(admin, userId, message.graph_id, "expense");
-  let expense = await readOne(admin, "expense read", "receipt_expenses", userId, { id: expenseId });
-  if (!expense) {
-    // Recorded on an earlier run and gone now: Andrew undid it. Leave it undone.
-    if (expenseRecorded) return;
-    const storedTotal = Number(mr.total);
-    if (!(storedTotal > 0) || !mr.category_key) return;
-    const storedTax = mr.hst == null ? null : Number(mr.hst);
-    const storedDay = usableReceiptDate(mr.receipt_date, receivedDay) ?? receivedDay;
-    const storedKey = String(mr.vendor_key);
-    const bill = { key: storedKey, total: storedTotal, day: storedDay, messageId: message.id, receiptId: String(mr.id), expenseId };
-    if (await mayAlreadyBeInAR(admin, userId, bill)) {
-      // Only a decision the assistant or a vendor rule made: never Andrew's own answer.
-      const { error } = await admin
-        .from("mail_receipts")
-        .update({ decision: "ask", decided_by: "assistant" })
-        .eq("id", String(mr.id))
-        .eq("user_id", userId)
-        .eq("decision", "business")
-        .in("decided_by", ["assistant", "vendor_rule"]);
-      if (error) throw fail("mail_receipts ask", error as DbError);
-      return;
-    }
-
-    const path = await storeAttachment(input, expenseId);
-    const row = receiptExpenseRow({
-      id: expenseId,
-      user_id: userId,
-      vendor: String(mr.vendor),
-      expense_date: storedDay,
-      total_amount: storedTotal,
-      tax_amount: storedTax,
-      category_key: String(mr.category_key),
-      notes: "From email",
-    });
-    if (path) row.receipt_path = path;
-    const { data, error } = await admin.from("receipt_expenses").insert(row).select("*").single();
-    if (error && !isUniqueViolation(error as DbError)) throw fail("expense insert", error as DbError);
-    // Re-read: a statement-line trigger may have changed the row on insert.
-    expense = (await readOne(admin, "expense read", "receipt_expenses", userId, { id: expenseId })) ?? (data as Row | null);
-    if (!expense) throw fail("expense read", null);
-  }
-
-  if (!expenseRecorded) {
-    await recordAssistantWrites(admin, userId, message.graph_id, "expense", [
-      { table: "receipt_expenses", rowId: expenseId, action: "insert", before: null, after: expense },
-    ]);
-  }
-
-  if (mr.expense_id !== expenseId) {
-    const { error } = await admin.from("mail_receipts").update({ expense_id: expenseId }).eq("id", String(mr.id)).eq("user_id", userId);
-    if (error) throw fail("mail_receipts link", error as DbError);
+  const made = await createReceiptExpense({
+    admin,
+    userId,
+    graph: input.graph,
+    accessToken: async () => input.accessToken,
+    message,
+    receipt: mr,
+    holdBackOn: "any_sign",
+  });
+  if (made.status === "held") {
+    // Only a decision the assistant or a vendor rule made: never Andrew's own answer.
+    const { error } = await admin
+      .from("mail_receipts")
+      .update({ decision: "ask", decided_by: "assistant" })
+      .eq("id", String(mr.id))
+      .eq("user_id", userId)
+      .eq("decision", "business")
+      .in("decided_by", ["assistant", "vendor_rule"]);
+    if (error) throw fail("mail_receipts ask", error as DbError);
   }
 }
