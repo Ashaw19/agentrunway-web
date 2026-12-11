@@ -204,7 +204,7 @@ Contact and deal:
 
 Quotes:
 - Every fact, personal detail and receipt needs a quote copied word for word from the email. Do not reword, shorten inside, or fix the spelling of a quote. If you can't quote it, leave it out.
-- A quote for an amount must contain that amount. A receipt quote must contain the total and the HST as printed.
+- A quote for an amount must contain that amount. A receipt quote must contain the total and the HST as printed, and the receipt date when you give one.
 - statesChange is true only when this email itself says a value changed (for example "the closing date is now March 5"). It is false when the email repeats a value or quotes an earlier message.
 - Give dates as YYYY-MM-DD in Atlantic time when the email gives them. A quote for a date, or for a personal detail with a follow-up date, must contain the day of the month as a number.
 
@@ -455,7 +455,10 @@ export function validateUnderstanding(
       u.receipt && receiptOk(u.receipt)
         ? {
             ...u.receipt,
-            receiptDate: isIsoDate(u.receipt.receiptDate) ? u.receipt.receiptDate : null,
+            // The received day isn't known here: apply-receipt also keeps the
+            // date only within 60 days before the email arrived.
+            receiptDate:
+              isIsoDate(u.receipt.receiptDate) && dayInQuote(u.receipt.receiptDate!, u.receipt.quote) ? u.receipt.receiptDate : null,
             categoryKey: isReceiptCategoryKey(u.receipt.categoryKey) ? u.receipt.categoryKey : null,
           }
         : null,

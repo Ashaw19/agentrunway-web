@@ -202,14 +202,14 @@ describe("applyReceipt", () => {
     expect(db.rows("receipt_expenses")[0]).toMatchObject({ total_amount: 1234.5, tax_amount: 161.02 });
   });
 
-  it("an existing same-vendor, same-day, same-total expense blocks a second", async () => {
+  it("an existing same-vendor, same-day, same-total expense blocks a second and makes it ask", async () => {
     const db = fakeDb({
       receipt_expenses: [{ id: "hand-1", user_id: USER, vendor: "Staples Canada", expense_date: "2026-03-05", total_amount: 113 }],
     });
     await applyReceipt(build(db).input);
     expect(db.rows("receipt_expenses")).toHaveLength(1);
     const [mr] = db.rows("mail_receipts");
-    expect(mr).toMatchObject({ decision: "business" });
+    expect(mr).toMatchObject({ decision: "ask", decided_by: "assistant" });
     expect(mr.expense_id ?? null).toBeNull();
     expect(db.ledger("expense")).toHaveLength(0);
     expect(db.ledger("receipt")).toHaveLength(1);
@@ -224,11 +224,11 @@ describe("applyReceipt", () => {
     expect(db.rows("mail_receipts")[0]!.expense_id ?? null).toBeNull();
   });
 
-  it("a different vendor, date or total is not a duplicate", async () => {
+  it("a different total, a far-off date with another vendor, or another user's row is not a duplicate", async () => {
     const db = fakeDb({
       receipt_expenses: [
-        { id: "a", user_id: USER, vendor: "Other Shop", expense_date: "2026-03-05", total_amount: 113 },
-        { id: "b", user_id: USER, vendor: "Staples Canada", expense_date: "2026-03-06", total_amount: 113 },
+        { id: "a", user_id: USER, vendor: "Other Shop", expense_date: "2026-03-06", total_amount: 113 },
+        { id: "b", user_id: USER, vendor: "Staples Canada", expense_date: "2026-01-20", total_amount: 113 },
         { id: "c", user_id: USER, vendor: "Staples Canada", expense_date: "2026-03-05", total_amount: 99 },
         { id: "d", user_id: "other-user", vendor: "Staples Canada", expense_date: "2026-03-05", total_amount: 113 },
       ],
@@ -439,5 +439,121 @@ describe("applyReceipt", () => {
       await applyReceipt(build(db).input);
       expect(db.rows("receipt_expenses")).toHaveLength(0);
     }
+  });
+
+  // ── final review fixes ──
+
+  it("H: an expense recorded and then undone is not made again", async () => {
+    const db = fakeDb();
+    await applyReceipt(build(db).input);
+    // Undo removed the row and stamped the ledger.
+    db.rows("receipt_expenses").splice(0);
+    for (const w of db.ledger("expense")) w.undone_at = "2026-03-11T16:00:00Z";
+    await applyReceipt(build(db).input);
+    expect(db.rows("receipt_expenses")).toHaveLength(0);
+    expect(db.ledger("expense")).toHaveLength(1);
+  });
+
+  it("J: a mail receipt from another email with the same vendor and total within 35 days asks", async () => {
+    const other = { id: "mr-other", user_id: USER, mail_message_id: "mail-0", vendor: "STAPLES CANADA INC", vendor_key: "staples canada", total: 113, receipt_date: "2026-02-01", decision: "personal" };
+    const db = fakeDb({ mail_receipts: [other] });
+    await applyReceipt(build(db).input);
+    expect(db.rows("mail_receipts").find((r) => r.mail_message_id === MAIL_ID)).toMatchObject({ decision: "ask" });
+    expect(db.rows("receipt_expenses")).toHaveLength(0);
+
+    // 36 days apart is a new bill.
+    const far = fakeDb({ mail_receipts: [{ ...other, receipt_date: "2026-01-28" }] });
+    await applyReceipt(build(far).input);
+    expect(far.rows("receipt_expenses")).toHaveLength(1);
+  });
+
+  it("J: a mail receipt with no printed date is placed on the day it was stored", async () => {
+    const db = fakeDb({
+      mail_receipts: [{ id: "mr-other", user_id: USER, mail_message_id: "mail-0", vendor_key: "staples canada", total: 113, receipt_date: null, created_at: "2026-03-20T15:00:00.000Z" }],
+    });
+    await applyReceipt(build(db).input);
+    expect(db.rows("receipt_expenses")).toHaveLength(0);
+  });
+
+  it("J: an expense with the same vendor and total within 35 days asks", async () => {
+    const db = fakeDb({ receipt_expenses: [{ id: "hand-1", user_id: USER, vendor: "Staples", expense_date: "2026-04-09", total_amount: 113 }] });
+    // Staples vs Staples Canada are different keys: only the same key counts.
+    await applyReceipt(build(db, { receipt: { vendor: "Staples" } }).input);
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "ask" });
+  });
+
+  it("J: an expense on the same day with the same total asks, whatever the vendor", async () => {
+    const db = fakeDb({ receipt_expenses: [{ id: "stmt-1", user_id: USER, vendor: "SQ *SOMETHING ELSE", expense_date: "2026-03-05", total_amount: 113 }] });
+    await applyReceipt(build(db).input);
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "ask" });
+  });
+
+  it("J: an active recurring expense of the same amount asks, whatever its name", async () => {
+    for (const amount of [113, 113.01, 112.99]) {
+      const db = fakeDb({ recurring_expenses: [{ id: "r1", user_id: USER, name: "Office things", amount, is_active: true, end_date: null }] });
+      await applyReceipt(build(db).input);
+      expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "ask" });
+      expect(db.rows("receipt_expenses")).toHaveLength(0);
+    }
+    for (const row of [
+      { amount: 113.02, is_active: true, end_date: null },
+      { amount: 113, is_active: false, end_date: null },
+      { amount: 113, is_active: true, end_date: "2026-03-01" },
+    ]) {
+      const db = fakeDb({ recurring_expenses: [{ id: "r1", user_id: USER, name: "Office things", ...row }] });
+      await applyReceipt(build(db).input);
+      expect(db.rows("receipt_expenses")).toHaveLength(1);
+    }
+  });
+
+  it("J: our own rows never block a retry", async () => {
+    const db = fakeDb();
+    await applyReceipt(build(db).input);
+    // The expense insert is lost (say the run died before it): the retry must make it.
+    db.rows("receipt_expenses").splice(0);
+    db.rows("ai_run_writes").splice(0);
+    db.rows("mail_receipts")[0]!.expense_id = null;
+    await applyReceipt(build(db).input);
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business" });
+  });
+
+  it("J: a stored business row whose expense now has a twin turns to ask on the repeat path", async () => {
+    const db = fakeDb({
+      mail_receipts: [{ id: deterministicId(GRAPH, "receipt", 0), user_id: USER, mail_message_id: MAIL_ID, vendor: "Staples Canada", vendor_key: "staples canada", total: 113, hst: null, receipt_date: "2026-03-05", category_key: "office_supplies", decision: "business", decided_by: "assistant" }],
+      receipt_expenses: [{ id: "hand-1", user_id: USER, vendor: "Staples Canada", expense_date: "2026-03-05", total_amount: 113 }],
+    });
+    await applyReceipt(build(db).input);
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "ask" });
+  });
+
+  it("K: a receipt date more than 60 days before the email, or after it, gives way to the received day", async () => {
+    for (const receiptDate of ["2026-01-07", "2025-03-05", "2026-03-10"]) {
+      const db = fakeDb();
+      await applyReceipt(build(db, { receipt: { receiptDate } }).input);
+      expect(db.rows("receipt_expenses")[0]!.expense_date).toBe("2026-03-09");
+      expect(db.rows("mail_receipts")[0]!.receipt_date).toBeNull();
+    }
+    for (const receiptDate of ["2026-01-08", "2026-03-09"]) {
+      const db = fakeDb();
+      await applyReceipt(build(db, { receipt: { receiptDate } }).input);
+      expect(db.rows("receipt_expenses")[0]!.expense_date).toBe(receiptDate);
+      expect(db.rows("mail_receipts")[0]!.receipt_date).toBe(receiptDate);
+    }
+  });
+
+  it("K: the window uses the Atlantic received day", async () => {
+    // 02:30 UTC on the 10th is the 9th in Halifax: the 10th is after it.
+    const db = fakeDb();
+    await applyReceipt(
+      build(db, {
+        receipt: { receiptDate: "2026-03-10" },
+        message: { id: MAIL_ID, graph_id: GRAPH, received_at: "2026-03-10T02:30:00.000Z", attachments: [] },
+      }).input,
+    );
+    expect(db.rows("receipt_expenses")[0]!.expense_date).toBe("2026-03-09");
   });
 });

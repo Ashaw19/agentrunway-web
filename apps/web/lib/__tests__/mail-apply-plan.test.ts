@@ -25,6 +25,8 @@ function ctx(over: Partial<ApplyContext> = {}, uo: Partial<MailUnderstanding> = 
     folder: "inbox",
     subject: "Re: 10 Example Court",
     fromName: "Brett Sample",
+    fromAddress: "brett@example.test",
+    senderWorkRole: null,
     understanding: u(uo),
     deal: PIPE,
     vendorRule: null,
@@ -72,7 +74,7 @@ describe("planApply", () => {
   });
 
   it("lawyer inbox stating a change applies it", () => {
-    const p = planApply(ctx({}, { facts: [closing("2026-03-20")] }));
+    const p = planApply(ctx({ senderWorkRole: "lawyer" }, { facts: [closing("2026-03-20")] }));
     expect(p.closingDate).toEqual({ action: "apply", date: "2026-03-20", quote: "closing is now 2026-03-20" });
     expect(p.flags).toEqual([]);
   });
@@ -141,7 +143,7 @@ describe("planApply", () => {
 
   it("new_lead newPerson on inbox creates a client; co_op_agent does not", () => {
     const np = { name: "Pat Made", email: "pat@example.com", phone: null, company: null };
-    const a = planApply(ctx({}, { senderRole: "new_lead", contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: np } }));
+    const a = planApply(ctx({ fromAddress: "pat@example.com" }, { senderRole: "new_lead", contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: np } }));
     expect(a.client).toEqual({ kind: "create", name: "Pat Made", email: "pat@example.com", phone: null });
     expect(a.timeline!.line).toBe("Email from Pat: Re: 10 Example Court");
     const b = planApply(ctx({}, { senderRole: "co_op_agent", contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: np } }));
@@ -166,7 +168,9 @@ describe("planApply", () => {
       personalDetails: [{ detail: "likes golf", followUpOn: "2026-03-02", quote: "likes golf" }],
     }));
     expect(p.timeline!.line).toBe("Email sent: no subject");
-    expect(p.followUps[0]!.title).toBe("Follow up with them: likes golf");
+    // Notes and follow-ups come from inbox mail only.
+    expect(p.notes).toEqual([]);
+    expect(p.followUps).toEqual([]);
   });
 
   it("waived fact flags only with an open condition", () => {
@@ -190,10 +194,11 @@ describe("planApply", () => {
   });
 
   it("receipt decisions", () => {
-    expect(planApply(ctx({ vendorRule: "personal" }, { receipt: receipt() })).receipt).toEqual({ decision: "personal", decidedBy: "vendor_rule" });
-    expect(planApply(ctx({}, { receipt: receipt() })).receipt).toEqual({ decision: "business", decidedBy: "assistant" });
-    expect(planApply(ctx({}, { receipt: receipt({ categoryKey: null }) })).receipt!.decision).toBe("ask");
-    expect(planApply(ctx({}, { receipt: receipt({ businessOrPersonal: "unsure" }) })).receipt!.decision).toBe("ask");
+    const bill = { senderRole: "receipt_or_bill" as const, deal: { ref: null, evidence: "" } };
+    expect(planApply(ctx({ vendorRule: "personal" }, { ...bill, receipt: receipt() })).receipt).toEqual({ decision: "personal", decidedBy: "vendor_rule" });
+    expect(planApply(ctx({}, { ...bill, receipt: receipt() })).receipt).toEqual({ decision: "business", decidedBy: "assistant" });
+    expect(planApply(ctx({}, { ...bill, receipt: receipt({ categoryKey: null }) })).receipt!.decision).toBe("ask");
+    expect(planApply(ctx({}, { ...bill, receipt: receipt({ businessOrPersonal: "unsure" }) })).receipt!.decision).toBe("ask");
   });
 
   it("strings carry no dashes", () => {
@@ -227,7 +232,7 @@ describe("review fixes", () => {
   });
   it("applies on a transaction snapshot", () => {
     const deal: DealSnapshot = { kind: "transaction", id: "t1", date: "2026-03-15", salePrice: 400000 };
-    const p = planApply(ctx({ deal }, { deal: { ref: { transactionId: "t1" }, evidence: "" }, facts: [closing("2026-03-20")] }));
+    const p = planApply(ctx({ deal, senderWorkRole: "lawyer" }, { deal: { ref: { transactionId: "t1" }, evidence: "" }, facts: [closing("2026-03-20")] }));
     expect(p.closingDate).toEqual({ action: "apply", date: "2026-03-20", quote: "closing is now 2026-03-20" });
   });
   it("linkPeople is false when a client is created", () => {
@@ -242,6 +247,106 @@ describe("review fixes", () => {
     expect(a.flags[0]!.title).toBe("Email says inspection is fulfilled. No signed Fulfillment on file yet.");
     const b = planApply(ctx({ openConditions: open }, { facts: [{ kind: "condition_waived", value: "financing is waived.", quote: "financing is waived.", statesChange: false }] }));
     expect(b.flags[0]!.title).toBe("Email says financing is waived. No signed Waiver on file yet.");
+  });
+});
+
+describe("final review fixes", () => {
+  const bill = { senderRole: "receipt_or_bill" as const, deal: { ref: null, evidence: "" } };
+  const ask = { decision: "ask", decidedBy: "assistant" };
+
+  it("I: only an inbox bill with no deal from a receipt_or_bill sender becomes an automatic business expense", () => {
+    expect(planApply(ctx({}, { ...bill, receipt: receipt() })).receipt).toEqual({ decision: "business", decidedBy: "assistant" });
+    expect(planApply(ctx({ vendorRule: "business" }, { ...bill, receipt: receipt() })).receipt).toEqual({ decision: "business", decidedBy: "vendor_rule" });
+  });
+  it("I: a receipt in sent mail asks", () => {
+    expect(planApply(ctx({ folder: "sent" }, { ...bill, receipt: receipt() })).receipt).toEqual(ask);
+    expect(planApply(ctx({ folder: "sent", vendorRule: "business" }, { ...bill, receipt: receipt() })).receipt).toEqual(ask);
+  });
+  it("I: a deal-linked deposit receipt asks", () => {
+    const deposit = receipt({ vendor: "Example Realty Trust", quote: "deposit received $10.00", hst: null });
+    expect(planApply(ctx({}, { senderRole: "receipt_or_bill", receipt: deposit })).receipt).toEqual(ask);
+    expect(planApply(ctx({}, { senderRole: "brokerage_admin", receipt: deposit })).receipt).toEqual(ask);
+  });
+  it("I: a lawyer's statement asks, even with a business vendor rule", () => {
+    const lawyer = { senderRole: "lawyer" as const, deal: { ref: null, evidence: "" } };
+    expect(planApply(ctx({}, { ...lawyer, receipt: receipt() })).receipt).toEqual(ask);
+    expect(planApply(ctx({ vendorRule: "business" }, { ...lawyer, receipt: receipt() })).receipt).toEqual(ask);
+    expect(planApply(ctx({}, { senderRole: "inspector", deal: { ref: null, evidence: "" }, receipt: receipt() })).receipt).toEqual(ask);
+  });
+  it("I: personal stays personal whoever sent it", () => {
+    expect(planApply(ctx({ folder: "sent" }, { receipt: receipt({ businessOrPersonal: "personal" }) })).receipt).toEqual({ decision: "personal", decidedBy: "assistant" });
+    expect(planApply(ctx({ vendorRule: "personal" }, { receipt: receipt() })).receipt).toEqual({ decision: "personal", decidedBy: "vendor_rule" });
+  });
+
+  it("L: a lawyer-role reading from an address with no stored work contact is a discrepancy flag", () => {
+    const p = planApply(ctx({ senderWorkRole: null }, { facts: [closing("2026-03-20")] }));
+    expect(p.closingDate).toBeNull();
+    expect(p.flags.map((f) => f.kind)).toEqual(["discrepancy"]);
+  });
+  it("L: a stored lawyer, lender, broker, brokerage admin, coordinator or other agent may apply", () => {
+    for (const role of ["lawyer", "lender", "mortgage_broker", "brokerage_admin", "transaction_coordinator", "co_op_agent"]) {
+      const p = planApply(ctx({ senderWorkRole: role }, { facts: [closing("2026-03-20")] }));
+      expect(p.closingDate).toEqual({ action: "apply", date: "2026-03-20", quote: "closing is now 2026-03-20" });
+    }
+  });
+  it("L: a stored inspector, appraiser, contractor or other may not", () => {
+    for (const role of ["inspector", "appraiser", "contractor", "other"]) {
+      const p = planApply(ctx({ senderWorkRole: role }, { facts: [closing("2026-03-20")] }));
+      expect(p.closingDate).toBeNull();
+      expect(p.flags.map((f) => f.kind)).toEqual(["discrepancy"]);
+    }
+  });
+  it("L: a stored lawyer still needs the model's sender role and a stated change", () => {
+    expect(planApply(ctx({ senderWorkRole: "lawyer" }, { senderRole: "client", facts: [closing("2026-03-20")] })).closingDate).toBeNull();
+    expect(planApply(ctx({ senderWorkRole: "lawyer" }, { facts: [closing("2026-03-20", false)] })).closingDate).toBeNull();
+  });
+  it("L: an empty AR date is still filled without a stored work contact", () => {
+    const deal: DealSnapshot = { kind: "pipeline", id: "d1", expectedCloseDate: null, estimatedPrice: null };
+    expect(planApply(ctx({ deal, senderWorkRole: null }, { facts: [closing("2026-03-20")] })).closingDate).toMatchObject({ action: "fill" });
+  });
+
+  it("M3: the new client's email is the sender's address; phone only when newPerson's email is the sender's", () => {
+    const lead = (np: { email: string | null; phone: string | null }) => ({
+      senderRole: "new_lead" as const,
+      contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: { name: "Pat Made", company: null, ...np } },
+    });
+    expect(planApply(ctx({ fromAddress: "pat@example.test" }, lead({ email: "Pat@Example.TEST", phone: "506-555-0100" }))).client).toEqual({
+      kind: "create", name: "Pat Made", email: "pat@example.test", phone: "506-555-0100",
+    });
+    expect(planApply(ctx({ fromAddress: "pat@example.test" }, lead({ email: "someone.else@example.test", phone: "506-555-0100" }))).client).toEqual({
+      kind: "create", name: "Pat Made", email: "pat@example.test", phone: null,
+    });
+    expect(planApply(ctx({ fromAddress: "pat@example.test" }, lead({ email: null, phone: "506-555-0100" }))).client).toEqual({
+      kind: "create", name: "Pat Made", email: "pat@example.test", phone: null,
+    });
+    expect(planApply(ctx({ fromAddress: null }, lead({ email: "pat@example.test", phone: "506-555-0100" }))).client).toEqual({
+      kind: "create", name: "Pat Made", email: null, phone: null,
+    });
+  });
+
+  it("M4: sent mail makes no notes or follow-ups, inbox mail does", () => {
+    const uo = {
+      senderRole: "client" as const,
+      contact: { matchedClientId: "c1", matchedWorkContactId: null, newPerson: null },
+      personalDetails: [{ detail: "likes golf", followUpOn: "2026-03-02", quote: "likes golf" }],
+    };
+    const sent = planApply(ctx({ folder: "sent" }, uo));
+    expect(sent.timeline).not.toBeNull();
+    expect(sent.notes).toEqual([]);
+    expect(sent.followUps).toEqual([]);
+    expect(planApply(ctx({}, uo)).notes).toHaveLength(1);
+  });
+
+  it("M5: a receipt in US dollars asks", () => {
+    for (const r of [
+      receipt({ quote: "total $10.00 USD hst $1.30" }),
+      receipt({ total: "US$10.00", quote: "total US$10.00 hst $1.30" }),
+      receipt({ quote: "total $10.00 (U.S.) hst $1.30" }),
+      receipt({ quote: "total $10.00 usd hst $1.30" }),
+    ]) {
+      expect(planApply(ctx({}, { ...bill, receipt: r })).receipt).toEqual(ask);
+      expect(planApply(ctx({ vendorRule: "business" }, { ...bill, receipt: r })).receipt).toEqual(ask);
+    }
   });
 });
 

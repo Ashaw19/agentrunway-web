@@ -11,10 +11,18 @@
  * undone alone (mail_receipts is not undoable). The link back onto
  * mail_receipts.expense_id is not recorded.
  *
- * An expense is not inserted when the user already has one with the same date,
- * total and vendor key (entered by hand or from a statement). HST is only the
- * printed figure, never computed. Logs carry ids and error codes only, never
- * vendor names, quotes or amounts.
+ * A business receipt turns to ask (no expense) when it may already be in AR:
+ * a receipt from another email or an expense with the same vendor key and
+ * total within 35 days; an expense with the same day and total from any
+ * vendor (a statement line names vendors its own way); or an active
+ * recurring expense with the same amount or the same vendor key. HST is only
+ * the printed figure, never computed.
+ *
+ * The receipt date is used only when it falls within the 60 days before the
+ * Atlantic day the email arrived (that day included); otherwise the received
+ * day. An expense recorded on an earlier run and undone since is never made
+ * again. Logs carry ids and error codes only, never vendor names, quotes or
+ * amounts.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { atlanticISODate } from "@agent-runway/core/lib/local-date";
@@ -28,6 +36,11 @@ type Row = Record<string, unknown>;
 type DbError = { code?: string; message?: string } | null;
 
 const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
+/** Days either side of the receipt date in which the same vendor and total is the same bill. */
+const SAME_BILL_DAYS = 35;
+/** Oldest receipt date kept, in days before the email arrived. */
+const RECEIPT_DATE_MAX_AGE_DAYS = 60;
+const DAY_MS = 86_400_000;
 const EXT_BY_TYPE: Record<string, string> = {
   "application/pdf": "pdf",
   "image/jpeg": "jpg",
@@ -105,11 +118,63 @@ async function storeAttachment(input: ApplyReceiptInput, expenseId: string): Pro
   }
 }
 
-/** True when an active recurring expense (not ended by the receipt's day) has this vendor key as its name. */
-async function hasActiveRecurring(admin: SupabaseClient, userId: string, key: string, day: string): Promise<boolean> {
-  const { data, error } = await admin.from("recurring_expenses").select("name, end_date").eq("user_id", userId).eq("is_active", true);
-  if (error) throw fail("recurring check", error as DbError);
-  return ((data as Row[] | null) ?? []).some((r) => (r.end_date == null || String(r.end_date) >= day) && vendorKey(String(r.name ?? "")) === key);
+/** Whole days from one YYYY-MM-DD to another (b minus a). */
+function daysBetween(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY_MS);
+}
+
+/** The receipt date when it is a real day within the 60 days up to the received day, else null. */
+function usableReceiptDate(date: unknown, receivedDay: string): string | null {
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(`${date}T00:00:00Z`))) return null;
+  const age = daysBetween(date, receivedDay);
+  return age >= 0 && age <= RECEIPT_DATE_MAX_AGE_DAYS ? date : null;
+}
+
+/**
+ * True when this bill may already be in AR, so a business expense would count
+ * it twice. Our own rows (this email's receipt and expense) never count.
+ */
+async function mayAlreadyBeInAR(
+  admin: SupabaseClient,
+  userId: string,
+  bill: { key: string; total: number; day: string; messageId: string; receiptId: string; expenseId: string },
+): Promise<boolean> {
+  const near = (day: unknown) => typeof day === "string" && Math.abs(daysBetween(bill.day, day.slice(0, 10))) <= SAME_BILL_DAYS;
+
+  const { data: recurring, error: recurringError } = await admin
+    .from("recurring_expenses")
+    .select("name, amount, end_date")
+    .eq("user_id", userId)
+    .eq("is_active", true);
+  if (recurringError) throw fail("recurring check", recurringError as DbError);
+  const active = ((recurring as Row[] | null) ?? []).filter((r) => r.end_date == null || String(r.end_date) >= bill.day);
+  if (active.some((r) => vendorKey(String(r.name ?? "")) === bill.key || Math.abs(Number(r.amount) - bill.total) <= 0.010001)) return true;
+
+  const { data: expenses, error: expenseError } = await admin
+    .from("receipt_expenses")
+    .select("id, vendor, expense_date")
+    .eq("user_id", userId)
+    .eq("total_amount", bill.total);
+  if (expenseError) throw fail("expense duplicate check", expenseError as DbError);
+  for (const r of (expenses as Row[] | null) ?? []) {
+    if (r.id === bill.expenseId) continue;
+    if (String(r.expense_date ?? "").slice(0, 10) === bill.day) return true;
+    if (vendorKey(String(r.vendor ?? "")) === bill.key && near(r.expense_date)) return true;
+  }
+
+  const { data: receipts, error: receiptError } = await admin
+    .from("mail_receipts")
+    .select("id, mail_message_id, vendor_key, receipt_date, created_at")
+    .eq("user_id", userId)
+    .eq("total", bill.total);
+  if (receiptError) throw fail("mail_receipts duplicate check", receiptError as DbError);
+  for (const r of (receipts as Row[] | null) ?? []) {
+    if (r.id === bill.receiptId || r.mail_message_id === bill.messageId) continue;
+    if (r.vendor_key !== bill.key) continue;
+    const day = r.receipt_date ?? (typeof r.created_at === "string" ? atlanticISODate(new Date(Date.parse(r.created_at))) : null);
+    if (near(day)) return true;
+  }
+  return false;
 }
 
 export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
@@ -131,14 +196,24 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
   if (decision === "business" && !receipt.categoryKey) decision = "ask";
 
   const key = vendorKey(receipt.vendor);
-  const day = receipt.receiptDate ?? atlanticISODate(new Date(Date.parse(message.received_at)));
+  const receivedDay = atlanticISODate(new Date(Date.parse(message.received_at)));
+  const receiptDate = usableReceiptDate(receipt.receiptDate, receivedDay);
+  const day = receiptDate ?? receivedDay;
 
   // ── mail_receipts ──
   const receiptId = deterministicId(message.graph_id, "receipt", 0);
+  const expenseId = deterministicId(message.graph_id, "expense", 0);
   let mr = await readOne(admin, "mail_receipts read", "mail_receipts", userId, { mail_message_id: message.id });
-  // A bill from a vendor Andrew already has a recurring expense for is his to
-  // answer, whatever the amount: the recurring entry would double it.
-  if (!mr && decision === "business" && (await hasActiveRecurring(admin, userId, key, day))) decision = "ask";
+  // A bill that may already be in AR (by hand, a statement, a recurring entry
+  // or another email) is Andrew's to answer: an expense would double it.
+  if (
+    !mr &&
+    decision === "business" &&
+    total !== null &&
+    (await mayAlreadyBeInAR(admin, userId, { key, total, day, messageId: message.id, receiptId, expenseId }))
+  ) {
+    decision = "ask";
+  }
 
   if (!mr) {
     const { data, error } = await admin
@@ -151,7 +226,7 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
         vendor_key: key,
         total: total ?? 0,
         hst: tax,
-        receipt_date: receipt.receiptDate,
+        receipt_date: receiptDate,
         category_key: receipt.categoryKey,
         quote: receipt.quote,
         decision,
@@ -171,24 +246,23 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
 
   // ── the expense (only for what the stored row decided) ──
   if (mr.decision !== "business") return;
-  const expenseId = deterministicId(message.graph_id, "expense", 0);
 
+  const expenseRecorded = await partRecorded(admin, userId, message.graph_id, "expense");
   let expense = await readOne(admin, "expense read", "receipt_expenses", userId, { id: expenseId });
   if (!expense) {
+    // Recorded on an earlier run and gone now: Andrew undid it. Leave it undone.
+    if (expenseRecorded) return;
     const storedTotal = Number(mr.total);
     if (!(storedTotal > 0) || !mr.category_key) return;
     const storedTax = mr.hst == null ? null : Number(mr.hst);
-    const storedDay = (mr.receipt_date as string | null) ?? day;
+    const storedDay = usableReceiptDate(mr.receipt_date, receivedDay) ?? receivedDay;
     const storedKey = String(mr.vendor_key);
-    const { data: same, error: dupError } = await admin
-      .from("receipt_expenses")
-      .select("id, vendor")
-      .eq("user_id", userId)
-      .eq("expense_date", storedDay)
-      .eq("total_amount", storedTotal);
-    if (dupError) throw fail("expense duplicate check", dupError as DbError);
-    const duplicate = ((same as Row[] | null) ?? []).some((r) => r.id !== expenseId && vendorKey(String(r.vendor ?? "")) === storedKey);
-    if (duplicate) return;
+    const bill = { key: storedKey, total: storedTotal, day: storedDay, messageId: message.id, receiptId: String(mr.id), expenseId };
+    if (await mayAlreadyBeInAR(admin, userId, bill)) {
+      const { error } = await admin.from("mail_receipts").update({ decision: "ask", decided_by: "assistant" }).eq("id", String(mr.id)).eq("user_id", userId);
+      if (error) throw fail("mail_receipts ask", error as DbError);
+      return;
+    }
 
     const path = await storeAttachment(input, expenseId);
     const row = receiptExpenseRow({
@@ -209,7 +283,7 @@ export async function applyReceipt(input: ApplyReceiptInput): Promise<void> {
     if (!expense) throw fail("expense read", null);
   }
 
-  if (!(await partRecorded(admin, userId, message.graph_id, "expense"))) {
+  if (!expenseRecorded) {
     await recordAssistantWrites(admin, userId, message.graph_id, "expense", [
       { table: "receipt_expenses", rowId: expenseId, action: "insert", before: null, after: expense },
     ]);

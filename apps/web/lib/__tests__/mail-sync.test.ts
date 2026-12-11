@@ -117,8 +117,14 @@ class FakeDb implements MailSyncDb {
   async markApplied(id: string, appliedAt: string) {
     Object.assign(this.messages.find((x) => x.id === id)!, { applied_at: appliedAt, apply_error: null });
   }
-  async markApplyFailed(id: string, error: string, attempts: number) {
-    Object.assign(this.messages.find((x) => x.id === id)!, { apply_error: error, apply_attempts: attempts });
+  async claimApplyAttempt(id: string, attempts: number) {
+    const m = this.messages.find((x) => x.id === id)!;
+    if (m.applied_at != null || m.apply_attempts !== attempts) return false;
+    m.apply_attempts = attempts + 1;
+    return true;
+  }
+  async markApplyFailed(id: string, error: string) {
+    Object.assign(this.messages.find((x) => x.id === id)!, { apply_error: error });
   }
   async listUnapplied(userId: string, limit: number) {
     const started = (folder: MailFolder) => this.states.get(`${userId}:${folder}`)?.started_at ?? null;
@@ -740,5 +746,62 @@ describe("runMailSync: acting on understood mail", () => {
     const u = (apply.mock.calls[0] as unknown as [unknown, { contact: unknown; deal: unknown }])[1];
     expect(u.contact).toBeDefined();
     expect(u.deal).toBeDefined();
+  });
+
+  it("M1: the attempt is counted before apply runs, so a run killed mid-apply still counts it", async () => {
+    const db = await dbWithStates();
+    const seen: number[] = [];
+    const never = vi.fn(async (row: unknown) => {
+      seen.push(db.messages.find((m) => m.id === (row as MailMessage).id)!.apply_attempts);
+      return new Promise<void>(() => undefined); // never returns: the run is killed here
+    });
+    void runMailSync(deps(db, oneMail().graph, okUnderstand, never as never));
+    await vi.waitFor(() => expect(never).toHaveBeenCalledTimes(1));
+    expect(seen).toEqual([1]);
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 1, applied_at: null, status: "understood" });
+  });
+
+  it("M1: a run that loses the conditional update skips the row", async () => {
+    const db = await dbWithStates();
+    await runMailSync(deps(db, oneMail().graph, okUnderstand, vi.fn(async () => { throw new Error("boom"); }) as never));
+    expect(db.messages[0].apply_attempts).toBe(1);
+    // Another run bumps the count between this run's read and its claim.
+    const list = db.listUnapplied.bind(db);
+    db.listUnapplied = async (userId: string, limit: number) => {
+      const rows = await list(userId, limit);
+      for (const r of rows) db.messages.find((m) => m.id === r.id)!.apply_attempts++;
+      return rows;
+    };
+    const apply = vi.fn(async (..._a: unknown[]) => undefined);
+    const res = await runMailSync(deps(db, fakeGraph({ inbox: [], sent: [] }).graph, okUnderstand, apply));
+    expect(apply).not.toHaveBeenCalled();
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 2, applied_at: null });
+    expect(res).toMatchObject({ applied: 0, applyErrors: 0 });
+  });
+
+  it("M1: a failed apply keeps the counted attempt and stores the error", async () => {
+    const db = await dbWithStates();
+    const failing = vi.fn(async (..._a: unknown[]) => { throw new Error("boom"); });
+    await runMailSync(deps(db, oneMail().graph, okUnderstand, failing));
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 1, apply_error: "boom" });
+  });
+
+  it("M6: received_at and started_at compare as times, not strings", async () => {
+    const db = new FakeDb();
+    // 09:00 at UTC-5 is 14:00Z; the mail came at 13:30Z, before the sync began.
+    await db.createSyncState(USER, "inbox", "2026-12-11T09:00:00-05:00");
+    await db.createSyncState(USER, "sent", "2026-12-11T09:00:00-05:00");
+    const apply = vi.fn(async (..._a: unknown[]) => undefined);
+    const graph = fakeGraph({ inbox: [{ messages: [gm("a", { receivedDateTime: "2026-12-11T13:30:00Z" })], deltaLink: "d" }], sent: [] }).graph;
+    await runMailSync(deps(db, graph, okUnderstand, apply));
+    expect(apply).not.toHaveBeenCalled();
+
+    // And the other way: a later instant written with an offset applies.
+    const db2 = new FakeDb();
+    await db2.createSyncState(USER, "inbox", "2026-12-11T14:00:00.000Z");
+    await db2.createSyncState(USER, "sent", "2026-12-11T14:00:00.000Z");
+    const graph2 = fakeGraph({ inbox: [{ messages: [gm("b", { receivedDateTime: "2026-12-11T10:30:00-04:00" })], deltaLink: "d" }], sent: [] }).graph;
+    await runMailSync(deps(db2, graph2, okUnderstand, apply));
+    expect(apply).toHaveBeenCalledTimes(1);
   });
 });

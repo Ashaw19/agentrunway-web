@@ -5,8 +5,14 @@
  * documents, people, flags, receipt.
  *
  * A part runs only while the ledger (ai_run_writes) has no row for it, so a
- * retry never repeats a finished part. Documents are the exception: filing is
- * safe to repeat and always runs. Every insert here carries an id made
+ * retry never repeats a finished part. Documents and the receipt are the
+ * exceptions: filing is safe to repeat, and applyReceipt handles its own
+ * repeats (it never makes again an expense that was undone).
+ *
+ * A client created by this email is recorded last, after its timeline and
+ * memory, from a fresh read: the timeline's trigger changes the client row, and
+ * undo compares the whole row. So the timeline part records no client update
+ * for it, and undo runs memory, then timeline, then client. Every insert here carries an id made
  * from the email's Graph id, the part and a number (deterministicId), so a
  * retry after the row landed but its ledger row did not finds the row and
  * records it rather than writing a second one. A part's ledger rows are
@@ -104,6 +110,32 @@ async function readRow(admin: SupabaseClient, part: AssistantWritePart, table: s
   return (data as Row | null) ?? null;
 }
 
+/**
+ * The role of the stored work contact this address belongs to (the user's
+ * own, email matched ignoring case), or null. A contact the email assistant
+ * created itself (a ledger insert under emailAssistant) does not count: only
+ * people Andrew entered may move a closing date.
+ */
+async function senderWorkRole(admin: SupabaseClient, userId: string, fromAddress: string | null): Promise<string | null> {
+  const from = fromAddress?.trim().toLowerCase();
+  if (!from) return null;
+  const { data, error } = await admin.from("work_contacts").select("id, email, role").eq("user_id", userId);
+  check("deal", error as DbError);
+  const contact = ((data ?? []) as Row[]).find((c) => typeof c.email === "string" && c.email.trim().toLowerCase() === from);
+  if (!contact) return null;
+  const { data: made, error: madeError } = await admin
+    .from("ai_run_writes")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("tool_name", "emailAssistant")
+    .eq("table_name", "work_contacts")
+    .eq("row_id", String(contact.id))
+    .eq("action", "insert")
+    .limit(1);
+  check("deal", madeError as DbError);
+  return (made ?? []).length > 0 ? null : String(contact.role ?? "") || null;
+}
+
 /** The client's id when the row is there and not archived (in the Hangar), else null. */
 async function liveClient(admin: SupabaseClient, userId: string, id: string): Promise<string | null> {
   const row = await readRow(admin, "client", "clients", userId, id, "id, archived_at");
@@ -168,10 +200,10 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
   const { userId, message, understanding: u } = input;
   const graphId = message.graph_id;
   const folder = message.folder === "sent" ? "sent" : "inbox";
-  const base = { folder, subject: message.subject, fromName: message.from_name, understanding: u } as const;
+  const base = { folder, subject: message.subject, fromName: message.from_name, fromAddress: message.from_address, understanding: u } as const;
 
   // Skipping depends on the understanding alone: ask before reading anything.
-  if (planApply({ ...base, deal: null, vendorRule: null, openConditions: [] }).skipAll) return { parts: [], skipped: true };
+  if (planApply({ ...base, senderWorkRole: null, deal: null, vendorRule: null, openConditions: [] }).skipAll) return { parts: [], skipped: true };
 
   const loaded = u.deal.ref ? await loadDeal(admin, userId, u.deal.ref) : null;
   // A deal that is no longer there gets nothing: no file, no documents.
@@ -179,6 +211,8 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
   const plan: ApplyPlan = planApply({
     ...base,
     deal: loaded?.snapshot ?? null,
+    // Only inbox mail on a deal can move a closing date.
+    senderWorkRole: loaded && folder === "inbox" ? await senderWorkRole(admin, userId, message.from_address) : null,
     vendorRule: u.receipt ? await vendorRule(admin, userId, u.receipt.vendor) : null,
     openConditions: dealRef ? await openConditions(admin, userId, dealRef) : [],
   });
@@ -192,6 +226,8 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
   // Client
   // A matched client deleted or archived since is left alone: no timeline, no memory.
   let clientId: string | null = plan.client?.kind === "existing" ? await liveClient(admin, userId, plan.client.id) : null;
+  // The id of a client this email created, still to be recorded (after timeline and memory).
+  let createdClientId: string | null = null;
   if (plan.client?.kind === "create") {
     const id = deterministicId(graphId, "client", 0);
     if (!(await todo("client", true))) {
@@ -206,13 +242,13 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
         { id },
       );
       if (outcome.duplicateOf) {
-        clientId = outcome.duplicateOf.id;
+        // Someone already on file: the same check as a matched client.
+        clientId = await liveClient(admin, userId, outcome.duplicateOf.id);
       } else {
+        // Made now, or found by its own id on a retry: either way this email made it.
         must("client", outcome);
-        clientId = id;
-        const row = await readRow(admin, "client", "clients", userId, id);
-        await record("client", [{ table: "clients", rowId: id, action: "insert", before: null, after: row ?? { id } }]);
-        parts.push("client");
+        createdClientId = id;
+        clientId = await liveClient(admin, userId, id);
       }
     }
   }
@@ -235,7 +271,8 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
     const activity = await readRow(admin, "timeline", "contact_activities", userId, id);
     const after = await readRow(admin, "timeline", "clients", userId, clientId);
     const writes: AssistantWrite[] = [{ table: "contact_activities", rowId: id, action: "insert", before: null, after: activity ?? { id } }];
-    if (before && after && (before.last_contact_at !== after.last_contact_at || before.first_contacted_at !== after.first_contacted_at)) {
+    // A client this email created records its row (trigger change included) under "client" instead.
+    if (clientId !== createdClientId && before && after && (before.last_contact_at !== after.last_contact_at || before.first_contacted_at !== after.first_contacted_at)) {
       writes.push({ table: "clients", rowId: clientId, action: "update", before, after });
     }
     await record("timeline", writes);
@@ -263,6 +300,16 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
     }
     await record("memory", writes);
     parts.push("memory");
+  }
+
+  // The client this email created, recorded now from a fresh read so its
+  // image matches the row after the timeline trigger.
+  if (createdClientId) {
+    const row = await readRow(admin, "client", "clients", userId, createdClientId);
+    if (row) {
+      await record("client", [{ table: "clients", rowId: createdClientId, action: "insert", before: null, after: row }]);
+      parts.push("client");
+    }
   }
 
   // Deal: the closing date
@@ -350,8 +397,8 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
     }
   }
 
-  // Receipt
-  if (plan.receipt && u.receipt && (await todo("receipt", true))) {
+  // Receipt: not gated by the ledger; applyReceipt handles repeats itself.
+  if (plan.receipt && u.receipt) {
     await deps.applyReceipt({
       admin,
       graph: deps.graph,

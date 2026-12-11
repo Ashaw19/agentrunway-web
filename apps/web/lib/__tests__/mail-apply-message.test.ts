@@ -11,8 +11,10 @@ vi.mock("../mail/people-from-email", () => ({
 import { fileEmailAttachments } from "../mail/file-attachments";
 import { linkPeopleFromEmail } from "../mail/people-from-email";
 import { applyMessage, deterministicId, type ApplyMessageDeps, type ApplyMessageInput } from "../mail/apply-message";
+import { applyReceipt as realApplyReceipt } from "../mail/apply-receipt";
+import { undoAIAction } from "@agent-runway/core/lib/ai-undo";
 import type { MailUnderstanding } from "../mail/understanding";
-import { actionUndoBlocker, groupWritesIntoActions, rowMatchesImage } from "@agent-runway/core/lib/ai-activity";
+import { actionUndoBlocker, groupWritesIntoActions, jsonEqual, rowMatchesImage } from "@agent-runway/core/lib/ai-activity";
 import type { AiRunWrite } from "@agent-runway/core/types/database";
 
 type Row = Record<string, unknown>;
@@ -52,6 +54,7 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
         for (const r of payload) {
           if (r.id && rows(table).some((x) => x.id === r.id)) return { data: null, error: { code: "23505", message: "duplicate key" } };
           const row: Row = { id: r.id ?? `${table}-${++n}`, ...r };
+          if (table === "ai_run_writes") Object.assign(row, { created_at: "2026-03-11T15:00:00.000Z", undone_at: null });
           rows(table).push(row);
           made.push({ ...row });
           if (table === "contact_activities" && row.type !== "note") {
@@ -107,7 +110,40 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
     return q;
   }
 
-  const admin = { from: (table: string) => builder(table) };
+  /**
+   * The two functions undo calls, over the same arrays. fn_ai_row_references
+   * counts rows pointing at a client (timeline, notes, tasks) other than the
+   * excluded ids; fn_ai_undo_apply checks each step's expected row key by key,
+   * then deletes, and stamps the ledger rows undone.
+   */
+  const rpc = async (fn: string, args: Record<string, unknown>) => {
+    if (fn === "fn_ai_row_references") {
+      if (args.p_table !== "clients") return { data: [], error: null };
+      const exclude = new Set(args.p_exclude_ids as string[]);
+      return {
+        data: ["contact_activities", "client_notes", "contact_tasks"].map((t) => ({
+          child_table: t,
+          child_column: "client_id",
+          refs: rows(t).filter((r) => r.client_id === args.p_row_id && !exclude.has(String(r.id))).length,
+        })),
+        error: null,
+      };
+    }
+    if (fn === "fn_ai_undo_apply") {
+      const steps = args.p_steps as Array<{ op: string; table: string; row_id?: string; expect?: Row }>;
+      for (const step of steps) {
+        if (step.op !== "delete") return { data: null, error: { message: `unsupported ${step.op}` } };
+        const row = rows(step.table).find((r) => r.id === step.row_id);
+        if (!row) return { data: null, error: { message: `ai_undo_gone: ${step.table}` } };
+        if (!jsonEqual(row, step.expect)) return { data: null, error: { message: `ai_undo_changed: ${step.table}` } };
+      }
+      for (const step of steps) tables[step.table] = rows(step.table).filter((r) => r.id !== step.row_id);
+      for (const w of rows("ai_run_writes")) if ((args.p_write_ids as string[]).includes(String(w.id))) w.undone_at = "2026-03-11T16:00:00.000Z";
+      return { data: steps.length, error: null };
+    }
+    return { data: null, error: { message: `unknown rpc ${fn}` } };
+  };
+  const admin = { from: (table: string) => builder(table), rpc };
   return {
     admin: admin as never,
     rows,
@@ -154,6 +190,9 @@ function input(understanding: MailUnderstanding, msg: Partial<ApplyMessageInput[
     understanding,
   };
 }
+
+/** A work contact Andrew entered: the lawyer the test mail comes from (case differs on purpose). */
+const LAWYER = { id: "wc-1", user_id: USER, name: "Lee Lawyer", email: "Pat@Example.TEST", role: "lawyer" };
 
 const CLIENT = { id: "client-1", user_id: USER, name: "Pat Example", name_search: "pat example", last_contact_at: null, first_contacted_at: null };
 
@@ -262,8 +301,9 @@ describe("applyMessage", () => {
         newPerson: { name: "Sam Sample", email: "sam@example.test", phone: "506-555-0100", company: null },
       },
     });
-    const out = await applyMessage(deps(db), input(understanding));
-    expect(out.parts).toEqual(["client", "timeline"]);
+    const out = await applyMessage(deps(db), input(understanding, { from_address: "sam@example.test" }));
+    // The client is recorded after the timeline, so its image includes the trigger's change.
+    expect(out.parts).toEqual(["timeline", "client"]);
     const clients = db.rows("clients");
     expect(clients).toHaveLength(1);
     expect(clients[0]).toMatchObject({
@@ -280,7 +320,7 @@ describe("applyMessage", () => {
 
     // Applied again (the ledger was lost): still one client.
     db.rows("ai_run_writes").splice(0);
-    await applyMessage(deps(db), input(understanding));
+    await applyMessage(deps(db), input(understanding, { from_address: "sam@example.test" }));
     expect(db.rows("clients")).toHaveLength(1);
   });
 
@@ -324,7 +364,7 @@ describe("applyMessage", () => {
 
   it("a lawyer's stated change moves a transaction's date and stamps edited_at", async () => {
     const tx = { id: "tx-1", user_id: USER, date: "2026-03-23", sale_price: 350000, edited_at: null, address: "10 Example Court" };
-    const db = fakeDb({ transactions: [tx] });
+    const db = fakeDb({ transactions: [tx], work_contacts: [LAWYER] });
     const understanding = u({
       senderRole: "lawyer",
       contact: { matchedClientId: null, matchedWorkContactId: "wc-1", newPerson: null },
@@ -375,7 +415,7 @@ describe("applyMessage", () => {
 
   it("a throw in the deal part leaves the earlier parts recorded and rethrows; a retry finishes", async () => {
     const tx = { id: "tx-1", user_id: USER, date: "2026-03-23", sale_price: 350000 };
-    const db = fakeDb({ clients: [CLIENT], transactions: [tx] });
+    const db = fakeDb({ clients: [CLIENT], transactions: [tx], work_contacts: [LAWYER] });
     const understanding = u({
       senderRole: "lawyer",
       deal: { ref: { transactionId: "tx-1" }, evidence: "" },
@@ -484,14 +524,14 @@ describe("applyMessage", () => {
       decidedBy: "assistant",
     });
 
-    // A vendor rule decides; a recorded receipt part is not run again.
+    // A vendor rule decides. applyReceipt handles repeats itself, so it runs again.
     const db2 = fakeDb({ vendor_rules: [{ user_id: USER, vendor_key: "staples", decision: "personal" }] });
     const again = vi.fn(async () => undefined);
     await applyMessage(deps(db2, again), input(understanding));
     expect(again).toHaveBeenCalledWith(expect.objectContaining({ decision: "personal", decidedBy: "vendor_rule" }));
     db2.rows("ai_run_writes").push({ user_id: USER, tool_call_id: `${GRAPH}:receipt` });
     await applyMessage(deps(db2, again), input(understanding));
-    expect(again).toHaveBeenCalledTimes(1);
+    expect(again).toHaveBeenCalledTimes(2);
   });
 
   it("passes open conditions on the deal's file to the planner", async () => {
@@ -555,5 +595,182 @@ describe("applyMessage", () => {
       expect(db.rows("contact_tasks")).toEqual([]);
       expect(db.ledger()).toEqual([]);
     }
+  });
+
+});
+
+describe("final review fixes", () => {
+  const lead = () =>
+    u({
+      senderRole: "new_lead",
+      contact: {
+        matchedClientId: null,
+        matchedWorkContactId: null,
+        newPerson: { name: "Sam Sample", email: "sam@example.test", phone: null, company: null },
+      },
+      personalDetails: [{ detail: "Moving in June", followUpOn: "2026-04-01", quote: "moving in June" }],
+    });
+  const leadMail = () => input(lead(), { from_address: "sam@example.test" });
+  const clientId = deterministicId(GRAPH, "client", 0);
+
+  it("G: a created client is recorded after timeline and memory, from a fresh read; the timeline records no client update", async () => {
+    const db = fakeDb();
+    const out = await applyMessage(deps(db), leadMail());
+    expect(out.parts).toEqual(["timeline", "memory", "client"]);
+    expect(db.ledger("timeline").map((r) => r.table_name)).toEqual(["contact_activities"]);
+    const [w] = db.ledger("client");
+    expect(w).toMatchObject({ table_name: "clients", action: "insert", row_id: clientId });
+    // The trigger's last contact is in the image: it matches the live row.
+    expect((w.after_image as Row).last_contact_at).toBe("2026-03-09T12:00:00.000Z");
+    expect(rowMatchesImage("clients", db.rows("clients")[0]!, w.after_image as Row)).toBe(true);
+    for (const part of ["memory", "timeline", "client"]) expect(actionUndoBlocker(actionOf(db, part), UNDO_NOW)).toBeNull();
+  });
+
+  it("G: undo in the order memory, timeline, client goes through at each step and removes everything", async () => {
+    const db = fakeDb();
+    await applyMessage(deps(db), leadMail());
+    const undoClient = db.admin as never;
+    // The client first is refused: the timeline and notes still point at it.
+    const early = await undoAIAction(undoClient, USER, `${GRAPH}:client`, { now: UNDO_NOW });
+    expect(early.status).toBe("refused");
+
+    for (const part of ["memory", "timeline", "client"]) {
+      if (part === "client") {
+        // At its turn the client image still matches the live row.
+        const [w] = db.ledger("client");
+        expect(rowMatchesImage("clients", db.rows("clients")[0]!, w.after_image as Row)).toBe(true);
+      }
+      const res = await undoAIAction(undoClient, USER, `${GRAPH}:${part}`, { now: UNDO_NOW });
+      expect({ part, status: res.status, message: res.message }).toMatchObject({ part, status: "undone" });
+    }
+    expect(db.rows("clients")).toEqual([]);
+    expect(db.rows("contact_activities")).toEqual([]);
+    expect(db.rows("client_notes")).toEqual([]);
+    expect(db.rows("contact_tasks")).toEqual([]);
+  });
+
+  it("G: a retry that finds the client made by this email treats it as made here", async () => {
+    const db = fakeDb();
+    // First run: the timeline insert fails after the client landed.
+    db.failOn("contact_activities", "insert");
+    await expect(applyMessage(deps(db), leadMail())).rejects.toThrow(/timeline/);
+    expect(db.rows("clients")).toHaveLength(1);
+    expect(db.ledger("client")).toEqual([]);
+
+    db.clearFailures();
+    const out = await applyMessage(deps(db), leadMail());
+    expect(out.parts).toEqual(["timeline", "memory", "client"]);
+    expect(db.rows("clients")).toHaveLength(1);
+    expect(db.ledger("timeline").map((r) => r.table_name)).toEqual(["contact_activities"]);
+    expect(rowMatchesImage("clients", db.rows("clients")[0]!, db.ledger("client")[0]!.after_image as Row)).toBe(true);
+    for (const part of ["memory", "timeline", "client"]) {
+      expect((await undoAIAction(db.admin as never, USER, `${GRAPH}:${part}`, { now: UNDO_NOW })).status).toBe("undone");
+    }
+  });
+
+  it("G: an existing client still gets its clients side-effect update on the timeline", async () => {
+    const db = fakeDb({ clients: [CLIENT] });
+    await applyMessage(deps(db), input(u()));
+    expect(db.ledger("timeline").map((r) => r.table_name)).toEqual(["contact_activities", "clients"]);
+    expect(db.ledger("client")).toEqual([]);
+  });
+
+  const bill = {
+    vendor: "Staples Canada", total: "$113.00", hst: "$14.74", businessOrPersonal: "business" as const,
+    quote: "Total $113.00 HST $14.74", receiptDate: "2026-03-05", categoryKey: "office_supplies",
+  };
+  const billMail = () =>
+    input(u({ senderRole: "receipt_or_bill", contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: null }, receipt: bill }));
+  const realDeps = (db: ReturnType<typeof fakeDb>) => ({ ...deps(db), applyReceipt: realApplyReceipt });
+
+  it("H: a failure after the mail_receipts insert is completed on the retry", async () => {
+    const db = fakeDb();
+    db.failOn("receipt_expenses", "insert");
+    await expect(applyMessage(realDeps(db), billMail())).rejects.toThrow(/expense insert/);
+    expect(db.rows("mail_receipts")).toHaveLength(1);
+    expect(db.ledger("receipt")).toHaveLength(1);
+    expect(db.rows("receipt_expenses")).toHaveLength(0);
+
+    db.clearFailures();
+    await applyMessage(realDeps(db), billMail());
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+    expect(db.rows("mail_receipts")).toHaveLength(1);
+    expect(db.ledger("expense")).toHaveLength(1);
+  });
+
+  it("H: an undone expense is not made again, even when the receipt part's ledger row was lost", async () => {
+    const db = fakeDb();
+    await applyMessage(realDeps(db), billMail());
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+    expect((await undoAIAction(db.admin as never, USER, `${GRAPH}:expense`, { now: UNDO_NOW })).status).toBe("undone");
+    expect(db.rows("receipt_expenses")).toHaveLength(0);
+
+    await applyMessage(realDeps(db), billMail());
+    expect(db.rows("receipt_expenses")).toHaveLength(0);
+    // The receipt part's ledger row lost: still not made again.
+    const keep = db.rows("ai_run_writes").filter((r) => r.tool_call_id !== `${GRAPH}:receipt`);
+    db.rows("ai_run_writes").splice(0, Infinity, ...keep);
+    await applyMessage(realDeps(db), billMail());
+    expect(db.rows("receipt_expenses")).toHaveLength(0);
+  });
+
+  const lawyerMail = (from = "pat@example.test") =>
+    input(
+      u({
+        senderRole: "lawyer",
+        contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: null },
+        deal: { ref: { transactionId: "tx-1" }, evidence: "" },
+        facts: [{ kind: "closing_date", value: "2026-03-30", quote: "closing moved to March 30", statesChange: true }],
+      }),
+      { from_address: from },
+    );
+  const tx = () => ({ id: "tx-1", user_id: USER, date: "2026-03-23", sale_price: 350000 });
+
+  it("L: a lawyer reading from an address with no stored work contact raises a discrepancy flag", async () => {
+    const db = fakeDb({ transactions: [tx()], work_contacts: [{ ...LAWYER, email: "someone.else@example.test" }, { ...LAWYER, id: "wc-2", user_id: "other-user" }] });
+    const out = await applyMessage(deps(db), lawyerMail());
+    expect(out.parts).not.toContain("deal");
+    expect(db.rows("transactions")[0]!.date).toBe("2026-03-23");
+    expect(db.rows("assistant_flags")).toEqual([expect.objectContaining({ kind: "discrepancy" })]);
+  });
+
+  it("L: a stored lawyer work contact (email matched ignoring case) moves the date", async () => {
+    const db = fakeDb({ transactions: [tx()], work_contacts: [LAWYER] });
+    const out = await applyMessage(deps(db), lawyerMail("PAT@example.test"));
+    expect(out.parts).toContain("deal");
+    expect(db.rows("transactions")[0]!.date).toBe("2026-03-30");
+    expect(db.rows("assistant_flags")).toEqual([]);
+  });
+
+  it("L: a work contact the email assistant created itself does not count", async () => {
+    const db = fakeDb({
+      transactions: [tx()],
+      work_contacts: [LAWYER],
+      ai_run_writes: [{ id: "w-old", user_id: USER, tool_call_id: "graph-earlier:people", tool_name: "emailAssistant", table_name: "work_contacts", row_id: "wc-1", action: "insert" }],
+    });
+    await applyMessage(deps(db), lawyerMail());
+    expect(db.rows("transactions")[0]!.date).toBe("2026-03-23");
+    expect(db.rows("assistant_flags")).toEqual([expect.objectContaining({ kind: "discrepancy" })]);
+  });
+
+  it("L: a stored inspector does not count", async () => {
+    const db = fakeDb({ transactions: [tx()], work_contacts: [{ ...LAWYER, role: "inspector" }] });
+    await applyMessage(deps(db), lawyerMail());
+    expect(db.rows("transactions")[0]!.date).toBe("2026-03-23");
+  });
+
+  it("M2: a duplicateOf client that is archived gets no timeline or memory", async () => {
+    const db = fakeDb({ clients: [{ ...CLIENT, id: "client-9", name: "Sam Sample", name_search: "sam sample", archived_at: "2026-03-01T00:00:00Z" }] });
+    const out = await applyMessage(deps(db), leadMail());
+    expect(out.parts).toEqual([]);
+    expect(db.rows("contact_activities")).toEqual([]);
+    expect(db.rows("client_notes")).toEqual([]);
+  });
+
+  it("M3: the new client gets the sender's address, not one from the body", async () => {
+    const db = fakeDb();
+    await applyMessage(deps(db), input(lead(), { from_address: "Lead.Form@Example.test" }));
+    expect(db.rows("clients")[0]).toMatchObject({ email: "Lead.Form@Example.test" });
+    expect(db.rows("clients")[0]).not.toHaveProperty("phone");
   });
 });

@@ -19,6 +19,15 @@ export interface ApplyContext {
   folder: "inbox" | "sent";
   subject: string | null;
   fromName: string | null;
+  /** The message's from address, as Graph gave it. */
+  fromAddress: string | null;
+  /**
+   * The role of the stored work contact (user's own, email matched ignoring
+   * case) the message is from, or null when there is none. The executor leaves
+   * out contacts the email assistant created itself, so only people Andrew
+   * entered count.
+   */
+  senderWorkRole: string | null;
   understanding: MailUnderstanding;
   deal: DealSnapshot | null;
   vendorRule: "business" | "personal" | null;
@@ -49,6 +58,22 @@ const CLOSING_DATE_WRITERS: ReadonlySet<MailUnderstanding["senderRole"]> = new S
   "brokerage_admin",
   "co_op_agent",
 ]);
+
+/**
+ * Stored work contact roles trusted to move a closing date. Brokerage admin
+ * and transaction coordinator both count as the brokerage's admin.
+ */
+const TRUSTED_WORK_ROLES: ReadonlySet<string> = new Set([
+  "lawyer",
+  "lender",
+  "mortgage_broker",
+  "brokerage_admin",
+  "transaction_coordinator",
+  "co_op_agent",
+]);
+
+/** A receipt that names US dollars: never an automatic CAD expense. */
+const USD = /\bUSD\b|\bUS\$|\bU\.S\./i;
 
 /** Lower-case, punctuation and company suffixes stripped, spaces collapsed. */
 export function vendorKey(vendor: string): string {
@@ -100,7 +125,11 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
   if (u.contact.matchedClientId) {
     client = { kind: "existing", id: u.contact.matchedClientId };
   } else if (np && inbox && (u.senderRole === "client" || u.senderRole === "new_lead") && !contactLow) {
-    client = { kind: "create", name: np.name, email: np.email, phone: np.phone };
+    // The email address is the one the message came from, never one read from
+    // the body; the phone only when the new person is that sender.
+    const from = ctx.fromAddress?.trim() || null;
+    const sameSender = !!from && !!np.email && np.email.trim().toLowerCase() === from.toLowerCase();
+    client = { kind: "create", name: np.name, email: from, phone: sameSender ? np.phone : null };
   }
 
   // Name for lines. Sent mail is from Andrew, so only the new person's name applies there.
@@ -115,7 +144,7 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
 
   const notes: ApplyPlan["notes"] = [];
   const followUps: ApplyPlan["followUps"] = [];
-  if (client && !contactLow) {
+  if (client && !contactLow && inbox) {
     for (const p of u.personalDetails) {
       notes.push({ text: p.detail });
       if (p.followUpOn) followUps.push({ title: `Follow up with ${name ?? "them"}: ${p.detail}`, dueDate: p.followUpOn });
@@ -134,7 +163,8 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
       if (!dealDay) {
         closingDate = { action: "fill", date: emailDay, quote: fact.quote };
       } else if (dealDay !== emailDay) {
-        if (fact.statesChange && CLOSING_DATE_WRITERS.has(u.senderRole)) {
+        const trusted = !!ctx.senderWorkRole && TRUSTED_WORK_ROLES.has(ctx.senderWorkRole);
+        if (fact.statesChange && CLOSING_DATE_WRITERS.has(u.senderRole) && trusted) {
           closingDate = { action: "apply", date: emailDay, quote: fact.quote };
         } else {
           flags.push({ kind: "discrepancy", ...closingDateDiffFlag(dealDay, emailDay, fact.quote) });
@@ -168,7 +198,11 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
     let decision: "business" | "personal" | "ask" =
       ctx.vendorRule ?? (u.receipt.businessOrPersonal === "unsure" ? "ask" : u.receipt.businessOrPersonal);
     let decidedBy: "assistant" | "vendor_rule" = ctx.vendorRule ? "vendor_rule" : "assistant";
-    if (decision === "business" && !u.receipt.categoryKey) {
+    // An automatic business expense only for a bill that came in from a
+    // receipt or bill sender with no deal on it; anything else is Andrew's call.
+    const automatic = inbox && !dealRef && u.senderRole === "receipt_or_bill";
+    const usd = USD.test(u.receipt.quote) || USD.test(u.receipt.total);
+    if (decision === "business" && (!u.receipt.categoryKey || !automatic || usd)) {
       decision = "ask";
       decidedBy = "assistant";
     }

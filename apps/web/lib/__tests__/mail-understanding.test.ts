@@ -438,7 +438,7 @@ describe("stated changes, receipt date and category", () => {
     total: "$11.30",
     hst: "$1.30",
     businessOrPersonal: "business" as const,
-    quote: "total $11.30 HST $1.30",
+    quote: "Paid 2026-02-03, total $11.30 HST $1.30",
     receiptDate: "2026-02-03" as string | null,
     categoryKey: realKey as string | null,
     ...over,
@@ -463,6 +463,14 @@ describe("stated changes, receipt date and category", () => {
   it("keeps a real receipt date, nulls an impossible one", () => {
     expect(run({ receipt: receipt() }).receipt!.receiptDate).toBe("2026-02-03");
     expect(run({ receipt: receipt({ receiptDate: "2026-02-30" }) }).receipt!.receiptDate).toBeNull();
+  });
+
+  it("keeps a receipt date only when its day of the month is in the receipt quote", () => {
+    // The day (3) is not among the quote's numbers: the model's date is not supported.
+    expect(run({ receipt: receipt({ quote: "total $11.30 HST $1.30" }) }).receipt!.receiptDate).toBeNull();
+    // A day of 13 is not a day of 3, nor 30 (from $11.30).
+    expect(run({ receipt: receipt({ receiptDate: "2026-02-13" }) }).receipt!.receiptDate).toBeNull();
+    expect(run({ receipt: receipt({ receiptDate: "2026-02-03" }) }).receipt!.receiptDate).toBe("2026-02-03");
   });
 
   it("keeps a real category key, nulls a made-up one", () => {

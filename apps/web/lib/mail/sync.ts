@@ -94,8 +94,16 @@ export interface MailSyncDb {
   ): Promise<void>;
   /** The message was acted on. */
   markApplied(id: string, appliedAt: string): Promise<void>;
-  /** Acting on the message failed: store a short error and the new attempt count. Status stays 'understood'. */
-  markApplyFailed(id: string, error: string, attempts: number): Promise<void>;
+  /**
+   * Count one attempt at acting on the message before it runs: apply_attempts
+   * goes from `attempts` to `attempts + 1` only WHERE it is still `attempts`
+   * and applied_at is null. True when this call moved it, so of two
+   * overlapping runs that read the same count only one acts, and a run killed
+   * mid-apply has still used up its attempt.
+   */
+  claimApplyAttempt(id: string, attempts: number): Promise<boolean>;
+  /** Acting on the message failed: store a short error (the attempt is already counted). Status stays 'understood'. */
+  markApplyFailed(id: string, error: string): Promise<void>;
   /**
    * Understood rows not yet acted on, oldest first: applied_at null,
    * apply_attempts under 3, and received at or after the sync began for their
@@ -221,7 +229,20 @@ export async function runMailSync(
         if (st) startedAt.set(folder, st.started_at);
       }
       const ctx = { userId: conn.user_id, ownAddresses, accessToken: token };
+      /** Counts the attempt first; false when another run has it (or a write failed). */
+      const claimAttempt = async (row: MailMessage): Promise<boolean> => {
+        const attempts = row.apply_attempts ?? 0;
+        if (attempts >= MAX_APPLY_ATTEMPTS) return false;
+        try {
+          return await db.claimApplyAttempt(row.id, attempts);
+        } catch (err) {
+          result.applyErrors++;
+          console.error("[mail-sync] counting an apply attempt failed:", messageOf(err));
+          return false;
+        }
+      };
       const applyRow = async (row: MailMessage, understanding: MailUnderstanding): Promise<void> => {
+        if (!(await claimAttempt(row))) return;
         try {
           await deps.apply(row, understanding, ctx);
           await db.markApplied(row.id, deps.now().toISOString());
@@ -230,7 +251,7 @@ export async function runMailSync(
           result.applyErrors++;
           console.error("[mail-sync] acting on a message failed:", messageOf(err).slice(0, APPLY_ERROR_MAX));
           await db
-            .markApplyFailed(row.id, messageOf(err).slice(0, APPLY_ERROR_MAX), (row.apply_attempts ?? 0) + 1)
+            .markApplyFailed(row.id, messageOf(err).slice(0, APPLY_ERROR_MAX))
             .catch((e) => console.error("[mail-sync] saving an apply failure failed:", messageOf(e)));
         }
       };
@@ -244,10 +265,9 @@ export async function runMailSync(
             if ((row.apply_attempts ?? 0) >= MAX_APPLY_ATTEMPTS) continue;
             const understanding = normaliseUnderstanding(row.understanding);
             if (!understanding) {
+              if (!(await claimAttempt(row))) continue;
               result.applyErrors++;
-              await db
-                .markApplyFailed(row.id, "no understanding stored", (row.apply_attempts ?? 0) + 1)
-                .catch(() => undefined);
+              await db.markApplyFailed(row.id, "no understanding stored").catch(() => undefined);
               continue;
             }
             await applyRow(row, understanding);
@@ -297,7 +317,7 @@ export async function runMailSync(
               });
               result.understood++;
               const from = startedAt.get(row.folder);
-              if (from && row.received_at >= from) await applyRow(row, understanding);
+              if (from && Date.parse(row.received_at) >= Date.parse(from)) await applyRow(row, understanding);
             } catch (err) {
               result.errors++;
               await db.markError(row.id, messageOf(err));
@@ -637,10 +657,21 @@ export function supabaseMailSyncDb(admin: SupabaseClient): MailSyncDb {
         .eq("id", id);
       fail("mail_messages applied", error);
     },
-    async markApplyFailed(id, message, attempts) {
+    async claimApplyAttempt(id, attempts) {
+      const { data, error } = await admin
+        .from("mail_messages")
+        .update({ apply_attempts: attempts + 1 })
+        .eq("id", id)
+        .eq("apply_attempts", attempts)
+        .is("applied_at", null)
+        .select("id");
+      fail("mail_messages apply attempt", error);
+      return (data ?? []).length > 0;
+    },
+    async markApplyFailed(id, message) {
       const { error } = await admin
         .from("mail_messages")
-        .update({ apply_error: message.slice(0, APPLY_ERROR_MAX), apply_attempts: attempts })
+        .update({ apply_error: message.slice(0, APPLY_ERROR_MAX) })
         .eq("id", id);
       fail("mail_messages apply failed", error);
     },
