@@ -126,7 +126,7 @@ export interface BackfillDeal {
   clientName: string | null;
 }
 
-export type BackfillRow = Omit<MailMessage, "id" | "understanding" | "model" | "error" | "understood_at" | "created_at">;
+export type BackfillRow = Omit<MailMessage, "id" | "understanding" | "model" | "error" | "understood_at" | "applied_at" | "apply_error" | "apply_attempts" | "created_at">;
 
 export interface DealBackfillDb {
   loadDeal(userId: string, ref: DealRef): Promise<BackfillDeal | null>;
@@ -139,7 +139,7 @@ export interface DealBackfillDb {
    * claim. Returns the row, or null when it was understood or skipped meanwhile.
    */
   claim(userId: string, id: string, claimedAt: string): Promise<MailMessage | null>;
-  markUnderstood(id: string, patch: { understanding: unknown; model: string; understood_at: string }): Promise<void>;
+  markUnderstood(id: string, patch: { understanding: unknown; model: string; understood_at: string; applied_at?: string }): Promise<void>;
   markError(id: string, error: string): Promise<void>;
   /** True when the deal has a file, including one still on its pipeline deal. */
   dealFileExists(userId: string, ref: DealRef): Promise<boolean>;
@@ -507,6 +507,8 @@ export async function runDealBackfill(
           understanding,
           model: out.model,
           understood_at: deps.now().toISOString(),
+          // The backfill writes only to its own deal; the 5-minute run must never apply these rows.
+          applied_at: deps.now().toISOString(),
         });
       } catch (err) {
         console.error("[deal-backfill] understanding a message failed:", messageOf(err));

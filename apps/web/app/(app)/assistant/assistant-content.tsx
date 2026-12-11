@@ -214,7 +214,10 @@ function Card({ item }: { item: MailReviewItem }) {
             {item.error ? <p className="mt-1 break-words text-xs text-muted-foreground">{truncateError(item.error)}</p> : null}
           </div>
         ) : (
-          <Understanding item={item} />
+          <>
+            <Understanding item={item} />
+            {item.applyFailed ? <p className="mt-2 text-xs text-muted-foreground">Couldn&apos;t act on this email</p> : null}
+          </>
         )}
       </div>
     </li>

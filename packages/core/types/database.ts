@@ -2581,7 +2581,7 @@ export interface DealParty {
 // ── Assistant flags (migration 00203) ───────────────────────────────────────
 // Written by the server only; the agent reads and dismisses them.
 
-export type AssistantFlagKind = "discrepancy" | "signing_link" | "unsure_match" | "document_change";
+export type AssistantFlagKind = "discrepancy" | "signing_link" | "unsure_match" | "document_change" | "condition_email";
 export type AssistantFlagStatus = "open" | "dismissed";
 
 export interface AssistantFlag {
@@ -2638,7 +2638,43 @@ export interface MailMessage {
   understood_at:    string | null;
   /** When a run claimed the row for a model call (00201); counts toward the daily cap. */
   claimed_at:       string | null;
+  /** When the assistant finished acting on the message (00207); null = not yet. */
+  applied_at:       string | null;
+  /** The last reason acting on the message failed. */
+  apply_error:      string | null;
+  apply_attempts:   number;
   created_at:       string;
+}
+
+export type MailReceiptDecision = "business" | "personal" | "ask";
+export type MailReceiptDecidedBy = "assistant" | "vendor_rule" | "andrew";
+
+/** A receipt the assistant read from an email (00207). One per message. */
+export interface MailReceipt {
+  id:               string;
+  user_id:          string;
+  mail_message_id:  string;
+  vendor:           string;
+  vendor_key:       string;
+  total:            number;
+  hst:              number | null;
+  receipt_date:     string | null;
+  category_key:     string | null;
+  /** The words in the email the figures came from. */
+  quote:            string;
+  decision:         MailReceiptDecision;
+  decided_by:       MailReceiptDecidedBy;
+  expense_id:       string | null;
+  created_at:       string;
+  updated_at:       string;
+}
+
+/** A standing business or personal answer for a vendor (00207). */
+export interface VendorRule {
+  user_id:     string;
+  vendor_key:  string;
+  decision:    "business" | "personal";
+  updated_at:  string;
 }
 
 export interface MailSyncState {

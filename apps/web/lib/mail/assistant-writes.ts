@@ -13,7 +13,10 @@ import { UNDO_EXCLUDED, redactRow } from "@agent-runway/core/lib/ai-activity";
 import type { AiRunWrite } from "@agent-runway/core/types/database";
 
 export type AssistantWrite = {
-  table: "deal_documents" | "deal_files" | "work_contacts" | "deal_parties" | "assistant_flags" | "deal_conditions";
+  table:
+    | "deal_documents" | "deal_files" | "work_contacts" | "deal_parties" | "assistant_flags" | "deal_conditions"
+    | "clients" | "contact_activities" | "client_notes" | "contact_tasks" | "pipeline_deals" | "transactions"
+    | "mail_receipts" | "vendor_rules" | "receipt_expenses";
   rowId: string;
   action: "insert" | "update";
   before: Record<string, unknown> | null;
@@ -23,13 +26,21 @@ export type AssistantWrite = {
 const RUN_WINDOW_MS = 10 * 60 * 1000;
 const TOOL_CALL_ID_MAX = 120;
 
-export type AssistantWritePart = "documents" | "people" | "flags" | "reading";
+export type AssistantWritePart = "documents" | "people" | "flags" | "reading" | "client" | "timeline" | "memory" | "deal" | "receipt" | "expense";
 
 const PART_TABLES: Record<AssistantWritePart, readonly AssistantWrite["table"][]> = {
   documents: ["deal_documents", "deal_files"],
   people: ["work_contacts", "deal_parties"],
   flags: ["assistant_flags"],
   reading: ["deal_documents", "deal_conditions", "assistant_flags"],
+  client: ["clients"],
+  timeline: ["contact_activities", "clients"],
+  memory: ["client_notes", "contact_tasks"],
+  deal: ["pipeline_deals", "transactions"],
+  receipt: ["mail_receipts", "vendor_rules"],
+  // Its own part so an automatic expense undoes alone: actionUndoBlocker refuses
+  // a whole action when any write in it is irreversible (mail_receipts).
+  expense: ["receipt_expenses"],
 };
 
 /**
@@ -52,6 +63,12 @@ const PART_FEATURE: Record<AssistantWritePart, string> = {
   people: "mail-understanding",
   flags: "mail-understanding",
   reading: "deal-document-reading",
+  client: "mail-understanding",
+  timeline: "mail-understanding",
+  memory: "mail-understanding",
+  deal: "mail-understanding",
+  receipt: "mail-understanding",
+  expense: "mail-understanding",
 };
 
 /** The user's latest run of `feature` in the last 10 minutes, or null. */
@@ -79,6 +96,8 @@ export async function recordAssistantWrites(
   messageGraphId: string,
   part: AssistantWritePart,
   writes: AssistantWrite[],
+  /** seq of the first write: more than 0 when adding to a part recorded earlier. */
+  firstSeq = 0,
 ): Promise<void> {
   try {
     const allowed = PART_TABLES[part] ?? [];
@@ -96,7 +115,7 @@ export async function recordAssistantWrites(
       tool_call_id: assistantToolCallId(messageGraphId, part),
       tool_name: "emailAssistant",
       source: "other",
-      seq,
+      seq: firstSeq + seq,
       table_name: w.table,
       row_id: String(w.rowId).slice(0, 100),
       action: w.action,
@@ -110,5 +129,34 @@ export async function recordAssistantWrites(
     if (error) console.warn("[assistant-writes] ai_run_writes insert failed:", error.code ?? "", error.message);
   } catch (err) {
     console.warn("[assistant-writes] ai_run_writes insert threw:", err instanceof Error ? err.name : "unknown");
+  }
+}
+
+/**
+ * True when the ledger already holds a row for this email's part, undone or
+ * not (an undone part must not be applied again on a retry). Never throws: on
+ * an error it returns false and logs a short warning with no email content.
+ */
+export async function partRecorded(
+  admin: SupabaseClient,
+  userId: string,
+  messageGraphId: string,
+  part: AssistantWritePart,
+): Promise<boolean> {
+  try {
+    const { data, error } = await admin
+      .from("ai_run_writes")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("tool_call_id", assistantToolCallId(messageGraphId, part))
+      .limit(1);
+    if (error) {
+      console.warn("[assistant-writes] ledger check failed:", error.code ?? "", error.message);
+      return false;
+    }
+    return Array.isArray(data) && data.length > 0;
+  } catch (err) {
+    console.warn("[assistant-writes] ledger check threw:", err instanceof Error ? err.name : "unknown");
+    return false;
   }
 }

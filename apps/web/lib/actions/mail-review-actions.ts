@@ -28,6 +28,8 @@ type Row = {
   status: string;
   skip_reason: string | null;
   error: string | null;
+  apply_error: string | null;
+  apply_attempts: number;
   understanding: unknown;
 };
 
@@ -43,7 +45,7 @@ export async function listMailReview(
     const n = Math.max(1, Math.min(MAX_LIMIT, Math.floor(Number(limit)) || 50));
     let q = supabase
       .from("mail_messages")
-      .select("id, subject, from_name, from_address, received_at, folder, status, skip_reason, error, understanding")
+      .select("id, subject, from_name, from_address, received_at, folder, status, skip_reason, error, apply_error, apply_attempts, understanding")
       .order("received_at", { ascending: false })
       .limit(n);
     if (filter === "understood" || filter === "skipped" || filter === "error") {
@@ -103,6 +105,7 @@ export async function listMailReview(
         status: r.status,
         skipReason: r.skip_reason,
         error: r.error,
+        applyFailed: r.status === "understood" && r.apply_attempts >= 3 && !!r.apply_error,
         understanding: u,
         names: {
           client: u?.contact.matchedClientId ? (clientName.get(u.contact.matchedClientId) ?? null) : null,

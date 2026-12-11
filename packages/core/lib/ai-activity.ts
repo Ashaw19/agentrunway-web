@@ -252,6 +252,9 @@ export const UNDO_EXCLUDED: Readonly<Record<string, string>> = {
   deal_files: "a deal file is kept for the record with its documents",
   // Deal conditions (00205) are written by the document reader only.
   deal_conditions: "Conditions are read from the deal's documents; change the document instead.",
+  // Receipts read from mail (the email assistant).
+  mail_receipts: "The email assistant's record of a receipt; answer the receipt question again to change it.",
+  vendor_rules: "Your standing business or personal answer for a vendor; answer again to change it.",
 };
 
 /** Why a table can't be undone, or null when it can. */

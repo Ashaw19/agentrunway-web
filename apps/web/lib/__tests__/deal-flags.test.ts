@@ -8,7 +8,7 @@ const txn = (date: string | null, salePrice: number | null) => ({ kind: "transac
 
 describe("dealDiscrepancies", () => {
   it("flags a closing date that differs", () => {
-    const facts: Facts = [{ kind: "closing_date", value: "2026-03-24", quote: "closing on March 24" }];
+    const facts: Facts = [{ kind: "closing_date", value: "2026-03-24", quote: "closing on March 24", statesChange: false }];
     const out = dealDiscrepancies(txn("2026-03-23", null), facts, "lawyer");
     expect(out).toEqual([
       {
@@ -19,18 +19,18 @@ describe("dealDiscrepancies", () => {
   });
 
   it("gives no flag for the same date, a null deal date, or an unparseable value", () => {
-    const same: Facts = [{ kind: "closing_date", value: "2026-03-23", quote: "q" }];
+    const same: Facts = [{ kind: "closing_date", value: "2026-03-23", quote: "q", statesChange: false }];
     expect(dealDiscrepancies(txn("2026-03-23", null), same, "lawyer")).toEqual([]);
     expect(dealDiscrepancies(txn(null, null), same, "lawyer")).toEqual([]);
-    const bad: Facts = [{ kind: "closing_date", value: "next week", quote: "q" }];
+    const bad: Facts = [{ kind: "closing_date", value: "next week", quote: "q", statesChange: false }];
     expect(dealDiscrepancies(txn("2026-03-23", null), bad, "lawyer")).toEqual([]);
   });
 
   it("flags only the first differing closing date", () => {
     const facts: Facts = [
-      { kind: "closing_date", value: "2026-03-23", quote: "a" },
-      { kind: "closing_date", value: "2026-03-25", quote: "b" },
-      { kind: "closing_date", value: "2026-03-26", quote: "c" },
+      { kind: "closing_date", value: "2026-03-23", quote: "a", statesChange: false },
+      { kind: "closing_date", value: "2026-03-25", quote: "b", statesChange: false },
+      { kind: "closing_date", value: "2026-03-26", quote: "c", statesChange: false },
     ];
     const out = dealDiscrepancies(txn("2026-03-23", null), facts, "lawyer");
     expect(out).toHaveLength(1);
@@ -38,24 +38,24 @@ describe("dealDiscrepancies", () => {
   });
 
   it("flags a price more than $1 apart and ignores one within $1", () => {
-    const far: Facts = [{ kind: "price", value: "$360,000", quote: "offer at 360" }];
+    const far: Facts = [{ kind: "price", value: "$360,000", quote: "offer at 360", statesChange: false }];
     const out = dealDiscrepancies(txn(null, 350000), far, "lawyer");
     expect(out).toHaveLength(1);
     expect(out[0].title).toBe("Price differs: Agent Runway has $350,000, the email says $360,000");
-    const near: Facts = [{ kind: "price", value: "$350,000.50", quote: "q" }];
+    const near: Facts = [{ kind: "price", value: "$350,000.50", quote: "q", statesChange: false }];
     expect(dealDiscrepancies(txn(null, 350000), near, "lawyer")).toEqual([]);
   });
 
   it("ignores a null deal price and an unparseable price", () => {
-    const f: Facts = [{ kind: "price", value: "$360,000", quote: "q" }];
+    const f: Facts = [{ kind: "price", value: "$360,000", quote: "q", statesChange: false }];
     expect(dealDiscrepancies(txn(null, null), f, "lawyer")).toEqual([]);
-    const bad: Facts = [{ kind: "price", value: "TBD", quote: "q" }];
+    const bad: Facts = [{ kind: "price", value: "TBD", quote: "q", statesChange: false }];
     expect(dealDiscrepancies(txn(null, 350000), bad, "lawyer")).toEqual([]);
   });
 
   it("reads $360k and $1.2M style prices", () => {
     const price = (value: string, deal: number) =>
-      dealDiscrepancies(txn(null, deal), [{ kind: "price", value, quote: "q" }], "lawyer");
+      dealDiscrepancies(txn(null, deal), [{ kind: "price", value, quote: "q", statesChange: false }], "lawyer");
     expect(price("$360k", 360000)).toEqual([]);
     expect(price("360K", 360000)).toEqual([]);
     expect(price("$1.2M", 1200000)).toEqual([]);
@@ -66,7 +66,7 @@ describe("dealDiscrepancies", () => {
 
   it("reads nothing from an amount followed by a word or from text with two numbers", () => {
     const price = (value: string) =>
-      dealDiscrepancies(txn(null, 999), [{ kind: "price", value, quote: "q" }], "lawyer");
+      dealDiscrepancies(txn(null, 999), [{ kind: "price", value, quote: "q", statesChange: false }], "lawyer");
     expect(price("1.2 million")).toEqual([]);
     expect(price("360 thousand")).toEqual([]);
     expect(price("2 offers at $360,000")).toEqual([]);
@@ -77,8 +77,8 @@ describe("dealDiscrepancies", () => {
 
   it("compares only facts from a lawyer, a brokerage admin or a lender", () => {
     const facts: Facts = [
-      { kind: "closing_date", value: "2026-03-30", quote: "closing March 30" },
-      { kind: "price", value: "$365,000", quote: "offer at 365" },
+      { kind: "closing_date", value: "2026-03-30", quote: "closing March 30", statesChange: false },
+      { kind: "price", value: "$365,000", quote: "offer at 365", statesChange: false },
     ];
     for (const role of ["co_op_agent", "client", "mortgage_broker", "other"] as const) {
       expect(dealDiscrepancies(txn("2026-03-23", 350000), facts, role)).toEqual([]);
@@ -90,8 +90,8 @@ describe("dealDiscrepancies", () => {
 
   it("reads pipeline deals through their own fields", () => {
     const facts: Facts = [
-      { kind: "closing_date", value: "2026-04-02", quote: "d" },
-      { kind: "price", value: "$500,000", quote: "p" },
+      { kind: "closing_date", value: "2026-04-02", quote: "d", statesChange: false },
+      { kind: "price", value: "$500,000", quote: "p", statesChange: false },
     ];
     const out = dealDiscrepancies({ kind: "pipeline", expectedCloseDate: "2026-04-01", estimatedPrice: 450000 }, facts, "lawyer");
     expect(out.map((o) => o.details.field)).toEqual(["closing_date", "price"]);
@@ -128,6 +128,7 @@ function fakeAdmin(existing: FlagRow[] = []) {
             const q = {
               eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), q),
               in: (c: string, v: unknown[]) => (filters.push((r) => v.includes(r[c])), q),
+              is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), q),
               then: (ok: (v: unknown) => unknown) =>
                 Promise.resolve({ data: stored.filter((r) => filters.every((f) => f(r))), error: null }).then(ok),
             };
@@ -191,6 +192,18 @@ describe("raiseFlags", () => {
     const flags = [...input.flags, { kind: "signing_link" as const, title: "Signed copy", details: {} }];
     expect(await raiseFlags({ admin }, { ...input, flags })).toBe(1);
     expect(stored.filter((r) => r.deal_file_id === "deal-1" && r.kind === "signing_link")).toHaveLength(1);
+  });
+  it("raises a flag with no deal file once per email, apart from the same title on a deal file", async () => {
+    const { admin, stored, upserts } = fakeAdmin([
+      { user_id: "user-1", kind: "unsure_match", deal_file_id: "deal-1", mail_message_id: "mail-uuid-0", title: "Check this match: x" },
+      { user_id: "user-1", kind: "unsure_match", deal_file_id: null, mail_message_id: "mail-uuid-0", title: "Check this match: x" },
+    ]);
+    const flags = [{ kind: "unsure_match" as const, title: "Check this match: x", details: {} }];
+    const noFile = { ...input, dealFileId: null, flags };
+    expect(await raiseFlags({ admin }, noFile)).toBe(1);
+    expect(stored.filter((r) => r.deal_file_id === null && r.mail_message_id === "mail-uuid-1")).toHaveLength(1);
+    expect(await raiseFlags({ admin }, noFile)).toBe(0);
+    expect(upserts()).toBe(1);
   });
   it("never throws", async () => {
     const admin = { from: () => ({ upsert: () => { throw new Error("boom"); } }) } as never;

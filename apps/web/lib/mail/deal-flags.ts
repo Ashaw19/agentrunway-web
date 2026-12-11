@@ -27,7 +27,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const PRICE_TOLERANCE = 1;
 
 /** The YYYY-MM-DD at the start of a value, or null. */
-function calendarDay(value: string | null): string | null {
+export function calendarDay(value: string | null): string | null {
   const m = value?.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
   return m && Number(m[2]) >= 1 && Number(m[2]) <= 12 ? `${m[1]}-${m[2]}-${m[3]}` : null;
 }
@@ -72,6 +72,14 @@ function moneyLabel(n: number): string {
   return `$${n.toLocaleString("en-CA", { maximumFractionDigits: 2 })}`;
 }
 
+/** The flag for a closing date in the mail that differs from the deal's. Both days are YYYY-MM-DD. */
+export function closingDateDiffFlag(dealDay: string, emailDay: string, quote: string): DiscrepancyFlag {
+  return {
+    title: `Closing date differs: Agent Runway has ${dayLabel(dealDay)}, the email says ${dayLabel(emailDay)}`,
+    details: { field: "closing_date", inAgentRunway: dayLabel(dealDay), inEmail: dayLabel(emailDay), quote },
+  };
+}
+
 export function dealDiscrepancies(
   deal: DealForCompare,
   facts: MailUnderstanding["facts"],
@@ -87,10 +95,7 @@ export function dealDiscrepancies(
       if (f.kind !== "closing_date") continue;
       const day = calendarDay(f.value);
       if (!day || day === dealDay) continue;
-      out.push({
-        title: `Closing date differs: Agent Runway has ${dayLabel(dealDay)}, the email says ${dayLabel(day)}`,
-        details: { field: "closing_date", inAgentRunway: dayLabel(dealDay), inEmail: dayLabel(day), quote: f.quote },
-      });
+      out.push(closingDateDiffFlag(dealDay, day, f.quote));
       break;
     }
   }
@@ -139,7 +144,7 @@ export function signingFlag(
 }
 
 export type RaisableFlag = {
-  kind: "discrepancy" | "signing_link" | "unsure_match";
+  kind: "discrepancy" | "signing_link" | "unsure_match" | "condition_email";
   title: string;
   details: Record<string, unknown>;
 };
@@ -149,20 +154,22 @@ const flagKey = (kind: string, title: string) => `${kind}\u0000${title}`;
 /**
  * Inserts the flags, records the new rows, returns how many were new. A flag
  * the deal file already has with the same kind and title (open or dismissed,
- * from any email) is skipped, so the same difference is raised once. Never throws.
+ * from any email) is skipped, so the same difference is raised once. With no
+ * deal file (an unsure match on an email with no deal), the check is the same
+ * kind and title raised from this email with no deal file. Never throws.
  */
 export async function raiseFlags(
   deps: { admin: SupabaseClient },
-  input: { userId: string; dealFileId: string; mailMessageId: string; messageGraphId: string; flags: RaisableFlag[] },
+  input: { userId: string; dealFileId: string | null; mailMessageId: string; messageGraphId: string; flags: RaisableFlag[] },
 ): Promise<number> {
   if (input.flags.length === 0) return 0;
   try {
-    const { data: existing, error: readError } = await deps.admin
-      .from("assistant_flags")
-      .select("kind, title")
-      .eq("user_id", input.userId)
-      .eq("deal_file_id", input.dealFileId)
-      .in("kind", [...new Set(input.flags.map((f) => f.kind))]);
+    const lookup = deps.admin.from("assistant_flags").select("kind, title").eq("user_id", input.userId);
+    const scoped =
+      input.dealFileId === null
+        ? lookup.is("deal_file_id", null).eq("mail_message_id", input.mailMessageId)
+        : lookup.eq("deal_file_id", input.dealFileId);
+    const { data: existing, error: readError } = await scoped.in("kind", [...new Set(input.flags.map((f) => f.kind))]);
     if (readError) {
       console.warn("[deal-flags] lookup failed:", readError.code ?? "", readError.message);
       return 0;

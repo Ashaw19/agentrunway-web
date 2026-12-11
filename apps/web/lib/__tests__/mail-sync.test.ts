@@ -9,6 +9,7 @@ import type { MailDirectory } from "@/lib/mail/triage";
 import {
   mailSyncOutcome,
   runMailSync,
+  supabaseMailSyncDb,
   type MailSyncConnection,
   type MailSyncDb,
   type NewMailRow,
@@ -68,6 +69,9 @@ class FakeDb implements MailSyncDb {
         error: null,
         understood_at: null,
         claimed_at: null,
+        applied_at: null,
+        apply_error: null,
+        apply_attempts: 0,
         created_at: NOW.toISOString(),
         ...r,
       } as MailMessage);
@@ -111,6 +115,32 @@ class FakeDb implements MailSyncDb {
     const m = this.messages.find((x) => x.id === id)!;
     Object.assign(m, { status: "error", error });
   }
+  async markApplied(id: string, appliedAt: string) {
+    Object.assign(this.messages.find((x) => x.id === id)!, { applied_at: appliedAt, apply_error: null });
+  }
+  async claimApplyAttempt(id: string, attempts: number) {
+    const m = this.messages.find((x) => x.id === id)!;
+    if (m.applied_at != null || m.apply_attempts !== attempts) return false;
+    Object.assign(m, { apply_attempts: attempts + 1, apply_error: "Interrupted before finishing" });
+    return true;
+  }
+  async markApplyFailed(id: string, error: string) {
+    Object.assign(this.messages.find((x) => x.id === id)!, { apply_error: error });
+  }
+  async listUnapplied(userId: string, limit: number) {
+    const started = (folder: MailFolder) => this.states.get(`${userId}:${folder}`)?.started_at ?? null;
+    return this.messages
+      .filter((m) => {
+        const from = started(m.folder);
+        return (
+          m.user_id === userId && m.status === "understood" && m.applied_at == null && m.apply_attempts < 3 &&
+          from != null && m.received_at >= from
+        );
+      })
+      .sort((a, b) => a.received_at.localeCompare(b.received_at))
+      .slice(0, limit)
+      .map((m) => ({ ...m }));
+  }
   async loadDirectory() {
     this.directoryLoads++;
     return this.directory;
@@ -152,12 +182,15 @@ function fakeGraph(pages: Record<MailFolder, Page[]>, attachments: Record<string
 
 const okUnderstand = vi.fn(async () => ({ understanding: { summary: "ok" } as never, model: "claude-sonnet-5-5" }));
 
-function deps(db: FakeDb, graph: ReturnType<typeof fakeGraph>["graph"], understand = okUnderstand) {
+const okApply = vi.fn(async (..._args: unknown[]) => undefined);
+
+function deps(db: FakeDb, graph: ReturnType<typeof fakeGraph>["graph"], understand = okUnderstand, apply = okApply) {
   return {
     db,
     now: () => NOW,
     graph,
     understand: understand as never,
+    apply: apply as never,
     tokenFor: async () => "access-token",
   };
 }
@@ -571,7 +604,7 @@ describe("runMailSync", () => {
 });
 
 describe("mailSyncOutcome", () => {
-  const r = { users: 1, stored: 0, skipped: 0, understood: 0, errors: 0, tokenFailures: 0, capped: 0, partial: false };
+  const r = { users: 1, stored: 0, skipped: 0, understood: 0, errors: 0, tokenFailures: 0, applied: 0, applyErrors: 0, capped: 0, partial: false };
   it("is ok for a quiet run and for a run that did useful work despite errors", () => {
     expect(mailSyncOutcome(r)).toBe("ok");
     expect(mailSyncOutcome({ ...r, stored: 3, errors: 1 })).toBe("ok");
@@ -583,5 +616,239 @@ describe("mailSyncOutcome", () => {
   it("is error when there were errors and nothing was stored or understood", () => {
     expect(mailSyncOutcome({ ...r, errors: 1 })).toBe("error");
     expect(mailSyncOutcome({ ...r, errors: 2, skipped: 4 })).toBe("error");
+  });
+});
+
+
+describe("runMailSync: acting on understood mail", () => {
+  const EARLY = "2026-12-10T00:00:00.000Z";
+  async function dbWithStates() {
+    const db = new FakeDb();
+    await db.createSyncState(USER, "inbox", EARLY);
+    await db.createSyncState(USER, "sent", EARLY);
+    return db;
+  }
+  const oneMail = () => fakeGraph({ inbox: [{ messages: [gm("a")], deltaLink: "d" }], sent: [] });
+
+  it("applies an understood row and marks it applied", async () => {
+    const db = await dbWithStates();
+    const apply = vi.fn(async (..._a: unknown[]) => undefined);
+    const res = await runMailSync(deps(db, oneMail().graph, okUnderstand, apply));
+    expect(apply).toHaveBeenCalledTimes(1);
+    const [row, understanding, ctx] = apply.mock.calls[0] as unknown as [MailMessage, unknown, Record<string, unknown>];
+    expect(row.graph_id).toBe("a");
+    expect(understanding).toMatchObject({ summary: "ok" });
+    expect(ctx).toEqual({
+      userId: USER,
+      ownAddresses: ["agent@example.test", "agent.personal@example.test"],
+      accessToken: "access-token",
+    });
+    expect(db.messages[0].applied_at).toBe(NOW.toISOString());
+    expect(res).toMatchObject({ understood: 1, applied: 1, applyErrors: 0, errors: 0 });
+  });
+
+  it("an apply throw leaves the row understood, counts the attempt, and is not an understanding error", async () => {
+    const db = await dbWithStates();
+    const apply = vi.fn(async (..._a: unknown[]) => {
+      throw new Error("part timeline failed: ".padEnd(400, "x"));
+    });
+    const res = await runMailSync(deps(db, oneMail().graph, okUnderstand, apply));
+    const m = db.messages[0];
+    expect(m.status).toBe("understood");
+    expect(m.applied_at).toBeNull();
+    expect(m.apply_attempts).toBe(1);
+    expect(m.apply_error!.length).toBe(300);
+    expect(res).toMatchObject({ understood: 1, errors: 0, applied: 0, applyErrors: 1 });
+    expect(mailSyncOutcome(res)).toBe("ok");
+  });
+
+  it("the next run retries a failed apply and marks it applied", async () => {
+    const db = await dbWithStates();
+    const failing = vi.fn(async (..._a: unknown[]) => {
+      throw new Error("boom");
+    });
+    await runMailSync(deps(db, oneMail().graph, okUnderstand, failing));
+    const apply = vi.fn(async (..._a: unknown[]) => undefined);
+    const res = await runMailSync(deps(db, fakeGraph({ inbox: [], sent: [] }).graph, okUnderstand, apply));
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(db.messages[0].applied_at).toBe(NOW.toISOString());
+    expect(res).toMatchObject({ applied: 1, applyErrors: 0, understood: 0 });
+  });
+
+  it("stops retrying at 3 attempts and keeps the error", async () => {
+    const db = await dbWithStates();
+    const failing = vi.fn(async (..._a: unknown[]) => {
+      throw new Error("boom");
+    });
+    await runMailSync(deps(db, oneMail().graph, okUnderstand, failing));
+    for (let i = 0; i < 2; i++) {
+      await runMailSync(deps(db, fakeGraph({ inbox: [], sent: [] }).graph, okUnderstand, failing));
+    }
+    expect(failing).toHaveBeenCalledTimes(3);
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 3, apply_error: "boom", applied_at: null, status: "understood" });
+    await runMailSync(deps(db, fakeGraph({ inbox: [], sent: [] }).graph, okUnderstand, failing));
+    expect(failing).toHaveBeenCalledTimes(3);
+  });
+
+  it("retries at most 5 rows a run", async () => {
+    const db = await dbWithStates();
+    const failing = vi.fn(async (..._a: unknown[]) => {
+      throw new Error("boom");
+    });
+    const msgs = Array.from({ length: 7 }, (_, i) => gm(`m${i}`, { receivedDateTime: `2026-12-11T0${i}:00:00Z` }));
+    await runMailSync(deps(db, fakeGraph({ inbox: [{ messages: msgs, deltaLink: "d" }], sent: [] }).graph, okUnderstand, failing));
+    const apply = vi.fn(async (..._a: unknown[]) => undefined);
+    await runMailSync(deps(db, fakeGraph({ inbox: [], sent: [] }).graph, okUnderstand, apply));
+    expect(apply).toHaveBeenCalledTimes(5);
+  });
+
+  it("a run past its deadline does not start a retry", async () => {
+    const db = await dbWithStates();
+    const failing = vi.fn(async (..._a: unknown[]) => {
+      throw new Error("boom");
+    });
+    await runMailSync(deps(db, oneMail().graph, okUnderstand, failing));
+    let t = NOW.getTime();
+    const graph = {
+      deltaPage: vi.fn(async () => {
+        t += 5 * 60_000;
+        return { messages: [], deltaLink: "d2" };
+      }),
+      listAttachments: vi.fn(async () => []),
+    };
+    const apply = vi.fn(async (..._a: unknown[]) => undefined);
+    const res = await runMailSync(
+      { ...deps(db, graph, okUnderstand, apply), now: () => new Date(t) },
+      { deadlineMs: NOW.getTime() + 4 * 60_000 },
+    );
+    expect(apply).not.toHaveBeenCalled();
+    expect(res.partial).toBe(true);
+  });
+
+  it("mail received before the sync began is never applied, new or retried", async () => {
+    const db = new FakeDb();
+    await db.createSyncState(USER, "inbox", "2026-12-11T20:00:00.000Z");
+    await db.createSyncState(USER, "sent", "2026-12-11T20:00:00.000Z");
+    const apply = vi.fn(async (..._a: unknown[]) => undefined);
+    const res = await runMailSync(deps(db, oneMail().graph, okUnderstand, apply));
+    expect(res.understood).toBe(1);
+    expect(apply).not.toHaveBeenCalled();
+    await runMailSync(deps(db, fakeGraph({ inbox: [], sent: [] }).graph, okUnderstand, apply));
+    expect(apply).not.toHaveBeenCalled();
+    expect(db.messages[0].applied_at).toBeNull();
+  });
+
+  it("a stored understanding in an old shape does not crash the retry", async () => {
+    const db = await dbWithStates();
+    await runMailSync(deps(db, oneMail().graph, okUnderstand, vi.fn(async () => { throw new Error("x"); }) as never));
+    db.messages[0].understanding = { summary: "old" };
+    const apply = vi.fn(async (..._a: unknown[]) => undefined);
+    await runMailSync(deps(db, fakeGraph({ inbox: [], sent: [] }).graph, okUnderstand, apply));
+    const u = (apply.mock.calls[0] as unknown as [unknown, { contact: unknown; deal: unknown }])[1];
+    expect(u.contact).toBeDefined();
+    expect(u.deal).toBeDefined();
+  });
+
+  it("M1: the attempt is counted before apply runs, so a run killed mid-apply still counts it", async () => {
+    const db = await dbWithStates();
+    const seen: number[] = [];
+    const never = vi.fn(async (row: unknown) => {
+      seen.push(db.messages.find((m) => m.id === (row as MailMessage).id)!.apply_attempts);
+      return new Promise<void>(() => undefined); // never returns: the run is killed here
+    });
+    void runMailSync(deps(db, oneMail().graph, okUnderstand, never as never));
+    await vi.waitFor(() => expect(never).toHaveBeenCalledTimes(1));
+    expect(seen).toEqual([1]);
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 1, applied_at: null, status: "understood" });
+  });
+
+  it("M1: a run that loses the conditional update skips the row", async () => {
+    const db = await dbWithStates();
+    await runMailSync(deps(db, oneMail().graph, okUnderstand, vi.fn(async () => { throw new Error("boom"); }) as never));
+    expect(db.messages[0].apply_attempts).toBe(1);
+    // Another run bumps the count between this run's read and its claim.
+    const list = db.listUnapplied.bind(db);
+    db.listUnapplied = async (userId: string, limit: number) => {
+      const rows = await list(userId, limit);
+      for (const r of rows) db.messages.find((m) => m.id === r.id)!.apply_attempts++;
+      return rows;
+    };
+    const apply = vi.fn(async (..._a: unknown[]) => undefined);
+    const res = await runMailSync(deps(db, fakeGraph({ inbox: [], sent: [] }).graph, okUnderstand, apply));
+    expect(apply).not.toHaveBeenCalled();
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 2, applied_at: null });
+    expect(res).toMatchObject({ applied: 0, applyErrors: 0 });
+  });
+
+  it("M1: a failed apply keeps the counted attempt and stores the error", async () => {
+    const db = await dbWithStates();
+    const failing = vi.fn(async (..._a: unknown[]) => { throw new Error("boom"); });
+    await runMailSync(deps(db, oneMail().graph, okUnderstand, failing));
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 1, apply_error: "boom" });
+  });
+
+  it("M6: received_at and started_at compare as times, not strings", async () => {
+    const db = new FakeDb();
+    // 09:00 at UTC-5 is 14:00Z; the mail came at 13:30Z, before the sync began.
+    await db.createSyncState(USER, "inbox", "2026-12-11T09:00:00-05:00");
+    await db.createSyncState(USER, "sent", "2026-12-11T09:00:00-05:00");
+    const apply = vi.fn(async (..._a: unknown[]) => undefined);
+    const graph = fakeGraph({ inbox: [{ messages: [gm("a", { receivedDateTime: "2026-12-11T13:30:00Z" })], deltaLink: "d" }], sent: [] }).graph;
+    await runMailSync(deps(db, graph, okUnderstand, apply));
+    expect(apply).not.toHaveBeenCalled();
+
+    // And the other way: a later instant written with an offset applies.
+    const db2 = new FakeDb();
+    await db2.createSyncState(USER, "inbox", "2026-12-11T14:00:00.000Z");
+    await db2.createSyncState(USER, "sent", "2026-12-11T14:00:00.000Z");
+    const graph2 = fakeGraph({ inbox: [{ messages: [gm("b", { receivedDateTime: "2026-12-11T10:30:00-04:00" })], deltaLink: "d" }], sent: [] }).graph;
+    await runMailSync(deps(db2, graph2, okUnderstand, apply));
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-review 4: a run killed mid-apply leaves a placeholder error; three of them stop with it", async () => {
+    const db = await dbWithStates();
+    const never = vi.fn(() => new Promise<void>(() => undefined));
+    void runMailSync(deps(db, oneMail().graph, okUnderstand, never as never));
+    await vi.waitFor(() => expect(never).toHaveBeenCalledTimes(1));
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 1, apply_error: "Interrupted before finishing" });
+    for (let i = 2; i <= 3; i++) {
+      void runMailSync(deps(db, fakeGraph({ inbox: [], sent: [] }).graph, okUnderstand, never as never));
+      await vi.waitFor(() => expect(never).toHaveBeenCalledTimes(i));
+    }
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 3, apply_error: "Interrupted before finishing", applied_at: null });
+  });
+
+  it("re-review 4: a finished apply clears the placeholder", async () => {
+    const db = await dbWithStates();
+    await runMailSync(deps(db, oneMail().graph, okUnderstand, vi.fn(async () => undefined) as never));
+    expect(db.messages[0]).toMatchObject({ apply_attempts: 1, apply_error: null, applied_at: NOW.toISOString() });
+  });
+
+  it("re-review 4: the Supabase claim is conditional and sets the placeholder; markApplied clears it", async () => {
+    const seen: Array<{ op: string; payload?: unknown; filters: string[] }> = [];
+    const admin = {
+      from: () => {
+        const entry: { op: string; payload?: unknown; filters: string[] } = { op: "", filters: [] };
+        seen.push(entry);
+        const q: Record<string, unknown> = {
+          update: (p: unknown) => ((entry.op = "update"), (entry.payload = p), q),
+          eq: (c: string, v: unknown) => (entry.filters.push(`${c}=${v}`), q),
+          is: (c: string, v: unknown) => (entry.filters.push(`${c} is ${v}`), q),
+          select: () => q,
+          then: (ok: (v: unknown) => unknown) => Promise.resolve({ data: [{ id: "m1" }], error: null }).then(ok),
+        };
+        return q;
+      },
+    };
+    const db = supabaseMailSyncDb(admin as never);
+    expect(await db.claimApplyAttempt("m1", 2)).toBe(true);
+    expect(seen[0]).toEqual({
+      op: "update",
+      payload: { apply_attempts: 3, apply_error: "Interrupted before finishing" },
+      filters: ["id=m1", "apply_attempts=2", "applied_at is null"],
+    });
+    await db.markApplied("m1", "2026-12-11T15:00:00.000Z");
+    expect(seen[1]!.payload).toEqual({ applied_at: "2026-12-11T15:00:00.000Z", apply_error: null });
   });
 });

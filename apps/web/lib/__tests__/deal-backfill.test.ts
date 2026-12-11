@@ -97,7 +97,7 @@ class FakeDb implements DealBackfillDb {
     Object.assign(m, { status: "processing", claimed_at: claimedAt });
     return { ...m };
   }
-  async markUnderstood(id: string, patch: { understanding: unknown; model: string; understood_at: string }) {
+  async markUnderstood(id: string, patch: { understanding: unknown; model: string; understood_at: string; applied_at?: string }) {
     Object.assign(this.messages.find((x) => x.id === id)!, { status: "understood", error: null, ...patch });
   }
   async markError(id: string, error: string) {
@@ -243,6 +243,12 @@ describe("runDealBackfill", () => {
     expect(row.claimed_at).toBe(NOW.toISOString());
     expect(fileDocs.mock.calls[0][1]).toMatchObject({ userId: USER, dealRef: PIPE, message: { graph_id: "m1" } });
     expect(linkPeople.mock.calls[0][1]).toMatchObject({ dealFileId: "file-1", message: { graph_id: "m1" } });
+  });
+
+  it("stamps applied_at when it marks a row understood, so the 5-minute run never applies it", async () => {
+    const { db, run } = setup([gm("m1")]);
+    await run();
+    expect(db.messages[0]!.applied_at).toBe(NOW.toISOString());
   });
 
   it("inserts new rows as processing with a claim, so the cron leaves them alone", async () => {
@@ -413,7 +419,7 @@ describe("runDealBackfill", () => {
     const { run } = setup([gm("m1")], {
       u: () => understanding({
         documents: [],
-        facts: [{ kind: "price", value: "$395,000", quote: "price of $395,000" }],
+        facts: [{ kind: "price", value: "$395,000", quote: "price of $395,000", statesChange: false }],
         signingNotice: { documentName: "Amendment", signedBy: ["Sam"] },
       }),
     });
@@ -444,8 +450,8 @@ describe("runDealBackfill", () => {
         senderRole: "co_op_agent",
         documents: [],
         facts: [
-          { kind: "price", value: "$385,000", quote: "offer of $385,000" },
-          { kind: "closing_date", value: "2027-02-01", quote: "closing February 1" },
+          { kind: "price", value: "$385,000", quote: "offer of $385,000", statesChange: false },
+          { kind: "closing_date", value: "2027-02-01", quote: "closing February 1", statesChange: false },
         ],
       }),
     });
@@ -460,7 +466,7 @@ describe("runDealBackfill", () => {
       u: () => understanding({
         senderRole: "lawyer",
         documents: [],
-        facts: [{ kind: "closing_date", value: "2027-01-20", quote: "closing is confirmed for January 20" }],
+        facts: [{ kind: "closing_date", value: "2027-01-20", quote: "closing is confirmed for January 20", statesChange: false }],
       }),
     });
     const r = await run();

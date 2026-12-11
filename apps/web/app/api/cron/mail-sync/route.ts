@@ -8,8 +8,12 @@
  *
  * Pulls new Inbox and Sent Items mail for each Microsoft connection, stores
  * it, marks mail to skip and understands the oldest pending messages
- * (lib/mail/sync.ts). Writes off: nothing is sent and no record outside the
- * mail tables changes, except a refreshed Outlook token being saved.
+ * (lib/mail/sync.ts). Writes are on for new mail: each understood message is
+ * acted on (lib/mail/apply-message.ts), which writes timeline entries, notes,
+ * tasks, new clients, closing-date changes, deal flags, filed documents and
+ * receipt expenses, each recorded in the ai ledger. Only mail that arrived
+ * after the sync began is acted on. Nothing is sent: no reply, draft or
+ * calendar call. A refreshed Outlook token is also saved.
  *
  * Always writes heartbeat cron:mail-sync (routine-heartbeats, 00191): "error"
  * when a token failed or the run had errors and stored and understood nothing
@@ -21,8 +25,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { writeHeartbeat } from "@/lib/cron/heartbeat";
 import { getValidMicrosoftToken } from "@/lib/microsoft/token-manager";
-import { deltaPage, listAttachments } from "@/lib/microsoft/mail-client";
+import { deltaPage, getAttachmentBytes, listAttachments } from "@/lib/microsoft/mail-client";
 import { understandMessage } from "@/lib/mail/understanding";
+import { applyMessage } from "@/lib/mail/apply-message";
+import { applyReceipt } from "@/lib/mail/apply-receipt";
 import { readDealDocument } from "@/lib/deals/document-reader";
 import { runDocumentReading, supabaseDownload } from "@/lib/deals/read-documents";
 import { sendConditionAlerts } from "@/lib/deals/condition-alerts";
@@ -70,6 +76,12 @@ export async function POST(req: NextRequest) {
         now: () => new Date(),
         graph: { deltaPage, listAttachments },
         understand: understandMessage,
+        apply: async (row, understanding, { userId, ownAddresses, accessToken }) => {
+          await applyMessage(
+            { admin: db, graph: { getAttachmentBytes }, accessToken, now: () => new Date(), applyReceipt },
+            { userId, ownAddresses, message: row, understanding },
+          );
+        },
         tokenFor,
       },
       { deadlineMs },
@@ -119,6 +131,7 @@ export async function POST(req: NextRequest) {
     const note =
       `${result.partial ? "partial: " : ""}${result.users} accounts, ${result.stored} stored, ` +
       `${result.skipped} skipped, ${result.understood} understood, ${result.errors} errors` +
+      `, ${result.applied} applied${result.applyErrors ? `, ${result.applyErrors} apply errors` : ""}` +
       `${result.tokenFailures ? `, ${result.tokenFailures} token failures` : ""}` +
       `${result.capped ? `, ${result.capped} at daily cap` : ""}` +
       docsNote +

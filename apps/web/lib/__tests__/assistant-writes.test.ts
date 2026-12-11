@@ -1,7 +1,7 @@
 /** Assistant write recorder. Made-up data only; a fake admin client. */
 import { describe, expect, it, vi } from "vitest";
-import { UNDO_EXCLUDED } from "@agent-runway/core/lib/ai-activity";
-import { assistantToolCallId, recordAssistantWrites, type AssistantWrite } from "../mail/assistant-writes";
+import { UNDO_EXCLUDED, actionUndoBlocker, groupWritesIntoActions } from "@agent-runway/core/lib/ai-activity";
+import { assistantToolCallId, partRecorded, recordAssistantWrites, type AssistantWrite } from "../mail/assistant-writes";
 
 function fakeAdmin(opts: { runId?: string | null; insertError?: boolean; insertThrows?: boolean } = {}) {
   const inserted: Record<string, unknown>[][] = [];
@@ -139,6 +139,69 @@ describe("recordAssistantWrites", () => {
     expect(inserted[0].map((r) => r.table_name)).toEqual(["work_contacts"]);
     expect(inserted[0][0].seq).toBe(0);
     expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});
+
+describe("new mail parts", () => {
+  it("records a timeline write to clients, skips a receipt write to clients", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { admin, inserted } = fakeAdmin();
+    const w = (table: AssistantWrite["table"]): AssistantWrite => ({ table, rowId: "r1", action: "update", before: { id: "r1" }, after: { id: "r1" } });
+    await recordAssistantWrites(admin, "u", "m", "timeline", [w("contact_activities"), w("clients")]);
+    expect(inserted[0].map((r) => r.table_name)).toEqual(["contact_activities", "clients"]);
+    await recordAssistantWrites(admin, "u", "m", "receipt", [w("clients"), w("mail_receipts"), w("vendor_rules")]);
+    expect(inserted[1].map((r) => r.table_name)).toEqual(["mail_receipts", "vendor_rules"]);
+    expect(inserted[1][0].irreversible_reason).toBe(UNDO_EXCLUDED.mail_receipts);
+    expect(inserted[1][1].irreversible_reason).toBe("Your standing business or personal answer for a vendor; answer again to change it.");
+    warn.mockRestore();
+  });
+
+  it("allows the documented tables per part", async () => {
+    const { admin, inserted } = fakeAdmin();
+    const w = (table: AssistantWrite["table"]): AssistantWrite => ({ table, rowId: "r", action: "insert", before: null, after: { id: "r" } });
+    await recordAssistantWrites(admin, "u", "m", "client", [w("clients")]);
+    await recordAssistantWrites(admin, "u", "m", "memory", [w("client_notes"), w("contact_tasks")]);
+    await recordAssistantWrites(admin, "u", "m", "deal", [w("pipeline_deals"), w("transactions")]);
+    await recordAssistantWrites(admin, "u", "m", "expense", [w("receipt_expenses")]);
+    expect(inserted.map((r) => r.length)).toEqual([1, 2, 2, 1]);
+    expect(inserted[0][0].tool_call_id).toBe("m:client");
+  });
+});
+
+describe("expense part", () => {
+  it("skips receipt_expenses under receipt, records it under expense, and that action is undoable", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { admin, inserted } = fakeAdmin();
+    const exp: AssistantWrite = { table: "receipt_expenses", rowId: "e1", action: "insert", before: null, after: { id: "e1", vendor: "Made Up Supply" } };
+    await recordAssistantWrites(admin, "u", "m", "receipt", [exp]);
+    expect(inserted).toHaveLength(0);
+    await recordAssistantWrites(admin, "u", "m", "expense", [exp]);
+    expect(inserted[0][0]).toMatchObject({ table_name: "receipt_expenses", tool_call_id: "m:expense", irreversible_reason: null });
+    const row = { ...inserted[0][0], id: "w1", created_at: new Date().toISOString(), undone_at: null } as never;
+    expect(actionUndoBlocker(groupWritesIntoActions([row])[0])).toBeNull();
+    warn.mockRestore();
+  });
+});
+
+describe("partRecorded", () => {
+  function ledger(result: { data?: unknown; error?: unknown } | "throw") {
+    const q: Record<string, ReturnType<typeof vi.fn>> = { eq: vi.fn(), limit: vi.fn() };
+    q.eq.mockReturnValue(q);
+    q.limit.mockImplementation(async () => { if (result === "throw") throw new Error("x"); return result; });
+    return { admin: { from: vi.fn(() => ({ select: () => q })) } as never, q };
+  }
+  it("is true when a row exists, queried by user and tool_call_id", async () => {
+    const { admin, q } = ledger({ data: [{ id: "w1" }], error: null });
+    expect(await partRecorded(admin, "u", "m", "deal")).toBe(true);
+    expect(q.eq).toHaveBeenCalledWith("user_id", "u");
+    expect(q.eq).toHaveBeenCalledWith("tool_call_id", "m:deal");
+  });
+  it("is false with no row, and false on an error without throwing", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await partRecorded(ledger({ data: [], error: null }).admin, "u", "m", "deal")).toBe(false);
+    expect(await partRecorded(ledger({ data: null, error: { code: "XX", message: "nope" } }).admin, "u", "m", "deal")).toBe(false);
+    expect(await partRecorded(ledger("throw").admin, "u", "m", "deal")).toBe(false);
     warn.mockRestore();
   });
 });

@@ -365,8 +365,8 @@ describe("REGRESSION — a timestamp column is never range-filtered with a bare 
       why: "briefingDateRanges(): now minus 14 days, toISOString()",
     },
     "apps/web/lib/mail/sync.ts": {
-      bounds: ["claimedBefore", "since"],
-      why: "runMailSync passes instants: now minus 15 minutes toISOString(), and atlanticDayStart(today).toISOString()",
+      bounds: ["claimedBefore", "since", "state.started_at"],
+      why: "runMailSync passes instants: now minus 15 minutes toISOString(), and atlanticDayStart(today).toISOString(); listUnapplied bounds by mail_sync_state.started_at, a timestamptz read back from the database",
     },
     "apps/web/lib/deals/read-documents.ts": {
       bounds: ["sinceIso"],
