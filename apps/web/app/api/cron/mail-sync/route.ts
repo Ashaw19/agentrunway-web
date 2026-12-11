@@ -12,13 +12,17 @@
  * acted on (lib/mail/apply-message.ts), which writes timeline entries, notes,
  * tasks, new clients, closing-date changes, deal flags, filed documents and
  * receipt expenses, each recorded in the ai ledger. Only mail that arrived
- * after the sync began is acted on. Nothing is sent: no reply, draft or
- * calendar call. A refreshed Outlook token is also saved.
+ * after the sync began is acted on. A refreshed Outlook token is also saved.
+ *
+ * Then (lib/mail/drafts-alerts.ts) reply drafts are saved to Outlook Drafts
+ * (never sent) and phone alerts are created, and removed when Andrew replies.
+ * Nothing is ever sent.
  *
  * Always writes heartbeat cron:mail-sync (routine-heartbeats, 00191): "error"
  * when a token failed or the run had errors and stored and understood nothing
- * (mailSyncOutcome), or when documents failed to read and none was read;
- * else "ok", with the counts as the note.
+ * (mailSyncOutcome), or when documents failed to read and none was read, or
+ * when drafts and alerts had errors and made no draft, alert or clear
+ * (draftsAlertsAllFailed); else "ok", with the counts as the note.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -32,7 +36,10 @@ import { applyReceipt } from "@/lib/mail/apply-receipt";
 import { readDealDocument } from "@/lib/deals/document-reader";
 import { runDocumentReading, supabaseDownload } from "@/lib/deals/read-documents";
 import { sendConditionAlerts } from "@/lib/deals/condition-alerts";
-import { createAlert } from "@/lib/microsoft/alert-calendar";
+import { createAlert, deleteAlert } from "@/lib/microsoft/alert-calendar";
+import { createReplyDraft, findDraftInConversation } from "@/lib/microsoft/mail-client";
+import { runDraftsAndAlerts } from "@/lib/mail/drafts-alerts";
+import { draftsAlertsAllFailed, draftsAlertsNote } from "@/lib/mail/drafts-alerts-note";
 import { mailSyncOutcome, runMailSync, supabaseMailSyncDb, type MailSyncConnection } from "@/lib/mail/sync";
 
 export const runtime = "nodejs";
@@ -87,9 +94,9 @@ export async function POST(req: NextRequest) {
       { deadlineMs },
     );
 
-    // After the mail run, with what is left of the budget. A failure in either
+    // After the mail run, with what is left of the budget. A failure in any
     // step goes in the note; the outcome turns "error" only when documents
-    // failed to read and none was read.
+    // failed to read and none was read, or drafts and alerts all failed.
     const tokenForUser = async (userId: string): Promise<string | null> => {
       const { data, error } = await db
         .from("email_connections")
@@ -128,6 +135,25 @@ export async function POST(req: NextRequest) {
       alertsNote = ", condition alerts failed";
     }
 
+    let draftsNote: string;
+    let draftsAllFailed = false;
+    try {
+      const da = await runDraftsAndAlerts(
+        {
+          admin: db,
+          now: () => new Date(),
+          tokenForUser,
+          graph: { createReplyDraft, findDraftInConversation, createAlert, deleteAlert },
+        },
+        { deadlineMs },
+      );
+      draftsNote = draftsAlertsNote(da);
+      draftsAllFailed = draftsAlertsAllFailed(da);
+    } catch (err) {
+      console.error("[mail-sync] drafts and alerts failed:", err instanceof Error ? err.message : "unknown");
+      draftsNote = draftsAlertsNote(null);
+    }
+
     const note =
       `${result.partial ? "partial: " : ""}${result.users} accounts, ${result.stored} stored, ` +
       `${result.skipped} skipped, ${result.understood} understood, ${result.errors} errors` +
@@ -135,8 +161,9 @@ export async function POST(req: NextRequest) {
       `${result.tokenFailures ? `, ${result.tokenFailures} token failures` : ""}` +
       `${result.capped ? `, ${result.capped} at daily cap` : ""}` +
       docsNote +
-      alertsNote;
-    const outcome = docsAllFailed ? "error" : mailSyncOutcome(result);
+      alertsNote +
+      draftsNote;
+    const outcome = docsAllFailed || draftsAllFailed ? "error" : mailSyncOutcome(result);
     await writeHeartbeat(ROUTINE_ID, outcome, note, db);
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {

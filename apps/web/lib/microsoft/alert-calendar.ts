@@ -35,7 +35,18 @@ export interface AlertInput {
   textTo?: { name: string; phone: string };
   draftWebLink?: string;
   arUrl?: string;
+  /**
+   * Sent as the event's transactionId: Graph drops a repeated POST with the
+   * same value, so a retry after a timeout never makes a second event.
+   */
+  transactionId?: string;
 }
+
+/**
+ * The event body Graph receives; transactionId only when one was given.
+ * Private, so anyone the calendar is shared with sees only "busy".
+ */
+export type AlertEvent = OutlookEventInput & { transactionId?: string; sensitivity: "private" };
 
 /** North American numbers to +1XXXXXXXXXX; null when not 10 or 11 digits. */
 export function toE164(phone: string): string | null {
@@ -76,7 +87,7 @@ function atlanticWallTime(d: Date): string {
   return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}`;
 }
 
-export function buildAlertEvent(input: AlertInput): OutlookEventInput {
+export function buildAlertEvent(input: AlertInput): AlertEvent {
   const start = new Date(input.at.getTime() + REMINDER_LEAD_MIN * 60 * 1000);
   const end = new Date(start.getTime() + ALERT_LENGTH_MS);
 
@@ -106,6 +117,8 @@ export function buildAlertEvent(input: AlertInput): OutlookEventInput {
     reminderMinutesBeforeStart: REMINDER_LEAD_MIN,
     showAs: "busy",
     categories: [ALERT_CATEGORY],
+    sensitivity: "private",
+    ...(input.transactionId ? { transactionId: input.transactionId } : {}),
   };
 }
 

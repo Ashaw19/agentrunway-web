@@ -2613,6 +2613,8 @@ export interface MailAttachmentMeta {
   isInline:     boolean;
 }
 
+export type DraftState = "none" | "requesting" | "created" | "failed" | "skipped";
+
 export interface MailMessage {
   id:               string;
   user_id:          string;
@@ -2643,6 +2645,15 @@ export interface MailMessage {
   /** The last reason acting on the message failed. */
   apply_error:      string | null;
   apply_attempts:   number;
+  /** Reply draft tracking (00208). */
+  draft_state:      DraftState;
+  /** The Outlook draft's message id. */
+  draft_graph_id:   string | null;
+  /** Link that opens the draft in Outlook. */
+  draft_web_link:   string | null;
+  draft_attempts:   number;
+  /** When Andrew's own reply was seen in the same conversation. */
+  replied_at:       string | null;
   created_at:       string;
 }
 
@@ -2675,6 +2686,24 @@ export interface VendorRule {
   vendor_key:  string;
   decision:    "business" | "personal";
   updated_at:  string;
+}
+
+export type AssistantAlertKind = "reply" | "unanswered" | "flag" | "receipt_question";
+export type AssistantAlertStatus = "pending" | "sent" | "failed" | "cleared";
+
+/** A phone alert (Outlook calendar event) the assistant raised (00208). */
+export interface AssistantAlert {
+  id:         string;
+  user_id:    string;
+  kind:       AssistantAlertKind;
+  /** mail_messages.id (reply, unanswered), assistant_flags.id (flag), mail_receipts.id (receipt_question). No FK. */
+  source_id:  string;
+  event_id:   string | null;
+  alert_at:   string;
+  status:     AssistantAlertStatus;
+  attempts:   number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface MailSyncState {

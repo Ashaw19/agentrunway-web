@@ -28,6 +28,7 @@ import {
   flagKindLabel,
   flagView,
   receiptTypeLabel,
+  replyStatus,
   senderRoleLabel,
   skipReasonLabel,
   truncateError,
@@ -217,6 +218,7 @@ function Card({ item }: { item: MailReviewItem }) {
           <>
             <Understanding item={item} />
             {item.applyFailed ? <p className="mt-2 text-xs text-muted-foreground">Couldn&apos;t act on this email</p> : null}
+            <ReplyLine item={item} />
           </>
         )}
       </div>
@@ -401,5 +403,23 @@ export function AssistantContent({ api = listMailReview, flagApi = FLAGS_API }: 
         </ul>
       )}
     </div>
+  );
+}
+
+function ReplyLine({ item }: { item: MailReviewItem }) {
+  const status = replyStatus(item);
+  if (!status) return null;
+  return (
+    <p className="mt-2 text-xs text-muted-foreground">
+      {status.kind === "replied" ? (
+        "Replied"
+      ) : status.href ? (
+        <a href={status.href} target="_blank" rel="noopener" className="underline">
+          Reply drafted
+        </a>
+      ) : (
+        "Reply drafted"
+      )}
+    </p>
   );
 }

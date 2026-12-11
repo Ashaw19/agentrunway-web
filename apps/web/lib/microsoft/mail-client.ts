@@ -1,7 +1,9 @@
 /**
- * Microsoft Graph mail client (read-only): delta sync of Inbox and Sent Items,
+ * Microsoft Graph mail client: delta sync of Inbox and Sent Items,
  * attachment metadata, and mapping to the stored row shape.
- * Agent Runway never sends mail; nothing here calls /send or /sendMail.
+ * The only writes save a reply as a draft in Outlook (create it, then set its
+ * text). Agent Runway never sends mail; no function here sends, and a test
+ * scans this folder and lib/mail to keep it so.
  */
 
 import type { MailFolder, MailMessage } from "@agent-runway/core/types/database";
@@ -151,6 +153,97 @@ export async function getAttachmentBytes(
     throw new Error("Outlook attachment download refused: attachment too large");
   }
   return { bytes, contentType: res.headers.get("content-type") };
+}
+
+const DRAFT_TIMEOUT_MS = 15_000;
+
+function statusError(message: string, status: number): Error & { status: number } {
+  return Object.assign(new Error(message), { status });
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** Plain text as HTML: escaped, each line break a <br>. */
+function textToHtml(text: string): string {
+  return escapeHtml(text).replace(/\r?\n/g, "<br>");
+}
+
+/**
+ * Save a reply to one message as a DRAFT in Outlook. Graph's createReply puts
+ * an empty reply (with the quoted original) in Drafts; nothing is sent. Our
+ * text is then written above the quote with a PATCH of the draft's body, so
+ * the text is HTML-escaped by us and never left to Graph's comment handling.
+ * If that PATCH fails the empty draft is still returned (better than losing
+ * it) and only the status is logged. Errors carry the status only, never the
+ * response body, which could echo email content.
+ */
+export async function createReplyDraft(
+  accessToken: string,
+  messageId: string,
+  text: string
+): Promise<{ id: string; webLink: string | null }> {
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    "Content-Type": "application/json",
+    Prefer: IMMUTABLE_ID,
+  };
+  const res = await fetch(`${GRAPH}/me/messages/${encodeURIComponent(messageId)}/createReply`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({}),
+    signal: AbortSignal.timeout(DRAFT_TIMEOUT_MS),
+  });
+  if (!res.ok) throw statusError(`Outlook draft create failed: ${res.status}`, res.status);
+  const json = (await res.json()) as {
+    id?: string;
+    webLink?: string;
+    body?: { contentType?: string; content?: string };
+  };
+  if (!json.id) throw statusError("Outlook draft create failed: no id", res.status);
+  const draft = { id: json.id, webLink: json.webLink ?? null };
+
+  const quoted = json.body?.content ?? "";
+  const quotedHtml = json.body?.contentType?.toLowerCase() === "text" ? textToHtml(quoted) : quoted;
+  const content = `<div>${textToHtml(text)}</div><br>${quotedHtml}`;
+  try {
+    const patch = await fetch(`${GRAPH}/me/messages/${encodeURIComponent(draft.id)}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ body: { contentType: "html", content } }),
+      signal: AbortSignal.timeout(DRAFT_TIMEOUT_MS),
+    });
+    if (!patch.ok) console.warn("[mail-client] draft text update failed:", patch.status);
+  } catch {
+    console.warn("[mail-client] draft text update failed: no answer");
+  }
+  return draft;
+}
+
+/** Find an existing draft in a conversation (used before re-creating one). */
+export async function findDraftInConversation(
+  accessToken: string,
+  conversationId: string
+): Promise<{ id: string; webLink: string | null } | null> {
+  const filter = `conversationId eq '${conversationId.replace(/'/g, "''")}'`;
+  const url =
+    `${GRAPH}/me/mailFolders/drafts/messages?$filter=${encodeURIComponent(filter)}` +
+    `&$select=id,webLink&$top=1`;
+  const res = await fetch(url, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${accessToken}`, Prefer: IMMUTABLE_ID },
+    signal: AbortSignal.timeout(DRAFT_TIMEOUT_MS),
+  });
+  if (!res.ok) throw statusError(`Outlook draft lookup failed: ${res.status}`, res.status);
+  const json = (await res.json()) as { value?: Array<{ id: string; webLink?: string }> };
+  const first = json.value?.[0];
+  return first ? { id: first.id, webLink: first.webLink ?? null } : null;
 }
 
 /**

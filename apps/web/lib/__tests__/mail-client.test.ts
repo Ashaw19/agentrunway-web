@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { deltaPage, listAttachments, searchMessages, getAttachmentBytes, toStoredMessage, type GraphMessage } from "@/lib/microsoft/mail-client";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createReplyDraft, findDraftInConversation, deltaPage, listAttachments, searchMessages, getAttachmentBytes, toStoredMessage, type GraphMessage } from "@/lib/microsoft/mail-client";
 
 function mockFetch(body: unknown, status = 200) {
   const fn = vi.fn().mockResolvedValue({
@@ -217,5 +220,223 @@ describe("getAttachmentBytes", () => {
   it("throws with status on a 404", async () => {
     bytesFetch({ status: 404 });
     await expect(getAttachmentBytes("tok", "m", "a")).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+/** fetch that answers each call in turn: [body, status] pairs, or an Error to throw. */
+function seqFetch(...answers: Array<[unknown, number] | Error>) {
+  const fn = vi.fn();
+  for (const a of answers) {
+    if (a instanceof Error) fn.mockRejectedValueOnce(a);
+    else {
+      const [body, status] = a;
+      fn.mockResolvedValueOnce({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      });
+    }
+  }
+  vi.stubGlobal("fetch", fn);
+  return fn;
+}
+
+const IMMUTABLE = 'IdType="ImmutableId"';
+const created = (body?: { contentType: string; content: string }) => ({
+  id: "d/1",
+  webLink: "https://outlook.example.test/d1",
+  ...(body ? { body } : {}),
+});
+
+describe("createReplyDraft", () => {
+  it("creates an empty reply (no comment), then PATCHes our text above the quoted original", async () => {
+    const f = seqFetch(
+      [created({ contentType: "html", content: "<div>On Mon, Pat wrote: Offer &amp; terms</div>" }), 201],
+      [{ id: "d/1" }, 200],
+    );
+    const out = await createReplyDraft("tok", "m/1", "Thanks Pat <script>\nFriday works.");
+    expect(f).toHaveBeenCalledTimes(2);
+
+    const [url1, init1] = f.mock.calls[0];
+    expect(String(url1)).toBe("https://graph.microsoft.com/v1.0/me/messages/m%2F1/createReply");
+    expect(init1.method).toBe("POST");
+    expect(init1.headers.Authorization).toBe("Bearer tok");
+    expect(init1.headers["Content-Type"]).toBe("application/json");
+    expect(init1.headers.Prefer).toBe(IMMUTABLE);
+    expect(JSON.parse(init1.body)).toEqual({});
+    expect(init1.signal).toBeInstanceOf(AbortSignal);
+
+    const [url2, init2] = f.mock.calls[1];
+    expect(String(url2)).toBe("https://graph.microsoft.com/v1.0/me/messages/d%2F1");
+    expect(init2.method).toBe("PATCH");
+    expect(init2.headers.Authorization).toBe("Bearer tok");
+    expect(init2.headers["Content-Type"]).toBe("application/json");
+    expect(init2.headers.Prefer).toBe(IMMUTABLE);
+    expect(init2.signal).toBeInstanceOf(AbortSignal);
+    expect(JSON.parse(init2.body)).toEqual({
+      body: {
+        contentType: "html",
+        content:
+          "<div>Thanks Pat &lt;script&gt;<br>Friday works.</div><br>" +
+          "<div>On Mon, Pat wrote: Offer &amp; terms</div>",
+      },
+    });
+
+    expect(out).toEqual({ id: "d/1", webLink: "https://outlook.example.test/d1" });
+  });
+
+  it("escapes every HTML special character and turns CRLF into <br> too", async () => {
+    const f = seqFetch([created({ contentType: "html", content: "" }), 201], [{}, 200]);
+    await createReplyDraft("tok", "m", `A & B "quoted" 'single' <b>\r\nnext`);
+    const content = JSON.parse(f.mock.calls[1][1].body).body.content as string;
+    expect(content).toBe("<div>A &amp; B &quot;quoted&quot; &#39;single&#39; &lt;b&gt;<br>next</div><br>");
+    expect(content).not.toContain("<b>");
+  });
+
+  it("escapes a text-type original and converts its newlines", async () => {
+    const f = seqFetch(
+      [created({ contentType: "text", content: "From: Pat <pat@example.test>\nOld line & more" }), 201],
+      [{}, 200],
+    );
+    await createReplyDraft("tok", "m", "Hi");
+    expect(JSON.parse(f.mock.calls[1][1].body).body).toEqual({
+      contentType: "html",
+      content: "<div>Hi</div><br>From: Pat &lt;pat@example.test&gt;<br>Old line &amp; more",
+    });
+  });
+
+  it("works when Graph returns no body on the created draft", async () => {
+    const f = seqFetch([created(), 201], [{}, 200]);
+    await createReplyDraft("tok", "m", "Hi");
+    expect(JSON.parse(f.mock.calls[1][1].body).body.content).toBe("<div>Hi</div><br>");
+  });
+
+  it("returns a null webLink when Graph omits it", async () => {
+    seqFetch([{ id: "d2" }, 201], [{}, 200]);
+    expect(await createReplyDraft("tok", "m", "x")).toEqual({ id: "d2", webLink: null });
+  });
+
+  it("a failed PATCH still returns the created draft, throws nothing and logs only the status", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    seqFetch([created({ contentType: "html", content: "<p>secret original</p>" }), 201], [{ error: "secret email content" }, 500]);
+    const out = await createReplyDraft("tok", "m", "Secret draft text");
+    expect(out).toEqual({ id: "d/1", webLink: "https://outlook.example.test/d1" });
+    expect(warn).toHaveBeenCalled();
+    const logged = warn.mock.calls.flat().map(String).join(" ");
+    expect(logged).toContain("500");
+    expect(logged).not.toMatch(/secret|Secret/);
+    warn.mockRestore();
+  });
+
+  it("a PATCH with no answer (timeout) still returns the created draft", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    seqFetch([created(), 201], new Error("The operation was aborted due to timeout"));
+    expect(await createReplyDraft("tok", "m", "x")).toEqual({ id: "d/1", webLink: "https://outlook.example.test/d1" });
+    warn.mockRestore();
+  });
+
+  it("throws with status and no response body text on a 403, and never PATCHes", async () => {
+    const f = seqFetch([{ error: { message: "secret email content" } }, 403]);
+    const err = await createReplyDraft("tok", "m", "x").catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.status).toBe(403);
+    expect(err.message).toBe("Outlook draft create failed: 403");
+    expect(err.message).not.toContain("secret");
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("a 2xx without a draft id is an error, and nothing is PATCHed", async () => {
+    const f = seqFetch([{}, 201]);
+    const err = await createReplyDraft("tok", "m", "x").catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toBe("Outlook draft create failed: no id");
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls only createReply and the draft itself: no send, reply or forward", async () => {
+    const f = seqFetch([created({ contentType: "html", content: "" }), 201], [{}, 200]);
+    await createReplyDraft("tok", "m1", "x");
+    const urls = f.mock.calls.map((c) => String(c[0]));
+    expect(urls).toEqual([
+      "https://graph.microsoft.com/v1.0/me/messages/m1/createReply",
+      "https://graph.microsoft.com/v1.0/me/messages/d%2F1",
+    ]);
+    for (const u of urls) expect(u).not.toMatch(/\/(send|sendMail|reply|replyAll|forward)(?![\w-])/);
+  });
+});
+
+describe("findDraftInConversation", () => {
+  it("GETs the drafts folder with an escaped, encoded filter", async () => {
+    const f = mockFetch({ value: [{ id: "d9", webLink: "https://outlook/d9" }] });
+    const out = await findDraftInConversation("tok", "conv'1&x");
+    const [url, init] = f.mock.calls[0];
+    expect(init.method).toBe("GET");
+    expect(init.headers.Authorization).toBe("Bearer tok");
+    expect(init.headers.Prefer).toBe('IdType="ImmutableId"');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(String(url)).not.toMatch(/ /);
+    const u = new URL(String(url));
+    expect(u.pathname).toBe("/v1.0/me/mailFolders/drafts/messages");
+    expect(u.searchParams.get("$filter")).toBe("conversationId eq 'conv''1&x'");
+    expect(u.searchParams.get("$select")).toBe("id,webLink");
+    expect(u.searchParams.get("$top")).toBe("1");
+    expect(out).toEqual({ id: "d9", webLink: "https://outlook/d9" });
+  });
+
+  it("returns null for an empty list and null webLink when missing", async () => {
+    mockFetch({ value: [] });
+    expect(await findDraftInConversation("tok", "c")).toBeNull();
+    mockFetch({ value: [{ id: "d" }] });
+    expect(await findDraftInConversation("tok", "c")).toEqual({ id: "d", webLink: null });
+  });
+
+  it("throws a status error without body text", async () => {
+    mockFetch({ error: "secret" }, 500);
+    const err = await findDraftInConversation("tok", "c").catch((e) => e);
+    expect(err.status).toBe(500);
+    expect(err.message).toBe("Outlook draft lookup failed: 500");
+  });
+});
+
+/** Every .ts file under a folder, recursively. */
+function tsFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) return tsFiles(p);
+    return e.isFile() && e.name.endsWith(".ts") ? [p] : [];
+  });
+}
+
+const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+/** A Graph send, reply, replyAll or forward path: the word ends the path segment (so not /createReply, not ./reply-rules). */
+const SEND_PATH = /\/(reply|replyAll|forward)(?![\w-])/;
+
+describe("Agent Runway never sends mail", () => {
+  const roots = ["../microsoft", "../mail"].map((d) => fileURLToPath(new URL(d, import.meta.url)));
+  const files = roots.flatMap(tsFiles);
+
+  it("scans every .ts file under lib/microsoft and lib/mail", () => {
+    const names = files.map((f) => f.split(/[\\/]/).slice(-2).join("/"));
+    expect(names).toEqual(expect.arrayContaining([
+      "microsoft/mail-client.ts", "microsoft/alert-calendar.ts", "microsoft/calendar-client.ts",
+      "mail/drafts-alerts.ts", "mail/reply-rules.ts", "mail/apply-message.ts", "mail/sync.ts",
+    ]));
+  });
+
+  it("the path check catches send paths and lets createReply and module paths through", () => {
+    for (const bad of ["/me/messages/x/reply'", "/me/messages/x/reply\"", "/me/messages/x/reply`", "/x/replyAll", "/x/forward?", "/x/reply/"]) {
+      expect(bad).toMatch(SEND_PATH);
+    }
+    for (const ok of ["/me/messages/x/createReply", "./reply-rules", "/x/replyOwed"]) {
+      expect(ok).not.toMatch(SEND_PATH);
+    }
+  });
+
+  it.each(files.map((f) => [f.split(/[\\/]/).slice(-2).join("/"), f]))("%s has no send, sendMail, reply, replyAll or forward endpoint", (_name, file) => {
+    const src = stripComments(readFileSync(file, "utf8"));
+    expect(src).not.toContain("/send");
+    expect(src).not.toContain("sendMail");
+    expect(src).not.toMatch(SEND_PATH);
   });
 });
