@@ -39,7 +39,12 @@ const READ_LIMIT = 50;
 export const MAX_FILE_ATTEMPTS = 3;
 
 type Row = Record<string, unknown>;
-type Message = Pick<MailMessage, "id" | "graph_id" | "received_at" | "attachments"> & { applied_at?: string | null };
+type Message = Pick<MailMessage, "id" | "graph_id" | "received_at" | "attachments"> & {
+  applied_at?: string | null;
+  apply_attempts?: number | null;
+};
+/** mail-sync gives up acting on an email after this many tries (MAX_APPLY_ATTEMPTS there). */
+const APPLY_GAVE_UP_AT = 3;
 
 export interface ReceiptCatchupDeps {
   admin: SupabaseClient;
@@ -65,7 +70,7 @@ function fail(step: string, error: { code?: string } | null): Error {
 async function readMessage(admin: SupabaseClient, userId: string, id: string): Promise<Message | null> {
   const { data, error } = await admin
     .from("mail_messages")
-    .select("id, graph_id, received_at, attachments, applied_at")
+    .select("id, graph_id, received_at, attachments, applied_at, apply_attempts")
     .eq("id", id)
     .eq("user_id", userId)
     .maybeSingle();
@@ -173,12 +178,13 @@ export async function fileMissingReceipts(
 
       if (mr.expense_id) {
         // Only an expense still without a file counts as a try.
-        const { data: has } = await admin
+        const { data: has, error: hasError } = await admin
           .from("receipt_expenses")
           .select("receipt_path")
           .eq("id", String(mr.expense_id))
           .eq("user_id", userId)
           .maybeSingle();
+        if (hasError) throw fail("receipt_expenses read", hasError);
         const path = (has as Row | null)?.receipt_path;
         if (!has || (typeof path === "string" && path !== "")) {
           await setReceipt(admin, mr, { filed_at: nowIso() });
@@ -204,7 +210,11 @@ export async function fileMissingReceipts(
       if (mr.decided_by === "andrew") {
         countedIn = recurringId ? "recurring" : total > 0 ? "already_in_ar" : "not_added";
       } else {
-        if (!msg.applied_at) continue; // still being acted on: next run
+        if (!msg.applied_at) {
+          // The mail run gave up on this email: its expense was never made.
+          if (Number(msg.apply_attempts ?? 0) >= APPLY_GAVE_UP_AT) await setReceipt(admin, mr, { file_attempts: MAX_FILE_ATTEMPTS });
+          continue; // else still being acted on: next run
+        }
         if (!recurringId) {
           // An expense the run never made: not ours to call counted.
           await setReceipt(admin, mr, { file_attempts: MAX_FILE_ATTEMPTS });

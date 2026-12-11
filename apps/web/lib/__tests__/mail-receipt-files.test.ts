@@ -206,6 +206,13 @@ describe("fileMissingReceipts", () => {
     expect(await fileMissingReceipts(deps(notApplied))).toEqual({ filed: 0, attached: 0, errors: 0 });
     expect(notApplied.rows("mail_receipts")[0]).toMatchObject({ file_attempts: 0, filed_at: null });
 
+    const gaveUp = fakeDb({
+      mail_messages: [mail("m1", "g1", { applied_at: null, apply_attempts: 3 })],
+      mail_receipts: [receipt("r1", "m1", { decided_by: "assistant" })],
+    });
+    expect(await fileMissingReceipts(deps(gaveUp))).toEqual({ filed: 0, attached: 0, errors: 0 });
+    expect(gaveUp.rows("mail_receipts")[0]!.file_attempts).toBe(3);
+
     const lost = fakeDb({ mail_messages: [mail("m1", "g1")], mail_receipts: [receipt("r1", "m1", { decided_by: "assistant" })] });
     expect(await fileMissingReceipts(deps(lost))).toEqual({ filed: 0, attached: 0, errors: 0 });
     expect(lost.rows("filed_receipts")).toEqual([]);
