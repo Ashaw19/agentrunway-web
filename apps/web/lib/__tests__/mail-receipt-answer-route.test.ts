@@ -1,15 +1,17 @@
 /** POST /api/assistant/receipt-answer: auth, body checks and status codes. Made-up data only. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { state, answerReceipt } = vi.hoisted(() => ({
+const { state, answerReceipt, tokenFor } = vi.hoisted(() => ({
   state: { user: true as boolean },
   answerReceipt: vi.fn(),
+  tokenFor: vi.fn(() => async () => null),
 }));
 
 vi.mock("@/lib/supabase/request-user", () => ({
   getRequestUser: async () => (state.user ? { user: { id: "user-1" }, supabase: {} } : null),
 }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({ from: () => ({}) }) }));
+vi.mock("@/lib/mail/outlook-token", () => ({ outlookTokenForUser: tokenFor }));
 vi.mock("@/lib/mail/receipt-answer", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/mail/receipt-answer")>()),
   answerReceipt,
@@ -31,7 +33,7 @@ function post(body: unknown) {
 beforeEach(() => {
   state.user = true;
   answerReceipt.mockReset();
-  answerReceipt.mockResolvedValue({ ok: true, settled: 2 });
+  answerReceipt.mockResolvedValue({ ok: true, settled: 2, expenseMade: false });
 });
 
 describe("POST /api/assistant/receipt-answer", () => {
@@ -53,9 +55,11 @@ describe("POST /api/assistant/receipt-answer", () => {
   it("200 with the settled count; always defaults to true and the user id comes from the session", async () => {
     const res = await post({ receiptId: ID, decision: "business", categoryKey: "office_supplies", userId: "someone-else" });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, settled: 2 });
+    expect(await res.json()).toEqual({ ok: true, settled: 2, expenseMade: false });
     const [deps, input] = answerReceipt.mock.calls[0]!;
     expect(deps.userId).toBe("user-1");
+    expect(deps).not.toHaveProperty("now");
+    expect(tokenFor).toHaveBeenCalledWith(expect.anything(), "user-1");
     expect(input).toEqual({ receiptId: ID, decision: "business", always: true, categoryKey: "office_supplies" });
   });
 

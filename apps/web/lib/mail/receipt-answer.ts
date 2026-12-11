@@ -10,17 +10,28 @@
  * expense already in AR on the same day with the same total. For the softer
  * signs (a recurring entry, the same vendor and total within 35 days) his
  * answer wins. A true duplicate still settles the question, with no second
- * expense.
+ * expense; the result's expenseMade says whether an expense is there for it.
  *
- * The row becomes decided_by 'andrew'. With "always", vendor_rules is
- * upserted on (user_id, vendor_key) and every other unanswered 'ask' receipt
- * of the same vendor_key is settled the same way, each with its own category
- * (a business one without a category, or without a total, stays a question).
- * The expense is made before its row is marked, so a failure part way leaves
- * the question open to answer again; the expense id is deterministic, so a
+ * Claim first: one conditional update (still 'ask', decided_by as read) sets
+ * decided_by 'andrew', so of two answers racing only one goes on; the other
+ * gets ALREADY_ANSWERED. A Personal claim is the whole answer. For Business
+ * the winner then makes the expense and sets the decision (expense_id is
+ * linked by createReceiptExpense). If anything after the claim throws, the
+ * claim is given back (decided_by as it was) and the error rethrown, so the
+ * question can be answered again; the expense id is deterministic, so a
  * second try never makes a second expense.
  *
- * Each settled receipt's 'receipt_question' phone alert is removed: a sent one
+ * With "always", once the claim is won, vendor_rules is upserted on
+ * (user_id, vendor_key) and every other unanswered 'ask' receipt of the same
+ * vendor_key is settled the same way, claim first, each with its own
+ * category (a business one without a category or a total stays a question).
+ * Those get the full checks, as new mail under a vendor rule does: any sign
+ * that the bill may already be in AR gives the claim back and leaves it a
+ * question. A failure on one of them is logged by id, leaves it a question,
+ * and never fails the answer.
+ *
+ * Each settled receipt's 'receipt_question' phone alert is removed (clearAlerts,
+ * in a finally, for whatever was settled): a sent one
  * is deleted from Outlook (404 is fine) then marked cleared; a pending one is
  * cleared without Outlook. A missing token or an Outlook failure leaves that
  * alert as it is, logged by id, and never fails the answer.
@@ -35,6 +46,7 @@ import type { MailMessage } from "@agent-runway/core/types/database";
 import type { deleteAlert } from "@/lib/microsoft/alert-calendar";
 import { getAttachmentBytes } from "@/lib/microsoft/mail-client";
 import { createReceiptExpense } from "./apply-receipt";
+import { clearAlerts } from "./clear-alerts";
 
 export const RECEIPT_NOT_FOUND = "That receipt question wasn't found.";
 export const ALREADY_ANSWERED = "That question was already answered.";
@@ -49,7 +61,6 @@ const RECEIPT_COLUMNS = "id, user_id, mail_message_id, vendor, vendor_key, total
 export interface AnswerReceiptDeps {
   admin: SupabaseClient;
   userId: string;
-  now: () => Date;
   tokenForUser: (userId: string) => Promise<string | null>;
   deleteAlert: typeof deleteAlert;
   /** Outlook attachment download; the real Graph call when left out. */
@@ -63,9 +74,10 @@ export interface AnswerReceiptInput {
   categoryKey?: string;
 }
 
-export type AnswerReceiptResult = { ok: true; settled: number } | { ok: false; error: string };
+export type AnswerReceiptResult = { ok: true; settled: number; expenseMade: boolean } | { ok: false; error: string };
 
 type Row = Record<string, unknown>;
+type Settle = { settled: true; expenseMade: boolean } | { settled: false };
 
 interface Ctx {
   deps: AnswerReceiptDeps;
@@ -80,7 +92,9 @@ function dbError(step: string, error: { code?: string } | null): Error {
 
 function statusOf(err: unknown): string {
   const s = (err as { status?: unknown } | null)?.status;
-  return typeof s === "number" || typeof s === "string" ? String(s) : err instanceof Error ? err.name : "unknown";
+  if (typeof s === "number" || typeof s === "string") return String(s);
+  // Our own errors carry only a step and a code.
+  return err instanceof Error && /^\[(receipt-answer|apply-receipt)\]/.test(err.message) ? err.message : err instanceof Error ? err.name : "unknown";
 }
 
 /** Still Andrew's to answer: the assistant asked, and nobody has answered. */
@@ -98,13 +112,57 @@ function lazyToken(deps: AnswerReceiptDeps): () => Promise<string | null> {
 }
 
 /**
- * Settles one open receipt: for business, the expense first (unless a true
- * duplicate is already in AR), then the row. False when the row was answered
- * meanwhile.
+ * Claims an open receipt for Andrew: one conditional update that only one
+ * request can win. A Personal claim is the whole answer. False when another
+ * answer (or a change by the assistant) got there first.
  */
-async function settle(ctx: Ctx, row: Row, decision: "business" | "personal", category: string | null): Promise<boolean> {
+async function claim(ctx: Ctx, row: Row, decision: "business" | "personal"): Promise<boolean> {
   const { admin, userId } = ctx.deps;
-  if (decision === "business") {
+  const patch: Row = { decided_by: "andrew" };
+  if (decision === "personal") patch.decision = "personal";
+  const { data, error } = await admin
+    .from("mail_receipts")
+    .update(patch)
+    .eq("id", String(row.id))
+    .eq("user_id", userId)
+    .eq("decision", "ask")
+    .eq("decided_by", String(row.decided_by))
+    .select("id");
+  if (error) throw dbError("mail_receipts claim", error);
+  return Array.isArray(data) && data.length > 0;
+}
+
+/**
+ * Gives a claim back: a question again, decided_by as it was. A Personal
+ * claim set the decision too; a finished Business answer is never undone
+ * here. Logs and swallows its own failure.
+ */
+async function release(ctx: Ctx, row: Row): Promise<void> {
+  const { admin, userId } = ctx.deps;
+  try {
+    const { error } = await admin
+      .from("mail_receipts")
+      .update({ decision: "ask", decided_by: row.decided_by })
+      .eq("id", String(row.id))
+      .eq("user_id", userId)
+      .in("decision", ["ask", "personal"])
+      .eq("decided_by", "andrew");
+    if (error) throw dbError("mail_receipts release", error);
+  } catch (err) {
+    console.warn(LOG, "claim not given back", String(row.id), statusOf(err));
+  }
+}
+
+/**
+ * The expense for a claimed business receipt, then the decision on the row.
+ * holdBackOn "same_bill" (the receipt Andrew answered): a true duplicate
+ * settles it with no expense. "any_sign" (receipts settled by "always", like
+ * new mail under a vendor rule): any sign holds it back, and a held one is
+ * given back and stays a question. Throws after giving the claim back.
+ */
+async function finishBusiness(ctx: Ctx, row: Row, category: string, holdBackOn: "same_bill" | "any_sign"): Promise<Settle> {
+  const { admin, userId } = ctx.deps;
+  try {
     const { data: msg, error } = await admin
       .from("mail_messages")
       .select("id, graph_id, received_at, attachments")
@@ -113,68 +171,54 @@ async function settle(ctx: Ctx, row: Row, decision: "business" | "personal", cat
       .maybeSingle();
     if (error) throw dbError("mail_messages read", error);
     if (!msg) throw dbError("mail_messages read", null);
-    await createReceiptExpense({
+    const made = await createReceiptExpense({
       admin,
       userId,
       graph: ctx.deps.graph ?? { getAttachmentBytes },
       accessToken: ctx.token,
       message: msg as Pick<MailMessage, "id" | "graph_id" | "received_at" | "attachments">,
       receipt: { ...row, category_key: category },
-      holdBackOn: "same_bill",
+      holdBackOn,
     });
+    if (holdBackOn === "any_sign" && (made.status === "held" || made.status === "incomplete")) {
+      await release(ctx, row);
+      return { settled: false };
+    }
+    const { error: answerError } = await admin
+      .from("mail_receipts")
+      .update({ decision: "business", category_key: category })
+      .eq("id", String(row.id))
+      .eq("user_id", userId)
+      .eq("decision", "ask")
+      .eq("decided_by", "andrew");
+    if (answerError) throw dbError("mail_receipts answer", answerError);
+    return { settled: true, expenseMade: made.status === "made" || made.status === "exists" };
+  } catch (err) {
+    await release(ctx, row);
+    throw err;
   }
-  const patch: Row = { decision, decided_by: "andrew" };
-  if (decision === "business") patch.category_key = category;
-  const { data, error } = await admin
-    .from("mail_receipts")
-    .update(patch)
-    .eq("id", String(row.id))
-    .eq("user_id", userId)
-    .eq("decision", "ask")
-    .neq("decided_by", "andrew")
-    .select("id");
-  if (error) throw dbError("mail_receipts answer", error);
-  return Array.isArray(data) && data.length > 0;
 }
 
-/** Removes and clears the settled receipts' phone alerts. Never throws. */
-async function clearAlerts(ctx: Ctx, receiptIds: string[]): Promise<void> {
-  const { admin, userId } = ctx.deps;
-  let alerts: Array<{ id: string; event_id: string | null; status: string }> = [];
+/** The stored category of a receipt, or null. */
+function storedCategory(row: Row): string | null {
+  return typeof row.category_key === "string" && row.category_key ? row.category_key : null;
+}
+
+/**
+ * Settles another open receipt of the same vendor ("always"). Never throws:
+ * a failure is logged by id and leaves it a question.
+ */
+async function settleOther(ctx: Ctx, other: Row, decision: "business" | "personal"): Promise<boolean> {
   try {
-    const { data, error } = await admin
-      .from("assistant_alerts")
-      .select("id, event_id, status")
-      .eq("user_id", userId)
-      .eq("kind", "receipt_question")
-      .in("source_id", receiptIds)
-      .in("status", ["pending", "sent"]);
-    if (error) throw dbError("assistant_alerts read", error);
-    alerts = (data ?? []) as typeof alerts;
+    const category = storedCategory(other);
+    // Andrew picks a category per receipt: one without stays a question.
+    if (decision === "business" && (!category || !(Number(other.total) > 0))) return false;
+    if (!(await claim(ctx, other, decision))) return false;
+    if (decision === "personal") return true;
+    return (await finishBusiness(ctx, other, category!, "any_sign")).settled;
   } catch (err) {
-    console.warn(LOG, "alerts not read for", userId, statusOf(err));
-    return;
-  }
-  for (const a of alerts) {
-    try {
-      if (a.status === "sent" && a.event_id) {
-        const token = await ctx.token();
-        if (!token) {
-          console.warn(LOG, "alert left without an Outlook token", a.id);
-          continue;
-        }
-        await ctx.deps.deleteAlert(token, a.event_id);
-      }
-      const { error } = await admin
-        .from("assistant_alerts")
-        .update({ status: "cleared" })
-        .eq("id", a.id)
-        .eq("user_id", userId)
-        .eq("status", a.status);
-      if (error) throw dbError("assistant_alerts clear", error);
-    } catch (err) {
-      console.warn(LOG, "alert clear failed", a.id, statusOf(err));
-    }
+    console.warn(LOG, "other receipt not settled", String(other.id), statusOf(err));
+    return false;
   }
 }
 
@@ -197,7 +241,7 @@ export async function answerReceipt(deps: AnswerReceiptDeps, input: AnswerReceip
       if (!isReceiptCategoryKey(input.categoryKey)) return { ok: false, error: PICK_CATEGORY };
       category = input.categoryKey;
     } else {
-      category = typeof row.category_key === "string" && row.category_key ? row.category_key : null;
+      category = storedCategory(row);
     }
     if (!category) return { ok: false, error: PICK_CATEGORY };
     if (!(Number(row.total) > 0)) return { ok: false, error: NO_TOTAL };
@@ -205,41 +249,54 @@ export async function answerReceipt(deps: AnswerReceiptDeps, input: AnswerReceip
 
   const ctx: Ctx = { deps, token: lazyToken(deps) };
   const vendorKey = String(row.vendor_key);
-
-  // The rule first: it is safe to repeat, and an answer that fails part way can be given again.
-  if (input.always) {
-    const { error: ruleError } = await admin
-      .from("vendor_rules")
-      .upsert({ user_id: userId, vendor_key: vendorKey, decision: input.decision }, { onConflict: "user_id,vendor_key" });
-    if (ruleError) throw dbError("vendor_rules upsert", ruleError);
-  }
-
-  if (!(await settle(ctx, row, input.decision, category))) return { ok: false, error: ALREADY_ANSWERED };
-  const settled = [String(row.id)];
-
-  if (input.always) {
-    const { data: others, error: othersError } = await admin
-      .from("mail_receipts")
-      .select(RECEIPT_COLUMNS)
-      .eq("user_id", userId)
-      .eq("vendor_key", vendorKey)
-      .eq("decision", "ask")
-      .neq("decided_by", "andrew")
-      .neq("id", String(row.id))
-      .order("created_at", { ascending: true })
-      .limit(OTHERS_LIMIT);
-    if (othersError) throw dbError("mail_receipts same vendor", othersError);
-    for (const other of (others ?? []) as unknown as Row[]) {
-      let otherCategory: string | null = null;
-      if (input.decision === "business") {
-        otherCategory = typeof other.category_key === "string" && other.category_key ? other.category_key : null;
-        // Andrew picks a category per receipt: one without stays a question.
-        if (!otherCategory || !(Number(other.total) > 0)) continue;
+  const settled: string[] = [];
+  try {
+    // ── the receipt Andrew answered: claim it, or someone else did ──
+    if (!(await claim(ctx, row, input.decision))) return { ok: false, error: ALREADY_ANSWERED };
+    if (input.always) {
+      const { error: ruleError } = await admin
+        .from("vendor_rules")
+        .upsert({ user_id: userId, vendor_key: vendorKey, decision: input.decision }, { onConflict: "user_id,vendor_key" });
+      if (ruleError) {
+        await release(ctx, row);
+        throw dbError("vendor_rules upsert", ruleError);
       }
-      if (await settle(ctx, other, input.decision, otherCategory)) settled.push(String(other.id));
     }
-  }
+    let expenseMade = false;
+    if (input.decision === "business") {
+      const out = await finishBusiness(ctx, row, category!, "same_bill");
+      expenseMade = out.settled && out.expenseMade;
+    }
+    settled.push(String(row.id));
 
-  await clearAlerts(ctx, settled);
-  return { ok: true, settled: settled.length };
+    // ── the vendor's other open questions: never fail the answer ──
+    if (input.always) {
+      try {
+        const { data: others, error: othersError } = await admin
+          .from("mail_receipts")
+          .select(RECEIPT_COLUMNS)
+          .eq("user_id", userId)
+          .eq("vendor_key", vendorKey)
+          .eq("decision", "ask")
+          .neq("decided_by", "andrew")
+          .neq("id", String(row.id))
+          .order("created_at", { ascending: true })
+          .limit(OTHERS_LIMIT);
+        if (othersError) throw dbError("mail_receipts same vendor", othersError);
+        for (const other of (others ?? []) as unknown as Row[]) {
+          if (await settleOther(ctx, other, input.decision)) settled.push(String(other.id));
+        }
+      } catch (err) {
+        console.warn(LOG, "other receipts not read for", String(row.id), statusOf(err));
+      }
+    }
+    return { ok: true, settled: settled.length, expenseMade };
+  } finally {
+    // Outlook's error text never reaches the log: only its status.
+    const deleteAlert = (token: string, eventId: string) =>
+      deps.deleteAlert(token, eventId).catch((err: unknown) => {
+        throw new Error(`Outlook alert delete ${statusOf(err)}`);
+      });
+    await clearAlerts(admin, userId, "receipt_question", settled, ctx.token, deleteAlert);
+  }
 }

@@ -9,7 +9,6 @@ type Row = Record<string, unknown>;
 type Err = { code?: string; message: string };
 
 const USER = "user-1";
-const NOW = new Date("2026-03-11T15:00:00.000Z");
 
 function fakeDb(seed: Record<string, Row[]> = {}) {
   const tables: Record<string, Row[]> = {};
@@ -18,8 +17,10 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
   const calls: Array<{ table: string; op: string }> = [];
   const uploads: Array<{ path: string; contentType?: string }> = [];
   let n = 0;
+  let failWhen: ((table: string, op: string, eqs: Row) => Err | null) | null = null;
 
   function builder(table: string) {
+    const eqs: Row = {};
     let op: "select" | "insert" | "update" | "upsert" = "select";
     let payload: Row[] = [];
     let patch: Row = {};
@@ -28,6 +29,8 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
     let max = Infinity;
     const run = (): { data: Row[] | null; error: Err | null } => {
       calls.push({ table, op });
+      const injected = failWhen?.(table, op, eqs) ?? null;
+      if (injected) return { data: null, error: injected };
       const match = (r: Row) => filters.every((f) => f(r));
       if (op === "insert") {
         const made: Row[] = [];
@@ -63,7 +66,7 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
         (op = "upsert"), (payload = Array.isArray(r) ? r : [r]), (conflict = (opts?.onConflict ?? "id").split(",").map((s) => s.trim())), q
       ),
       update: (p: Row) => ((op = "update"), (patch = p), q),
-      eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), q),
+      eq: (c: string, v: unknown) => ((eqs[c] = v), filters.push((r) => r[c] === v), q),
       neq: (c: string, v: unknown) => (filters.push((r) => r[c] !== v), q),
       in: (c: string, v: unknown[]) => (filters.push((r) => v.includes(r[c])), q),
       is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), q),
@@ -100,6 +103,7 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
     uploads,
     ledger: (graph: string, part: string) => rows("ai_run_writes").filter((r) => r.tool_call_id === `${graph}:${part}`),
     writes: () => calls.filter((c) => c.op !== "select"),
+    failWhen: (fn: (table: string, op: string, eqs: Row) => Err | null) => (failWhen = fn),
   };
 }
 
@@ -146,7 +150,7 @@ function deps(db: Db, over: Partial<Parameters<typeof answerReceipt>[0]> = {}) {
     deleteAlert,
     tokenForUser,
     getAttachmentBytes,
-    d: { admin: db.admin, userId: USER, now: () => NOW, tokenForUser, deleteAlert, graph: { getAttachmentBytes }, ...over },
+    d: { admin: db.admin, userId: USER, tokenForUser, deleteAlert, graph: { getAttachmentBytes }, ...over },
   };
 }
 
@@ -159,7 +163,7 @@ describe("answerReceipt", () => {
   it("business with the stored category makes one expense, recorded under part expense and undoable", async () => {
     const db = seed();
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: false });
-    expect(res).toEqual({ ok: true, settled: 1 });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
 
     const exId = deterministicId("graph-a", "expense", 0);
     expect(db.rows("receipt_expenses")).toHaveLength(1);
@@ -213,7 +217,7 @@ describe("answerReceipt", () => {
     const db = seed();
     db.rows("mail_receipts")[0]!.category_key = null;
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: false, categoryKey: "vehicle_fuel" });
-    expect(res).toEqual({ ok: true, settled: 1 });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
     expect(db.rows("receipt_expenses")[0]!.category_key).toBe("vehicle_fuel");
     expect(db.rows("mail_receipts")[0]!.category_key).toBe("vehicle_fuel");
   });
@@ -229,7 +233,7 @@ describe("answerReceipt", () => {
   it("personal makes no expense", async () => {
     const db = seed();
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "personal", always: false });
-    expect(res).toEqual({ ok: true, settled: 1 });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: false });
     expect(db.rows("receipt_expenses")).toHaveLength(0);
     expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "personal", decided_by: "andrew" });
     expect(db.rows("mail_receipts")[0]!.expense_id).toBeNull();
@@ -251,7 +255,7 @@ describe("answerReceipt", () => {
       vendor_rules: [{ user_id: USER, vendor_key: "northwind paper", decision: "personal" }],
     });
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true });
-    expect(res).toEqual({ ok: true, settled: 3 });
+    expect(res).toEqual({ ok: true, settled: 3, expenseMade: true });
 
     expect(db.rows("vendor_rules")).toEqual([{ user_id: USER, vendor_key: "northwind paper", decision: "business" }]);
     const by = (id: string) => db.rows("mail_receipts").find((r) => r.id === id)!;
@@ -274,7 +278,7 @@ describe("answerReceipt", () => {
       mail_receipts: [receipt("rcpt-b", "mail-b", { total: 20 }), receipt("rcpt-d", "mail-d", { total: 12, category_key: null })],
     });
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "personal", always: true });
-    expect(res).toEqual({ ok: true, settled: 3 });
+    expect(res).toEqual({ ok: true, settled: 3, expenseMade: false });
     expect(db.rows("vendor_rules")).toEqual([{ user_id: USER, vendor_key: "northwind paper", decision: "personal" }]);
     expect(db.rows("mail_receipts").every((r) => r.decision === "personal" && r.decided_by === "andrew")).toBe(true);
     expect(db.rows("receipt_expenses")).toHaveLength(0);
@@ -310,7 +314,7 @@ describe("answerReceipt", () => {
     });
     const t = deps(db);
     const res = await answerReceipt(t.d, { receiptId: "rcpt-a", decision: "personal", always: true });
-    expect(res).toEqual({ ok: true, settled: 2 });
+    expect(res).toEqual({ ok: true, settled: 2, expenseMade: false });
     expect(t.deleteAlert).toHaveBeenCalledTimes(1);
     expect(t.deleteAlert).toHaveBeenCalledWith("tok", "ev-1");
     const alert = (id: string) => db.rows("assistant_alerts").find((r) => r.id === id)!;
@@ -331,7 +335,7 @@ describe("answerReceipt", () => {
     const logged = JSON.stringify([...warn.mock.calls, ...err.mock.calls]);
     warn.mockRestore();
     err.mockRestore();
-    expect(res).toEqual({ ok: true, settled: 1 });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
     expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew" });
     expect(db.rows("receipt_expenses")).toHaveLength(1);
     expect(db.rows("assistant_alerts")[0]!.status).toBe("sent");
@@ -350,7 +354,7 @@ describe("answerReceipt", () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       const res = await answerReceipt(t.d, { receiptId: "rcpt-a", decision: "business", always: false });
       warn.mockRestore();
-      expect(res).toEqual({ ok: true, settled: 1 });
+      expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
       expect(t.deleteAlert).not.toHaveBeenCalled();
       expect(db.rows("assistant_alerts")[0]!.status).toBe("sent");
       expect(db.rows("receipt_expenses")).toHaveLength(1);
@@ -373,7 +377,7 @@ describe("answerReceipt", () => {
     for (const vendor of ["Northwind Paper", "SQ *NWP 0042"]) {
       const db = seed({ receipt_expenses: [{ id: "hand-1", user_id: USER, vendor, expense_date: "2026-03-05", total_amount: 56.5 }] });
       const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: false });
-      expect(res).toEqual({ ok: true, settled: 1 });
+      expect(res).toEqual({ ok: true, settled: 1, expenseMade: false });
       expect(db.rows("receipt_expenses")).toHaveLength(1);
       expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew", expense_id: null });
       expect(db.rows("ai_run_writes")).toHaveLength(0);
@@ -394,7 +398,7 @@ describe("answerReceipt", () => {
       const db = seed(s);
       const before = db.rows("receipt_expenses").length;
       const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: false });
-      expect(res).toEqual({ ok: true, settled: 1 });
+      expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
       expect(db.rows("receipt_expenses")).toHaveLength(before + 1);
       expect(db.rows("mail_receipts").find((r) => r.id === "rcpt-a")).toMatchObject({ expense_id: deterministicId("graph-a", "expense", 0) });
     }
@@ -405,7 +409,110 @@ describe("answerReceipt", () => {
       ai_run_writes: [{ id: "w-1", user_id: USER, tool_call_id: "graph-a:expense", table_name: "receipt_expenses", undone_at: "2026-03-10T00:00:00Z" }],
     });
     const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: false });
-    expect(res).toEqual({ ok: true, settled: 1 });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: false });
     expect(db.rows("receipt_expenses")).toHaveLength(0);
+  });
+  // ── review fixes ──
+
+  it("claim first: a Personal answer racing a Business answer leaves no expense, and the loser gets 404", async () => {
+    const db = seed();
+    const { d } = deps(db);
+    const [personal, business] = await Promise.all([
+      answerReceipt(d, { receiptId: "rcpt-a", decision: "personal", always: false }),
+      answerReceipt(d, { receiptId: "rcpt-a", decision: "business", always: false }),
+    ]);
+    expect(personal).toEqual({ ok: true, settled: 1, expenseMade: false });
+    expect(business).toEqual({ ok: false, error: ALREADY_ANSWERED });
+    expect(db.rows("receipt_expenses")).toHaveLength(0);
+    expect(db.rows("ai_run_writes")).toHaveLength(0);
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "personal", decided_by: "andrew", expense_id: null });
+  });
+
+  it("claim first: the other way round, the Business answer wins and the Personal one gets 404", async () => {
+    const db = seed();
+    const { d } = deps(db);
+    const [business, personal] = await Promise.all([
+      answerReceipt(d, { receiptId: "rcpt-a", decision: "business", always: true }),
+      answerReceipt(d, { receiptId: "rcpt-a", decision: "personal", always: true }),
+    ]);
+    expect(business).toEqual({ ok: true, settled: 1, expenseMade: true });
+    expect(personal).toEqual({ ok: false, error: ALREADY_ANSWERED });
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "business", decided_by: "andrew" });
+    // Only the winner writes the vendor rule.
+    expect(db.rows("vendor_rules")).toEqual([{ user_id: USER, vendor_key: "northwind paper", decision: "business" }]);
+  });
+
+  it("an expense step that throws gives the claim back and rethrows; a second try then works", async () => {
+    const db = seed();
+    db.failWhen((table, op) => (table === "receipt_expenses" && op === "insert" ? { code: "57014", message: "timeout" } : null));
+    await expect(answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true })).rejects.toThrow(/57014/);
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "ask", decided_by: "assistant" });
+    db.failWhen(() => null);
+    const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
+    expect(db.rows("receipt_expenses")).toHaveLength(1);
+  });
+
+  it("a vendor rule that fails to save gives the claim back and rethrows", async () => {
+    const db = seed();
+    db.failWhen((table) => (table === "vendor_rules" ? { code: "42501", message: "denied" } : null));
+    await expect(answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "personal", always: true })).rejects.toThrow(/42501/);
+    expect(db.rows("mail_receipts")[0]).toMatchObject({ decision: "ask", decided_by: "assistant" });
+  });
+
+  it("another receipt's database error never fails the answer: it stays a question, the answer saves, alerts clear", async () => {
+    const db = seed({
+      mail_messages: [mail("mail-b", "graph-b"), mail("mail-c", "graph-c")],
+      mail_receipts: [
+        receipt("rcpt-b", "mail-b", { total: 20, decided_by: "vendor_rule" }),
+        receipt("rcpt-c", "mail-c", { total: 31.1 }),
+      ],
+      assistant_alerts: [
+        { id: "al-a", user_id: USER, kind: "receipt_question", source_id: "rcpt-a", event_id: "ev-a", status: "sent" },
+        { id: "al-b", user_id: USER, kind: "receipt_question", source_id: "rcpt-b", event_id: "ev-b", status: "sent" },
+      ],
+    });
+    db.failWhen((table, op, eqs) => (table === "mail_messages" && op === "select" && eqs.id === "mail-b" ? { code: "57014", message: "timeout" } : null));
+    const t = deps(db);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await answerReceipt(t.d, { receiptId: "rcpt-a", decision: "business", always: true });
+    const logged = JSON.stringify(warn.mock.calls);
+    warn.mockRestore();
+    expect(res).toEqual({ ok: true, settled: 2, expenseMade: true });
+    const by = (id: string) => db.rows("mail_receipts").find((r) => r.id === id)!;
+    expect(by("rcpt-a")).toMatchObject({ decision: "business", decided_by: "andrew" });
+    expect(by("rcpt-b")).toMatchObject({ decision: "ask", decided_by: "vendor_rule" });
+    expect(by("rcpt-c")).toMatchObject({ decision: "business", decided_by: "andrew" });
+    expect(logged).toContain("rcpt-b");
+    expect(logged).not.toContain("Northwind");
+    const alert = (id: string) => db.rows("assistant_alerts").find((r) => r.id === id)!;
+    expect(alert("al-a").status).toBe("cleared");
+    expect(alert("al-b").status).toBe("sent");
+    expect(t.deleteAlert).toHaveBeenCalledWith("tok", "ev-a");
+  });
+
+  it("receipts settled by always get the full checks: a held one stays a question; the answered one uses only the true-duplicate rule", async () => {
+    const db = seed({
+      mail_messages: [mail("mail-b", "graph-b"), mail("mail-c", "graph-c")],
+      mail_receipts: [
+        receipt("rcpt-b", "mail-b", { total: 20, decided_by: "vendor_rule" }),
+        receipt("rcpt-c", "mail-c", { total: 31.1 }),
+      ],
+      // A recurring entry for the vendor: a softer sign.
+      recurring_expenses: [{ id: "r1", user_id: USER, name: "Northwind Paper", amount: 5, is_active: true, end_date: null }],
+    });
+    const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "business", always: true });
+    expect(res).toEqual({ ok: true, settled: 1, expenseMade: true });
+    expect(db.rows("receipt_expenses").map((r) => r.id)).toEqual([deterministicId("graph-a", "expense", 0)]);
+    const by = (id: string) => db.rows("mail_receipts").find((r) => r.id === id)!;
+    expect(by("rcpt-b")).toMatchObject({ decision: "ask", decided_by: "vendor_rule", expense_id: null });
+    expect(by("rcpt-c")).toMatchObject({ decision: "ask", decided_by: "assistant", expense_id: null });
+  });
+
+  it("the result carries no now dependency and reports expenseMade false for personal", async () => {
+    const db = seed();
+    const res = await answerReceipt(deps(db).d, { receiptId: "rcpt-a", decision: "personal", always: false });
+    expect(res).toMatchObject({ ok: true, expenseMade: false });
   });
 });
