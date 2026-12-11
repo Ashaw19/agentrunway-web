@@ -2,7 +2,8 @@
  * Centralized AI Provider Configuration
  *
  * Routes all LLM requests to Anthropic (Claude) directly, with Groq as the
- * speed/cost fallback. Every model is wrapped in the AI run ledger
+ * fallback when a Claude call fails (a different company, so an Anthropic
+ * outage does not take both down). Every model is wrapped in the AI run ledger
  * middleware (lib/ai/run-ledger.ts): each call is logged to `ai_runs` with
  * its feature, tokens, estimated cost, latency and outcome, and never its
  * prompt or completion.
@@ -16,7 +17,7 @@
 
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGroq } from "@ai-sdk/groq";
-import { wrapLanguageModel } from "ai";
+import { wrapLanguageModel, type LanguageModelMiddleware } from "ai";
 import { AI_LEDGER_HEADERS, createAIRunLedgerMiddleware, type ModelPrice } from "./run-ledger";
 
 // ── Anthropic (Primary) ────────────────────────────────────────────────────
@@ -229,6 +230,36 @@ const groq = createGroq({
   apiKey: process.env.GROQ_API_KEY,
 });
 
+/**
+ * The fallback model on Groq. Llama 3.3 70B (llama-3.3-70b-versatile) was
+ * shut down for developer-tier keys on 2026-08-16; Groq names GPT OSS 120B
+ * as its replacement (console.groq.com/docs/deprecations, read 2026-12-11).
+ * Production on Groq's models page, with tool use and JSON schema mode.
+ */
+export const FALLBACK_MODEL_ID = "openai/gpt-oss-120b";
+
+/** Output tokens added for the fallback's reasoning, which counts against the cap. */
+export const FALLBACK_REASONING_HEADROOM = 1024;
+
+/**
+ * GPT OSS 120B is a reasoning model: its thinking counts against the output
+ * cap, so a short draft's cap (200 tokens) could be spent before any text.
+ * Low reasoning effort, and the caller's cap raised by a fixed headroom.
+ */
+export const fallbackReasoningMiddleware: LanguageModelMiddleware = {
+  specificationVersion: "v3",
+  transformParams: async ({ params }) => ({
+    ...params,
+    ...(typeof params.maxOutputTokens === "number"
+      ? { maxOutputTokens: params.maxOutputTokens + FALLBACK_REASONING_HEADROOM }
+      : {}),
+    providerOptions: {
+      ...params.providerOptions,
+      groq: { reasoningEffort: "low", ...(params.providerOptions?.groq ?? {}) },
+    },
+  }),
+};
+
 // ── Model prices ────────────────────────────────────────────────────────────
 // List prices in US dollars per million tokens, used for the ledger's
 // estimated cost (cache reads and writes priced from the input rate in
@@ -240,7 +271,8 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   "claude-opus-4-8": { input: 5, output: 25 },
   "claude-haiku-5-5": { input: 0.1, output: 0.5 },
   "claude-sonnet-5-5": { input: 2, output: 10 },
-  "llama-3.3-70b-versatile": { input: 0.59, output: 0.79 },
+  // Groq's models page, read 2026-12-11.
+  "openai/gpt-oss-120b": { input: 0.33, output: 0.71 },
 };
 
 const ledger = createAIRunLedgerMiddleware(MODEL_PRICES);
@@ -278,8 +310,8 @@ export const models = {
    */
   mailUnderstand: logged(anthropic("claude-sonnet-5-5")),
 
-  /** Groq Llama 3.3 70B — $0.59/$0.79 per MTok. Speed fallback. */
-  fallback: logged(groq("llama-3.3-70b-versatile")),
+  /** Groq GPT OSS 120B — $0.33/$0.71 per MTok. Used when a Claude call fails. */
+  fallback: logged(wrapLanguageModel({ model: groq(FALLBACK_MODEL_ID), middleware: fallbackReasoningMiddleware })),
 
   /** Groq Whisper — voice transcription (keep on Groq for speed). */
   whisper: groq("whisper-large-v3-turbo"),
