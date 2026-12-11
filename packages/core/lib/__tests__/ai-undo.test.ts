@@ -69,6 +69,18 @@ describe("undoAIAction", () => {
     expect(fake.rows("work_contacts")).toEqual([]);
   });
 
+  it("puts back a phone the assistant filled in even after Andrew answered the trust question", async () => {
+    const before = { id: "wc1", user_id: "u1", name: "Lee Lawyer", phone: null, confirmed_at: null, trust_declined_at: null, updated_at: T1 };
+    const after = { ...before, phone: "555-0100", updated_at: T2 };
+    const fake = db({ work_contacts: [{ ...after, confirmed_at: T2, updated_at: "2026-10-18T15:00:00.000000+00:00" }] }, [
+      write({ tool_name: "emailAssistant", table_name: "work_contacts", action: "update", row_id: "wc1", before_image: before, after_image: after }),
+    ]);
+    const r = await undoAIAction(fake, "u1", "call-1", { now: NOW });
+    expect(r).toMatchObject({ ok: true, status: "undone" });
+    // Only the phone goes back; his Yes stays.
+    expect(fake.rows("work_contacts")[0]).toMatchObject({ phone: null, confirmed_at: T2 });
+  });
+
   it("still refuses a saved person Andrew edited by hand", async () => {
     const saved = { id: "wc1", user_id: "u1", name: "Lee Lawyer", role: "lawyer", confirmed_at: null, trust_declined_at: null, updated_at: T1 };
     const fake = db({ work_contacts: [{ ...saved, name: "Lee Law", updated_at: T2 }] }, [
