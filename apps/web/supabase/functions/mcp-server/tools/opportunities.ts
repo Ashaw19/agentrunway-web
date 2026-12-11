@@ -6,6 +6,7 @@ import {
   type OpportunityRow,
 } from "../lib/opportunity-conversion-engine.ts";
 import { atlanticISODate, atlanticWallClock } from "../../_shared/core/lib/local-date.ts";
+import { normalizeExpectedClose, quarterLabel } from "../../_shared/core/lib/close-quarter.ts";
 
 // ─── Loss-reason vocabulary ───────────────────────────────────────────────
 // Inlined from packages/core/lib/opportunity-loss-reasons.ts. The DB enforces
@@ -96,6 +97,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
           estimated_commission_pct: r.estimated_commission_pct,
           close_odds_pct: r.close_odds_pct,
           expected_close_date: r.expected_close_date,
+          expected_close_quarter: quarterLabel(r.expected_close_date),
           lost_reason: r.lost_reason,
           opportunity_date: r.opportunity_date,
           updated_at: r.updated_at,
@@ -113,6 +115,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
           status: r.status,
           opportunity_date: r.opportunity_date,
           expected_close_date: r.expected_close_date,
+          expected_close_quarter: quarterLabel(r.expected_close_date),
           estimated_price: r.estimated_price,
           estimated_commission_pct: r.estimated_commission_pct,
           // Commission fallback is 0 to match computeOpportunityWeightedGci
@@ -173,7 +176,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
           estimated_price: { type: "number", description: "Estimated list price / budget / referral value in dollars." },
           estimated_commission_pct: { type: "number", description: "Commission as a percentage (default 2.5) or fraction (0.025)." },
           close_odds_pct: { type: "number", description: "Close odds as a percentage (e.g. 60) or fraction (0.6). Omit to use the type default." },
-          expected_close_date: { type: "string", description: "Expected close date (YYYY-MM-DD)." },
+          expected_close_date: { type: "string", description: "Expected close as a QUARTER, e.g. \"Q2 2027\" (saved as the quarter's last day). Before a deal is firm nobody knows the closing day; Agent Runway shows these as quarters. A YYYY-MM-DD date is also accepted." },
           appointment_date: { type: "string", description: "Listing-appointment date/time (YYYY-MM-DD). Required for listing_appointment." },
           client_id: { type: "string", description: "Linked client UUID. REQUIRED for buyer_prospect." },
           referrer_name: { type: "string", description: "Referral only: who made the referral." },
@@ -210,6 +213,10 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
         };
 
         const odds = normalizePct(a.close_odds_pct);
+        const close = a.expected_close_date ? normalizeExpectedClose(a.expected_close_date) : null;
+        if (a.expected_close_date && !close) {
+          throw new Error(`expected_close_date "${a.expected_close_date}" isn't a quarter like "Q2 2027" or a YYYY-MM-DD date.`);
+        }
         const commission = normalizePct(a.estimated_commission_pct);
 
         if (a.type === "listing_appointment") {
@@ -224,7 +231,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
               // Save the default the tool promises; null fell to the 15%
               // status default and the pipeline disagreed with the answer.
               close_odds_pct: odds ?? OPPORTUNITY_DEFAULT_ODDS.listing_appointment,
-              expected_close_date: a.expected_close_date ?? null,
+              expected_close_date: close,
               client_id: a.client_id ?? null,
               notes: a.notes ?? null,
               status: "scheduled",
@@ -252,7 +259,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
               // Save the 25% default the tool promises. Null fell to the 10%
               // lead-stage default (Ryan + Brett, 2026-12-11).
               probability_override: odds ?? OPPORTUNITY_DEFAULT_ODDS.buyer_prospect,
-              expected_close_date: a.expected_close_date ?? null,
+              expected_close_date: close,
               client_id: a.client_id,
               notes: a.notes ?? "",
             })
@@ -273,7 +280,7 @@ export function getOpportunityTools(supabase: SupabaseClient, userId: string): M
             estimated_price: a.estimated_price ?? null,
             estimated_commission_pct: commission ?? 0.025,
             close_odds_pct: odds ?? OPPORTUNITY_DEFAULT_ODDS.referral,
-            expected_close_date: a.expected_close_date ?? null,
+            expected_close_date: close,
             client_id: a.client_id ?? null,
             notes: a.notes ?? null,
           })

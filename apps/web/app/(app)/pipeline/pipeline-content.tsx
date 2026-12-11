@@ -33,6 +33,8 @@ import {
   TableRow,
   TableCell,
 } from "@/components/ui/table";
+import { CloseQuarterSelect } from "@/components/close-quarter-select";
+import { expectedCloseText } from "@agent-runway/core/lib/close-quarter";
 import {
   Dialog,
   DialogContent,
@@ -547,11 +549,10 @@ export function PipelineContent({ seed }: { seed: PipelineSeedData }) {
             {/* Row: Expected Close + Listing Agreement Date */}
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1.5">
-                <Label>Expected Close Date</Label>
-                <Input
-                  type="date"
+                <Label>Expected Close</Label>
+                <CloseQuarterSelect
                   value={listingForm.expected_close_date}
-                  onChange={(e) => setLF("expected_close_date", e.target.value)}
+                  onChange={(iso) => setLF("expected_close_date", iso)}
                 />
               </div>
               <div className="grid gap-1.5">
@@ -763,7 +764,7 @@ function PipelineRow({
       </TableCell>
       <TableCell className="text-right text-muted-foreground tabular-nums">
         <div className="flex items-center justify-end gap-2">
-          <span>{formatDate(item.expectedCloseDate)}</span>
+          <span>{expectedCloseText(item.expectedCloseDate, item.unifiedStage, formatDate) ?? "\u2014"}</span>
           {onDeleteListing && (
             <button
               onClick={(e) => { e.stopPropagation(); onDeleteListing(); }}

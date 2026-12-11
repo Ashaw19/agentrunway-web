@@ -7,6 +7,7 @@
     "./engines/*": "./engines/*.ts",
     "./lib/opportunity-loss-reasons": "./lib/opportunity-loss-reasons.ts",
     "./lib/local-date": "./lib/local-date.ts",
+    "./lib/close-quarter": "./lib/close-quarter.ts",
     "./lib/client-identity": "./lib/client-identity.ts",
     "./lib/client-groups": "./lib/client-groups.ts",
     "./lib/contact-match": "./lib/contact-match.ts",

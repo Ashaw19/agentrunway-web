@@ -2,6 +2,7 @@ import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import type { McpTool } from "./index.ts";
 import { PIPELINE_STAGE_DEFAULTS } from "../../_shared/core/types/database.ts";
 import { atlanticYear } from "../../_shared/core/lib/local-date.ts";
+import { expectedCloseText } from "../../_shared/core/lib/close-quarter.ts";
 
 /**
  * What a pipeline row is, in the agent's words (Andrew, 2026-12-11: "Those
@@ -105,6 +106,8 @@ export function getPipelineTools(supabase: SupabaseClient, userId: string): McpT
             weighted_gci: Math.round(estGCI * prob),
             probability_pct: Math.round(prob * 100),
             expected_close_date: d.expected_close_date,
+            // Quarter until firm (Andrew 2026-12-11); the exact date once firm.
+            expected_close: expectedCloseText(d.expected_close_date, d.stage, (iso) => iso),
             client_name: d.client_name,
           };
         });
