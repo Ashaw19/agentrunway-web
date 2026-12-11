@@ -342,9 +342,9 @@ export function AssistantContent({ api = listMailReview, flagApi = FLAGS_API }: 
           What Agent Runway understood
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Agent Runway reads new mail every few minutes and shows what it would do here; it doesn&apos;t change your
-          contacts or deals from new mail yet. On a deal, Find documents in my email files that deal&apos;s documents
-          and adds the people involved; every change shows in AI activity.
+          Agent Runway reads your new mail every few minutes and acts on it inside Agent Runway. It saves reply
+          drafts in Outlook but never sends anything. Each change is listed here and in AI activity, and you can
+          undo it.
         </p>
       </header>
 
