@@ -119,12 +119,15 @@ Deno.serve(async (req: Request) => {
   // ── MCP: build tool registry & route ─────────────────────────────────────
   // McpTool is structurally compatible with ProtocolTool (same fields the
   // router reads); cast keeps the protocol layer free of the npm: import.
-  const native = buildToolRegistry(supabase, user.id, token) as unknown as ProtocolTool[];
+  const bridgeOpts = { baseUrl: appUrl() };
+  const native = buildToolRegistry(supabase, user.id, token, {
+    // get_server_info lists the app's tools too.
+    moreToolNames: async () => (await fetchBridgeList(token, user.id, bridgeOpts)).map((t) => t.name),
+  }) as unknown as ProtocolTool[];
   // Flight Crew's tools through the web app (bridge-client.ts): listed on
   // tools/list, and a call to a name the connector lacks goes straight there.
   // The connector's own tools always come first.
   const nativeNames = new Set(native.map((t) => t.name));
-  const bridgeOpts = { baseUrl: appUrl() };
   const forwarded = bridgedCallName(rpcRequest, nativeNames);
   const tools =
     rpcRequest.method === "tools/list"

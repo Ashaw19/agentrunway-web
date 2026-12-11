@@ -93,13 +93,3 @@ export function readRegisteredTools(): RegisteredTool[] {
   }
   return tools;
 }
-
-/** The hand-written `available_tools` list that get_server_info reports to clients. */
-export function readServerInfoToolNames(): string[] {
-  const indexSrc = readTool("index.ts");
-  const block = indexSrc.match(/available_tools:\s*\[([\s\S]*?)\]/);
-  if (!block) {
-    throw new Error("tools/index.ts: get_server_info available_tools list not found");
-  }
-  return [...block[1].matchAll(/"([a-z][a-z0-9_]*)"/g)].map((m) => m[1]);
-}

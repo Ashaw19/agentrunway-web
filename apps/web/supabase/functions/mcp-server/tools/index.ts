@@ -52,17 +52,26 @@ export interface McpToolResult {
  * /api/voice-extract as that user, and the Next up tools to read
  * /api/next-up as that user.
  */
+export interface ToolRegistryOptions {
+  /**
+   * The names of the tools this connector offers through the web app (the
+   * bridge, ../bridge-client.ts). get_server_info adds them to its list.
+   */
+  moreToolNames?: () => Promise<string[]>;
+}
+
 export function buildToolRegistry(
   supabase: SupabaseClient,
   userId: string,
   accessToken: string,
+  opts: ToolRegistryOptions = {},
 ): McpTool[] {
-  return [
+  const tools: McpTool[] = [
     // Always available
     {
       name: "get_server_info",
       description:
-        "Returns information about the Agent Runway MCP server, its version, and the list of available tools.",
+        "Returns information about the Agent Runway MCP server, its version, and every tool it offers right now (its own and the app's), with the count.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       annotations: {
         title: "Agent Runway Server Info",
@@ -70,59 +79,45 @@ export function buildToolRegistry(
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async () => ({
-        content: [
-          {
-            type: "text" as const,
-            text: JSON.stringify(
-              {
-                name: "Agent Runway",
-                version: "1.0.0",
-                description:
-                  "Real estate business analytics for Canadian agents — transactions, pipeline, CRM, expenses, forecasts, and AI insights.",
-                url: "https://agentrunway.ca",
-                available_tools: [
-                  "get_server_info",
-                  // Analytics (Step 4)
-                  "get_dashboard_kpis", "get_runway_score", "get_forecast", "get_tax_estimate",
-                  "get_hst_status",
-                  // Transactions (Step 5)
-                  "get_transactions", "get_transaction_summary",
-                  // Pipeline (Step 6)
-                  "get_pipeline", "get_pipeline_forecast",
-                  // Pre-Transactional Opportunities
-                  "list_opportunities", "create_opportunity", "promote_opportunity",
-                  "advance_buyer_prospect_stage", "mark_opportunity_lost",
-                  // CRM (Step 7)
-                  "get_clients", "get_client_detail",
-                  // Expenses (Step 8)
-                  "get_expenses", "get_mileage_summary",
-                  // Vehicle logbook (CRA's simplified logbook, 2026-10-18)
-                  "get_logbook_status", "start_logbook_period", "log_mileage",
-                  "record_odometer_reading",
-                  // Outreach + Settings (Step 9)
-                  "get_flight_control_priorities", "get_user_settings",
-                  // Note capture (a pasted note → proposed writes → save)
-                  "capture_note", "save_captured_note",
-                  // CASL consent ledger (00183)
-                  "get_client_consent", "list_consent_lapsing", "record_consent", "withdraw_consent",
-                  // AI run ledger (00182)
-                  "get_ai_activity",
-                  // Statement imports (Expenses → Imports)
-                  "list_import_review_lines", "draft_line_categories", "explain_import_line",
-                  "match_receipt_to_line", "confirm_import_lines",
-                  // Next up (the iPhone app's dashboard, 2026-10-19)
-                  "get_next_up", "skip_suggested_client", "snooze_suggested_client",
-                  "stop_suggesting_client",
-                ],
-                phase: "Phase 1 + Opportunities + Note capture + CASL consent + Vehicle logbook + AI activity + Statement imports + Next up — 41 tools live",
-              },
-              null,
-              2,
-            ),
-          },
-        ],
-      }),
+      // Built from the tools actually registered here plus the ones offered
+      // through the web app, never typed out (a typed list said "41 tools"
+      // long after the connector offered more).
+      handler: async () => {
+        const own = tools.map((t) => t.name);
+        let more: string[] = [];
+        let moreUnavailable = false;
+        try {
+          more = opts.moreToolNames ? (await opts.moreToolNames()).filter((n) => !own.includes(n)) : [];
+        } catch {
+          moreUnavailable = true;
+        }
+        if (opts.moreToolNames && more.length === 0) moreUnavailable = true;
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify(
+                {
+                  name: "Agent Runway",
+                  version: "1.1.0",
+                  description:
+                    "Real estate business software for Canadian agents: transactions, the pipeline of potential deals, CRM, expenses, mileage, taxes, forecasts, the email assistant's morning list and AI activity.",
+                  url: "https://agentrunway.ca",
+                  tool_count: own.length + more.length,
+                  connector_tools: own.length,
+                  app_tools: more.length,
+                  available_tools: [...own, ...more],
+                  ...(moreUnavailable
+                    ? { note: "The app's own tools couldn't be listed just now; only this connector's tools are shown." }
+                    : {}),
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      },
     },
     // Domain tools — populated per step
     ...getAnalyticsTools(supabase, userId),    // Step 4
@@ -140,4 +135,5 @@ export function buildToolRegistry(
     ...getStatementImportTools(supabase, userId), // Statement imports
     ...getNextUpTools(supabase, userId, accessToken), // Next up (2026-10-19)
   ];
+  return tools;
 }

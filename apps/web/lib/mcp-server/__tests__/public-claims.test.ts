@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { MCP_TOOL_CATALOG, MCP_TOOL_COUNTS } from "../tool-catalog";
-import { readRegisteredTools, readServerInfoToolNames, WEB_ROOT } from "./registry-source";
+import { readRegisteredTools, WEB_ROOT } from "./registry-source";
 
 const registry = readRegisteredTools();
 const total = registry.length;
@@ -32,8 +32,30 @@ describe("MCP tool registry (parsed from the edge function source)", () => {
     expect(new Set(sortedNames).size).toBe(total);
   });
 
-  it("get_server_info reports the same tool list to MCP clients", () => {
-    expect(readServerInfoToolNames().sort()).toEqual(sortedNames);
+  it("get_server_info reports every registered tool, plus the app's, with the count", async () => {
+    type Build = (s: unknown, u: string, t: string, o?: { moreToolNames?: () => Promise<string[]> }) => Array<{
+      name: string;
+      handler: (a: unknown) => Promise<{ content: Array<{ text: string }> }>;
+    }>;
+    // Computed path: the edge function's Deno-style imports (tsc doesn't follow it).
+    const mod = (await import(/* @vite-ignore */ path.join(WEB_ROOT, "supabase/functions/mcp-server/tools/index.ts"))) as { buildToolRegistry: Build };
+    const info = async (more?: () => Promise<string[]>) => {
+      const tools = mod.buildToolRegistry({}, "u", "t", more ? { moreToolNames: more } : {});
+      const out = await tools.find((t) => t.name === "get_server_info")!.handler({});
+      return JSON.parse(out.content[0].text) as { available_tools: string[]; tool_count: number; app_tools: number; note?: string };
+    };
+    const plain = await info();
+    expect([...plain.available_tools].sort()).toEqual(sortedNames);
+    expect(plain.tool_count).toBe(total);
+    const withApp = await info(async () => ["createClient", "get_pipeline", "logExpense"]);
+    expect(withApp.available_tools).toEqual([...registry.map((t) => t.name), "createClient", "logExpense"]);
+    expect(withApp.tool_count).toBe(total + 2);
+    expect(withApp.note).toBeUndefined();
+    const down = await info(async () => {
+      throw new Error("down");
+    });
+    expect(down.tool_count).toBe(total);
+    expect(down.note).toMatch(/couldn't be listed/);
   });
 });
 
