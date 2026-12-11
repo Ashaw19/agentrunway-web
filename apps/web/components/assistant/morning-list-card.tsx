@@ -33,6 +33,8 @@ async function postJson(url: string, body: unknown): Promise<Response> {
   });
 }
 
+const UNDO_FAILED = "Couldn't undo that. Try again.";
+
 async function errorText(res: Response, fallback: string): Promise<string> {
   try {
     const data = (await res.json()) as { error?: string };
@@ -153,10 +155,19 @@ function EmailEntry({ entry, onChanged }: { entry: MorningEmailEntry; onChanged:
     try {
       const result = await runUndoSequence(undoSequence(entry), async (toolCallId) => {
         const res = await postJson("/api/ai-activity/undo", { toolCallId });
-        const data = (await res.json()) as { ok: boolean; status: string; message: string };
-        return data;
+        let data: { ok?: boolean; status?: string; message?: string; error?: string } = {};
+        try {
+          data = (await res.json()) as typeof data;
+        } catch {
+          // Not JSON: fall through to the generic message.
+        }
+        return {
+          ok: res.ok && data.ok === true,
+          status: data.status ?? (res.ok ? "undone" : "failed"),
+          message: data.message ?? data.error ?? UNDO_FAILED,
+        };
       });
-      if (!result.ok && result.message) toast.error(result.message);
+      if (!result.ok) toast.error(result.message ?? UNDO_FAILED);
       onChanged();
     } finally {
       setBusy(false);
@@ -210,7 +221,7 @@ export function MorningListCard() {
     try {
       const res = await postJson("/api/assistant/morning-list/done", {});
       if (!res.ok) {
-        toast.error("Couldn't save that. Try again.");
+        toast.error(await errorText(res, "Couldn't save that. Try again."));
         return;
       }
       await load();
