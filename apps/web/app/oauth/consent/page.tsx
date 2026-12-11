@@ -17,7 +17,7 @@ import { ALREADY_ALLOWED_TEXT, CONSENT_BODY, CONSENT_TITLE, NOT_CLAUDE_TEXT, app
 import { allowConnection, refuseConnection } from "./actions";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Connect Claude | Agent Runway", robots: { index: false } };
+export const metadata = { title: "Connect Claude", robots: { index: false } };
 
 function Shell({ children, description }: { children?: React.ReactNode; description?: string }) {
   return (
