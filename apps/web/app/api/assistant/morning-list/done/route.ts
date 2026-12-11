@@ -11,6 +11,7 @@
 import { NextResponse } from "next/server";
 import { getRequestUser } from "@/lib/supabase/request-user";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { markMorningListDone } from "@/lib/mail/morning-list-done";
 import { checkRateLimit, rateLimitHeaders } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -24,22 +25,8 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (!rl.allowed) {
     return NextResponse.json({ ok: false, error: "Too many requests. Please wait before trying again." }, { status: 429, headers: rateLimitHeaders(rl) });
   }
-  const doneAt = new Date().toISOString();
-
   try {
-    const admin = createAdminClient();
-    const { data, error } = await admin
-      .from("user_settings")
-      .update({ assistant_list_done_at: doneAt })
-      .eq("user_id", userId)
-      .select("user_id");
-    if (error) throw new Error(`user_settings update failed: ${error.code ?? "refused"}`);
-    if (!data || data.length === 0) {
-      const { error: insertError } = await admin
-        .from("user_settings")
-        .upsert({ user_id: userId, assistant_list_done_at: doneAt }, { onConflict: "user_id" });
-      if (insertError) throw new Error(`user_settings insert failed: ${insertError.code ?? "refused"}`);
-    }
+    await markMorningListDone(createAdminClient(), userId);
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("[morning-list/done] failed for", userId, err instanceof Error ? err.message : "unknown");

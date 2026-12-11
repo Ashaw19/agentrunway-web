@@ -202,6 +202,7 @@ import {
   STATEMENT_IMPORT_APPROVAL_TOOLS,
   createStatementImportTools,
 } from "@/lib/ai/statement-import-tools";
+import { createAssistantTools } from "@/lib/ai/assistant-tools";
 
 /**
  * The instants bounding the Atlantic days `first` to `last` (YYYY-MM-DD), for
@@ -4815,6 +4816,8 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── STATEMENT IMPORTS (Expenses → Imports): list, draft, explain, match, confirm
     ...createStatementImportTools(supabase, userId),
+    // The email assistant's morning list (lib/ai/assistant-tools.ts).
+    ...createAssistantTools(supabase, userId),
 
   };
 }
@@ -4936,6 +4939,10 @@ export function createPersonaAgentTools(
       // Today's Next up (read): how the day's handful stands. Skip, Later
       // and Stop on a client are Dispatcher's.
       getNextUp: all.getNextUp,
+      // The email assistant's morning list: read it, dismiss its notes, mark it done.
+      getMorningList: all.getMorningList,
+      dismissAssistantNote: all.dismissAssistantNote,
+      markMorningListDone: all.markMorningListDone,
       draftNewsletter: all.draftNewsletter,
       draftSocialPost: all.draftSocialPost,
       // What Flight Crew changed (any persona), and undo (file header).
@@ -4947,6 +4954,10 @@ export function createPersonaAgentTools(
   if (persona === "navigator") {
     // Money + finance mechanics. No client or pipeline actions.
     return {
+      // Receipt questions from the email assistant, and the receipt files it keeps.
+      getMorningList: all.getMorningList,
+      answerReceiptQuestion: all.answerReceiptQuestion,
+      getFiledReceipts: all.getFiledReceipts,
       // Reads
       searchTransactions: all.searchTransactions,
       searchExpenses: all.searchExpenses,
@@ -4992,6 +5003,9 @@ export function createPersonaAgentTools(
 
   // Dispatcher — people + pipeline. No financial writes.
   return {
+    // Who may update closing dates by email (the morning list's contact questions).
+    getMorningList: all.getMorningList,
+    answerContactTrust: all.answerContactTrust,
     // Reads
     searchClients: all.searchClients,
     searchClientsByFilter: all.searchClientsByFilter,

@@ -683,6 +683,13 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
   mark_opportunity_lost: "Marked a potential deal as lost",
   match_receipt_to_line: "Matched a receipt to a statement line",
   confirm_import_lines: "Confirmed statement lines",
+  // The email assistant's morning list as tools (apps/web lib/ai/assistant-tools.ts).
+  getMorningList: "Read the morning list",
+  answerReceiptQuestion: "Answered a receipt question",
+  answerContactTrust: "Answered who may update closing dates",
+  dismissAssistantNote: "Dismissed a morning list note",
+  markMorningListDone: "Marked the morning list done",
+  getFiledReceipts: "Read the receipt files",
 };
 
 /** "Logged an expense": the tool's plain-words label. */
