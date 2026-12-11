@@ -78,6 +78,9 @@ export const BRIDGE_NOTES: Readonly<Record<string, string>> = {
   getQuickStats: "For the dashboard's own figures use get_dashboard_kpis; for the year-end projection use get_forecast.",
   getPerformanceSummary: "For the dashboard's own figures use get_dashboard_kpis.",
   updateUserSettings: "get_user_settings reads the current settings first.",
+  updateListingAppointment: "To add a new listing appointment, use create_opportunity with type listing_appointment.",
+  deleteListingAppointment: "To add a new listing appointment, use create_opportunity with type listing_appointment.",
+  searchListingAppointments: "To add a new listing appointment, use create_opportunity with type listing_appointment.",
 };
 
 /** A Flight Crew description, its excluded tools renamed to the connector's, plus any note. */

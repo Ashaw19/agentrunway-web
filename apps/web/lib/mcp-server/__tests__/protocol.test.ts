@@ -114,10 +114,16 @@ describe("handleRpcMessage — initialize", () => {
       protocolVersion: string;
       capabilities: { tools: unknown };
       serverInfo: { name: string; version: string };
+      instructions: string;
     };
     expect(r.protocolVersion).toBe("2024-11-05");
     expect(r.protocolVersion).toBe(PROTOCOL_VERSION);
-    expect(r.serverInfo).toEqual({ name: "Agent Runway", version: "1.0.0" });
+    expect(r.serverInfo).toEqual({ name: "Agent Runway", version: "1.1.0" });
+    // Standing rules for the model: potential deals, drafts only, tax as information.
+    expect(r.instructions).toMatch(/potential deal/);
+    expect(r.instructions).toMatch(/never sends email/);
+    expect(r.instructions).toMatch(/never as advice/);
+    expect(r.instructions).toMatch(/create_opportunity/);
     expect(r.capabilities).toEqual({ tools: {} });
   });
 });
