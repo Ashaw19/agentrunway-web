@@ -26,6 +26,7 @@ import { streamText, stepCountIs, tool } from "ai";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { models, aiCallHeaders } from "@/lib/ai/provider";
+import { fullStreamWithTierRetry, tierRetryTextResponse } from "@/lib/ai/claude-tier-retry";
 import {
   DIRECTOR_SYSTEM_PROMPT,
   DIRECTOR_INTERNAL_DISCLAIMER,
@@ -748,21 +749,40 @@ export async function POST(req: NextRequest) {
   };
 
   try {
-    const result = streamText({
-      model: models.default,
-      system: DIRECTOR_SYSTEM_PROMPT,
-      messages: messages.map((m) => ({ role: m.role, content: m.content })),
-      tools,
-      stopWhen: stepCountIs(6),
-      maxOutputTokens: 2000,
-      temperature: 0.3,
-      headers: aiCallHeaders({
-        userId: user.id,
-        feature: "cockpit-director-chat",
-      }),
+    // A Sonnet failure or refusal before any output is retried once on Haiku
+    // with the same tools (lib/ai/claude-tier-retry.ts); never after a tool
+    // has run, so a write is never repeated. A stream that still fails sends
+    // a short line instead of an empty body.
+    const chunks = fullStreamWithTierRetry({
+      tier: "default",
+      start: (tier) =>
+        streamText({
+          model: models[tier],
+          system: DIRECTOR_SYSTEM_PROMPT,
+          messages: messages.map((m) => ({ role: m.role, content: m.content })),
+          tools,
+          stopWhen: stepCountIs(6),
+          maxOutputTokens: 2000,
+          temperature: 0.3,
+          headers: aiCallHeaders({
+            userId: user.id,
+            feature: "cockpit-director-chat",
+          }),
+        }),
+      onRetry: ({ from, to, reason, error }) =>
+        log.warn(
+          { requestId, from, to, reason, message: error instanceof Error ? error.message : undefined },
+          "[cockpit/director-chat] Claude tier failed before any output; retrying once on another Claude tier",
+        ),
     });
 
-    return result.toTextStreamResponse({
+    return tierRetryTextResponse(chunks, {
+      failureText: "Director chat could not answer just now. Try again, or simplify the question.",
+      onStreamError: (error) =>
+        log.error(
+          { requestId, message: error instanceof Error ? error.message : String(error) },
+          "[cockpit/director-chat] Stream failed after retry",
+        ),
       headers: {
         "x-request-id": requestId,
         "x-director-disclaimer": "internal-operator",

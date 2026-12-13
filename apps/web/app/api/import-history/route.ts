@@ -13,6 +13,7 @@ import { normalizeDateFormats } from "@/lib/import/normalizers/normalize-dates";
 import { planTextBatches } from "@/lib/import/chunking/plan-text-batches";
 import { planVisionBatches } from "@/lib/import/chunking/plan-vision-batches";
 import { runBatchedExtraction } from "@/lib/import/chunking/run-batched-extraction";
+import { EXTRACTION_REFUSED, runExtractionCall } from "@/lib/import/chunking/run-extraction-call";
 import { parseMoneyStrict } from "@/lib/import/normalizers/normalize-money";
 import { atlanticYear } from "@agent-runway/core/lib/local-date";
 
@@ -525,17 +526,12 @@ function computeImportDebug(
  * call never approaches that ceiling; `truncated` is surfaced only as a backstop
  * for a pathologically dense batch.
  */
-async function runWithFallback(
+function runWithFallback(
   make: (model: typeof models.fast) => Promise<{ text: string; finishReason: string }>,
 ): Promise<{ raw: string; truncated: boolean }> {
-  try {
-    const { text, finishReason } = await make(models.fast);
-    return { raw: text, truncated: finishReason === "length" };
-  } catch (primaryErr) {
-    console.warn("[import] Primary model (Haiku) failed, falling back to Sonnet:", primaryErr);
-    const { text, finishReason } = await make(models.default);
-    return { raw: text, truncated: finishReason === "length" };
-  }
+  // A refusal (finish reason content-filter) also moves to Sonnet, and throws
+  // EXTRACTION_REFUSED when Sonnet declines too (run-extraction-call.ts).
+  return runExtractionCall(make, { primary: models.fast, fallback: models.default });
 }
 
 /**
@@ -896,7 +892,9 @@ export async function POST(req: NextRequest) {
     const status = (err as { status?: number })?.status;
     console.error("[import] FAIL status=" + status + " msg=" + msg.slice(0, 300));
     const message =
-      msg.includes("REPORT_TOO_LARGE")
+      msg.includes(EXTRACTION_REFUSED)
+        ? "The AI declined to read this file. Check that it is a commission or transaction report, then try again or upload a different file."
+        : msg.includes("REPORT_TOO_LARGE")
         ? "This report has more transactions than we can read in one pass. Upload one year at a time, or split it into smaller files, and each part will import fine."
         : msg.includes("body size")
         ? "Document too large. Try uploading fewer pages or a smaller file."

@@ -93,6 +93,7 @@ import {
   TAX_SAFETY_INJECT_HEADER,
 } from "@/lib/ai/provider";
 import { selectModelTier, personaEffort } from "@/lib/ai/router";
+import { fullStreamWithTierRetry, type ClaudeTier } from "@/lib/ai/claude-tier-retry";
 import { buildPromptParts, injectCanary, validateNavigatorOutput } from "@/lib/ai/security";
 import { fetchMemories, addMemory } from "@/lib/ai/memory";
 import { createPersonaAgentTools, NEEDS_APPROVAL_TOOLS, describeApproval } from "@/lib/ai/tools";
@@ -1305,7 +1306,7 @@ ${troubleshootingContext}${escalationBlock}
 
 
   // ── 6b. Model routing — select tier based on topic + message complexity ──
-  const { tier, model: selectedModel } = selectModelTier(
+  const { tier } = selectModelTier(
     topTopics,
     String(latestUserMessage),
     isTroubleshooting,
@@ -1316,7 +1317,9 @@ ${troubleshootingContext}${escalationBlock}
   // the tool_use JSON block + reasoning. 600 was too low and caused silent failures.
   // Opus 5.5 always thinks, and thinking counts against the cap: the complex
   // tier gets room for it (you pay only for what's used).
-  const maxTokens = tier === "complex" ? 16000 : tier === "fast" ? 2048 : 3000;
+  const maxTokensFor = (t: ClaudeTier) => (t === "complex" ? 16000 : t === "fast" ? 2048 : 3000);
+  // The router only returns Claude tiers; "fallback" is never routed to.
+  const claudeTier: ClaudeTier = tier === "fallback" ? "default" : tier;
 
   // ── Tax-safety mid-conversation system message gate (Opus only) ────────────
   // When set, the Opus provider's fetch passthrough appends a tax-information-
@@ -1461,9 +1464,6 @@ Be the expert — explain metrics, suggest features, direct to pages. Think abou
     voiceGuide: AGENT_RUNWAY_VOICE,
   });
 
-  // Full concatenated string for Groq fallback (Groq doesn't support cache_control)
-  const systemPrompt = `${staticPart}\n\n${injectCanary(dynamicPart)}`;
-
   // Anthropic prompt caching: pass system as array of SystemModelMessages.
   // Static prefix (identity + knowledge base + guidelines + voice guide) is marked
   // with cacheControl: ephemeral → 90% token discount on cache hits after first request.
@@ -1485,15 +1485,19 @@ Be the expert — explain metrics, suggest features, direct to pages. Think abou
 
   try {
     // ── 8. Stream response via Vercel AI SDK ────────────────────────────────
-    // Primary: Claude (selected tier) via Anthropic
-    // Fallback: Groq Llama if Anthropic fails
+    // Primary: Claude (selected tier) via Anthropic. If it fails or is
+    // refused before any output, the same request runs once on another Claude
+    // tier (lib/ai/claude-tier-retry.ts). Never Groq.
     const abortController = new AbortController();
-    const abortTimeout = setTimeout(() => abortController.abort(), 90_000);
+    const ABORT_AFTER_MS = 90_000;
+    let abortTimeout = setTimeout(() => abortController.abort(), ABORT_AFTER_MS);
 
-    let result;
-    try {
-      result = streamText({
-        model: selectedModel,
+    // The whole request for one tier. Model, output cap, temperature and
+    // provider options follow the tier; prompt, tools and approvals are the
+    // same on every tier.
+    const startChat = (callTier: ClaudeTier) =>
+      streamText({
+        model: models[callTier],
         // Cache-optimised system: static prefix marked ephemeral (90% token discount on hits),
         // dynamic suffix with user data and canary sent uncached per-request.
         system: systemForClaude,
@@ -1538,10 +1542,10 @@ Be the expert — explain metrics, suggest features, direct to pages. Think abou
         // phrase and no routing fires. Client-side truncation in
         // detectHandoff.displayText handles over-generation reliably on its
         // own; the server-side cap isn't worth the interaction cost.
-        maxOutputTokens: maxTokens,
+        maxOutputTokens: maxTokensFor(callTier),
         // The Claude 5.5 models take no temperature (the provider leaves it
-        // out); it still reaches the Groq fallback. Never sent on the complex tier.
-        ...(tier !== "complex" ? { temperature: 0.7 } : {}),
+        // out). Never sent on the complex tier.
+        ...(callTier !== "complex" ? { temperature: 0.7 } : {}),
         // Provider options (Anthropic):
         // - effort (output_config.effort): per-persona reasoning depth on the
         //   Opus/Sonnet tiers. Navigator=high (tax accuracy is the wedge),
@@ -1555,13 +1559,13 @@ Be the expert — explain metrics, suggest features, direct to pages. Think abou
         //   SDK already serialized) before adding task_budget, so the two compose.
         // Paired with `maxOutputTokens` above as the hard ceiling.
         ...(() => {
-          const effort = personaEffort(persona, tier);
+          const effort = personaEffort(persona, callTier);
           const anthropic: {
             effort?: string;
             anthropicBeta?: string[];
           } = {};
           if (effort) anthropic.effort = effort;
-          if (tier === "complex") anthropic.anthropicBeta = [TASK_BUDGETS_BETA_HEADER];
+          if (callTier === "complex") anthropic.anthropicBeta = [TASK_BUDGETS_BETA_HEADER];
           return Object.keys(anthropic).length > 0
             ? { providerOptions: { anthropic } }
             : {};
@@ -1578,9 +1582,9 @@ Be the expert — explain metrics, suggest features, direct to pages. Think abou
           // on Opus + tax-relevant turns; gates the mid-conv tax-safety system
           // message. Harmless on non-Opus tiers (their provider has no
           // passthrough and the header is just dropped by Anthropic).
-          ...(injectTaxSafety ? { [TAX_SAFETY_INJECT_HEADER]: "1" } : {}),
+          ...(injectTaxSafety && callTier === "complex" ? { [TAX_SAFETY_INJECT_HEADER]: "1" } : {}),
         },
-        onFinish: ({ text, totalUsage }) => {
+        onFinish: ({ text, totalUsage, finishReason }) => {
           // ── Token-usage telemetry (incl. thinking/reasoning tokens) ───────
           // Per-call usage and cost go to the AI run ledger (ai_runs) through
           // the provider middleware (lib/ai/run-ledger.ts), one row per model
@@ -1593,7 +1597,7 @@ Be the expert — explain metrics, suggest features, direct to pages. Think abou
               {
                 requestId,
                 userId: user.id,
-                tier,
+                tier: callTier,
                 persona,
                 inputTokens: u?.inputTokens,
                 outputTokens: u?.outputTokens,
@@ -1607,6 +1611,10 @@ Be the expert — explain metrics, suggest features, direct to pages. Think abou
           } catch (err) {
             log.warn({ err, requestId }, "[chat] usage telemetry log failed");
           }
+
+          // A refusal with no text is retried on another tier, whose own
+          // onFinish stores the exchange; nothing to store from this one.
+          if (finishReason === "content-filter" && !text) return;
 
           // ── Navigator post-stream validation (safety net) ────────────────
           // Persona system prompts are the primary enforcement for the
@@ -1648,43 +1656,11 @@ Be the expert — explain metrics, suggest features, direct to pages. Think abou
           ]).catch(() => {});
         },
       });
-    } catch (primaryError) {
-      // Fallback to Groq if Anthropic fails
-      log.warn({ err: primaryError, tier, requestId }, "[chat] Claude failed, falling back to Groq");
-      if (process.env.GROQ_API_KEY) {
-        result = streamText({
-          model: models.fallback,
-          system: systemPrompt,
-          // Merge consecutive same-role messages (Groq/Llama also requires alternating roles)
-          messages: safeMessages.reduce<{ role: "user" | "assistant"; content: string }[]>((acc, m) => {
-            const role = m.role as "user" | "assistant";
-            const last = acc[acc.length - 1];
-            if (last && last.role === role) {
-              last.content += "\n\n" + m.content;
-            } else {
-              acc.push({ role, content: m.content });
-            }
-            return acc;
-          }, []),
-          tools: withWriteLedger(createPersonaAgentTools(supabase, user.id, persona), {
-            userId: user.id,
-            requestId,
-            source: "chat",
-          }),
-          stopWhen: stepCountIs(10),
-          maxOutputTokens: maxTokens,
-          temperature: 0.7,
-          abortSignal: abortController.signal,
-          headers: aiCallHeaders({ userId: user.id, feature: "chat-fallback", sessionId: requestId }),
-        });
-      } else {
-        throw primaryError;
-      }
-    }
 
-    // Don't clear abort timeout here — streamText() returns lazily before the API call starts.
-    // The 90s timeout protects against Anthropic hanging. It will be cleared inside the
-    // ReadableStream once chunks start flowing, or it fires and aborts the stream.
+    // Don't clear the abort timeout here: streamText() returns before the API
+    // call starts. The 90s timeout protects against Anthropic hanging; it is
+    // cleared inside the ReadableStream once the API answers, or it fires and
+    // aborts the stream.
 
     // ── 9. Log analytics (fire-and-forget — never blocks response) ─────────
     const userMsgCount = safeMessages.filter((m) => m.role === "user").length;
@@ -1711,13 +1687,29 @@ Be the expert — explain metrics, suggest features, direct to pages. Think abou
     let chunkCount = 0;
     let textChunks = 0;
     let toolCallChunks = 0;
+    const chatStream = fullStreamWithTierRetry({
+      tier: claudeTier,
+      start: startChat,
+      abortSignal: abortController.signal,
+      onRetry: ({ from, to, reason, error }) => {
+        log.warn(
+          { requestId, from, to, reason, err: error },
+          "[chat] Claude tier failed before any output; retrying once on another Claude tier",
+        );
+        // The retry gets its own 90 seconds to start answering.
+        clearTimeout(abortTimeout);
+        abortTimeout = setTimeout(() => abortController.abort(), ABORT_AFTER_MS);
+        firstChunkReceived = false;
+      },
+    });
     const readable = new ReadableStream({
       async start(controller) {
         try {
-          for await (const chunk of result.fullStream) {
+          for await (const chunk of chatStream) {
             chunkCount++;
-            // Clear abort timeout once first chunk arrives (API is responding)
-            if (!firstChunkReceived) {
+            // Clear the abort timeout once the API is answering. `start` is
+            // emitted before the HTTP request goes out, so it doesn't count.
+            if (!firstChunkReceived && chunk.type !== "start") {
               firstChunkReceived = true;
               clearTimeout(abortTimeout);
               log.info({ requestId, chunkType: chunk.type }, "[chat] First stream chunk received");
