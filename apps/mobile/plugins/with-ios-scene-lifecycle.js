@@ -1,106 +1,44 @@
 // iOS 27 refuses to launch an app built with its SDK unless the app uses the
 // UIScene lifecycle (crash in _UIApplicationEvaluateRuntimeIssueForNoScene-
-// LifecycleAdoption at launch). Expo SDK 54's AppDelegate template creates its
-// window in didFinishLaunching, so this plugin moves that work into a
-// SceneDelegate and declares the scene in Info.plist. Xcode 27 also rejects
-// pods that target below iOS 15, so their deployment target is raised.
+// LifecycleAdoption at launch). Since Expo SDK 58 the prebuild template adopts
+// it: SceneDelegate.swift creates the window and starts React Native, and
+// Info.plist declares the scene. (On SDK 54 this plugin did that work itself.)
+// This plugin now checks that the template still does, so a template change
+// fails `expo prebuild` loudly instead of shipping an app that crashes on open.
 //
-// Each patch throws when the template no longer matches, so an Expo upgrade
-// that changes the AppDelegate fails `expo prebuild` loudly instead of
-// shipping an app that crashes on open.
+// Xcode 27 also rejects pods that target below iOS 15, so their deployment
+// target is raised.
 const { withAppDelegate, withInfoPlist, withPodfile } = require("expo/config-plugins");
 
 const SCENE_DELEGATE_CLASS = "$(PRODUCT_MODULE_NAME).SceneDelegate";
 const MIN_POD_IOS = "15.1";
 
-const WINDOW_BLOCK = `#if os(iOS) || os(tvOS)
-    window = UIWindow(frame: UIScreen.main.bounds)
-    factory.startReactNative(
-      withModuleName: "main",
-      in: window,
-      launchOptions: launchOptions)
-#endif
-`;
-
-const FACTORY_PROPERTY = "  var reactNativeFactory: RCTReactNativeFactory?\n";
-
-const SCENE_DELEGATE = `
-class SceneDelegate: UIResponder, UIWindowSceneDelegate {
-  var window: UIWindow?
-
-  func scene(
-    _ scene: UIScene,
-    willConnectTo session: UISceneSession,
-    options connectionOptions: UIScene.ConnectionOptions
-  ) {
-    guard let windowScene = scene as? UIWindowScene,
-          let appDelegate = UIApplication.shared.delegate as? AppDelegate,
-          let factory = appDelegate.reactNativeFactory else { return }
-    let window = UIWindow(windowScene: windowScene)
-    self.window = window
-    appDelegate.window = window
-    factory.startReactNative(
-      withModuleName: "main",
-      in: window,
-      launchOptions: appDelegate.launchOptions)
-    if let url = connectionOptions.urlContexts.first?.url {
-      _ = appDelegate.application(UIApplication.shared, open: url, options: [:])
-    }
-    if let activity = connectionOptions.userActivities.first {
-      _ = appDelegate.application(UIApplication.shared, continue: activity, restorationHandler: { _ in })
-    }
-  }
-
-  func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
-    guard let appDelegate = UIApplication.shared.delegate as? AppDelegate,
-          let url = URLContexts.first?.url else { return }
-    _ = appDelegate.application(UIApplication.shared, open: url, options: [:])
-  }
-
-  func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
-    guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else { return }
-    _ = appDelegate.application(UIApplication.shared, continue: userActivity, restorationHandler: { _ in })
-  }
-}
-`;
-
-function patchAppDelegate(contents) {
-  if (contents.includes("class SceneDelegate")) return contents;
-  if (!contents.includes(WINDOW_BLOCK) || !contents.includes(FACTORY_PROPERTY)) {
+/**
+ * The AppDelegate must leave the window to the SceneDelegate. A template that
+ * creates the window in didFinishLaunching (the pre-SDK 58 shape) is refused.
+ */
+function checkAppDelegate(contents) {
+  if (/window\s*=\s*UIWindow\(/.test(contents) || /startReactNative\(/.test(contents)) {
     throw new Error(
-      "with-ios-scene-lifecycle: AppDelegate.swift no longer matches the Expo SDK 54 template. " +
-        "Update the plugin for the new template, or drop it if Expo now adopts the scene lifecycle.",
+      "with-ios-scene-lifecycle: AppDelegate.swift creates the window itself, so the app " +
+        "would not launch on iOS 27. Expo SDK 58's template leaves that to SceneDelegate.swift; " +
+        "check the template and update this plugin.",
     );
   }
-  return (
-    contents
-      .replace(
-        FACTORY_PROPERTY,
-        `${FACTORY_PROPERTY}  var launchOptions: [UIApplication.LaunchOptionsKey: Any]?\n`,
-      )
-      .replace(
-        WINDOW_BLOCK,
-        "    // SceneDelegate creates the window and starts React Native.\n" +
-          "    self.launchOptions = launchOptions\n",
-      ) + SCENE_DELEGATE
-  );
+  return contents;
 }
 
-function addSceneManifest(infoPlist) {
-  return {
-    ...infoPlist,
-    UIApplicationSceneManifest: {
-      UIApplicationSupportsMultipleScenes: false,
-      UISceneConfigurations: {
-        UIWindowSceneSessionRoleApplication: [
-          {
-            UISceneConfigurationName: "Default",
-            UISceneDelegateClassName: SCENE_DELEGATE_CLASS,
-          },
-        ],
-      },
-    },
-  };
+/** Info.plist must declare the scene and point it at SceneDelegate. */
+function checkSceneManifest(infoPlist) {
+  const configs = infoPlist?.UIApplicationSceneManifest?.UISceneConfigurations?.UIWindowSceneSessionRoleApplication;
+  const ok = Array.isArray(configs) && configs.some((c) => c?.UISceneDelegateClassName === SCENE_DELEGATE_CLASS);
+  if (!ok) {
+    throw new Error(
+      "with-ios-scene-lifecycle: Info.plist has no UIApplicationSceneManifest pointing at " +
+        `${SCENE_DELEGATE_CLASS}, so the app would not launch on iOS 27. Check the Expo template.`,
+    );
+  }
+  return infoPlist;
 }
 
 const POST_INSTALL_ANCHOR = "      :ccache_enabled => ccache_enabled?(podfile_properties),\n    )\n";
@@ -108,7 +46,7 @@ const POST_INSTALL_ANCHOR = "      :ccache_enabled => ccache_enabled?(podfile_pr
 function raisePodDeploymentTarget(podfile) {
   if (podfile.includes("with-ios-scene-lifecycle")) return podfile;
   if (!podfile.includes(POST_INSTALL_ANCHOR)) {
-    throw new Error("with-ios-scene-lifecycle: Podfile post_install no longer matches the Expo SDK 54 template.");
+    throw new Error("with-ios-scene-lifecycle: Podfile post_install no longer matches the Expo SDK 58 template.");
   }
   return podfile.replace(
     POST_INSTALL_ANCHOR,
@@ -129,11 +67,11 @@ function withIosSceneLifecycle(config) {
     if (c.modResults.language !== "swift") {
       throw new Error("with-ios-scene-lifecycle: expected a Swift AppDelegate.");
     }
-    c.modResults.contents = patchAppDelegate(c.modResults.contents);
+    c.modResults.contents = checkAppDelegate(c.modResults.contents);
     return c;
   });
   config = withInfoPlist(config, (c) => {
-    c.modResults = addSceneManifest(c.modResults);
+    c.modResults = checkSceneManifest(c.modResults);
     return c;
   });
   config = withPodfile(config, (c) => {
@@ -144,6 +82,6 @@ function withIosSceneLifecycle(config) {
 }
 
 module.exports = withIosSceneLifecycle;
-module.exports.patchAppDelegate = patchAppDelegate;
-module.exports.addSceneManifest = addSceneManifest;
+module.exports.checkAppDelegate = checkAppDelegate;
+module.exports.checkSceneManifest = checkSceneManifest;
 module.exports.raisePodDeploymentTarget = raisePodDeploymentTarget;
