@@ -29,6 +29,7 @@ import {
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as ImagePicker from "expo-image-picker";
 import * as Haptics from "expo-haptics";
+import { File } from "expo-file-system";
 import { useDataStore, type ReceiptExpense } from "@/stores/data-store";
 import { useMileageStore } from "@/stores/mileage-store";
 import { atlanticISODate } from "@agent-runway/core/lib/local-date";
@@ -342,11 +343,9 @@ export default function ExpensesView({
 
       // Build form data
       const formData = new FormData();
-      formData.append("file", {
-        uri,
-        type: "image/jpeg",
-        name: "receipt.jpg",
-      } as unknown as Blob);
+      // Expo's fetch (SDK 56+) takes an expo-file-system File; React Native's
+      // { uri, type, name } part is refused before the request is sent.
+      formData.append("file", new File(uri) as unknown as Blob);
 
       const res = await fetch(`${API_URL}/api/mobile/receipts/scan`, {
         method: "POST",

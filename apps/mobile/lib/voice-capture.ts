@@ -153,7 +153,10 @@ export async function transcribeRecording(uri: string): Promise<string> {
     const token = await accessToken();
     if (!token) throw new Error("Sign in again to use voice notes.");
     const form = new FormData();
-    form.append("audio", { uri, type: "audio/m4a", name: "voice-note.m4a" } as unknown as Blob);
+    // Expo's fetch (SDK 56+) takes an expo-file-system File (its bytes, name
+    // and type come from the file); React Native's { uri, type, name } part
+    // is refused before the request is sent.
+    form.append("audio", new File(uri) as unknown as Blob);
     let res: Response;
     try {
       res = await fetch(`${API_URL}/api/voice-transcribe`, {
