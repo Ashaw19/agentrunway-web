@@ -54,7 +54,14 @@ import {
 } from "@/lib/crm/consent-lapsing";
 import { consentStatus } from "@agent-runway/core/engines/casl-consent-engine";
 import type { ConsentLedgerRow } from "@agent-runway/core/types/database";
-import { recentlyContactedClientIds, outreachSuppressionCutoff } from "@/lib/crm/recently-contacted";
+import {
+  IDLE_MONTHS,
+  clientsWithOpenFollowUp,
+  lastInTouch,
+  monthsSinceLabel,
+  outreachSuppressionCutoff,
+  recentlyContactedClientIds,
+} from "@/lib/crm/recently-contacted";
 import { selectTopCandidates, clientLifetimeGci, MAX_TOP_OPPORTUNITIES } from "@/lib/crm/top-opportunity-selection";
 import type { OpportunityKeyParts } from "@/lib/crm/dismissed-opportunities";
 import { dismissalRowsFrom, withoutDismissedOrHeld, type DismissalRow } from "@agent-runway/core/lib/suggestion-dismissals";
@@ -110,7 +117,6 @@ import {
 
 const ANNIVERSARY_YEARS  = [1, 2, 3, 5, 10];
 const WINDOW_DAYS        = 14;   // detect N days in advance
-const IDLE_MONTHS        = 18;   // flag clients idle > this many months
 const MAX_DRAFTS_PER_RUN = 10;   // max Groq calls per invocation (~2-3s each, within 60s timeout)
 const SEASONAL_TOP_N     = 25;   // max clients for seasonal campaigns
 
@@ -369,11 +375,19 @@ function categorizeReason(opportunityType: string): string {
   return "relationship";
 }
 
-function monthsIdleLabel(lastDeal: string): string {
-  const months = Math.floor(
-    (Date.now() - new Date(lastDeal + "T12:00:00").getTime()) / (1000 * 60 * 60 * 24 * 30),
+/** Open Checklist items (client ids only); none on a failed read, so the scan never stops on it. */
+async function openFollowUps(supabase: SupabaseClient, userId: string): Promise<Array<{ client_id: string | null; completed_at: string | null }>> {
+  const { data, error } = await fetchAllRows<{ client_id: string | null; completed_at: string | null }>((from, to) =>
+    supabase
+      .from("contact_tasks")
+      .select("client_id, completed_at")
+      .eq("user_id", userId)
+      .is("completed_at", null)
+      .order("id")
+      .range(from, to),
   );
-  return `${months} month${months !== 1 ? "s" : ""}`;
+  if (error) console.warn("[detect-opportunities] open follow-ups read failed:", error.code ?? "");
+  return data;
 }
 
 // ── Agent first name ──────────────────────────────────────────────────────────
@@ -1169,17 +1183,23 @@ export async function detectAndDraftForUser(
     }
   }
   const triggerMonthKey = firstOfMonth();
+  // Idle = 18+ months since you were last in touch (the later of the last deal
+  // and the last contact), and no follow-up already on the Checklist.
+  const plannedFollowUpIds = clientsWithOpenFollowUp(await openFollowUps(supabase, userId));
   for (const [clientId, lastDeal] of clientLastDeal.entries()) {
-    if (recentlyContactedIds.has(clientId)) continue; // suppress if recently contacted
-    if (new Date(lastDeal + "T12:00:00") < idleCutoff) {
+    if (recentlyContactedIds.has(clientId) || plannedFollowUpIds.has(clientId)) continue;
+    const lastContactAt = _clientMap.get(clientId)?.last_contact_at ?? null;
+    const touch = lastInTouch(lastDeal, lastContactAt);
+    if (touch < idleCutoff) {
       inserts.push({
         user_id:          userId,
         client_id:        clientId,
         opportunity_type: "idle_client",
         trigger_date:     triggerMonthKey,
         context: {
-          last_deal:   lastDeal,
-          months_idle: monthsIdleLabel(lastDeal),
+          last_deal:       lastDeal,
+          last_contact_at: lastContactAt,
+          months_idle:     monthsSinceLabel(touch),
         },
         status: "draft",
       });
@@ -1962,7 +1982,7 @@ function buildWhyNow(
     case "closing_anniversary":
       return `${ctx.anniversary_year ?? 1}-year closing anniversary is ${daysUntilLabel(triggerDate)}.`;
     case "idle_client":
-      return `Last deal was ${ctx.months_idle ?? "18+ months"} ago — well past the recommended contact interval.`;
+      return `No contact in ${ctx.months_idle ?? "18+ months"}, counting their last deal: well past the recommended contact interval for a past client.`;
     case "birthday":
       return `Birthday is ${daysUntilLabel(triggerDate)} — best to reach out a day or two before.`;
     case "post_close_3":
@@ -2566,13 +2586,17 @@ export async function getTopOpportunities(
     if (!existing || rec.close_date > existing) clientLastDeal.set(rec.client_id, rec.close_date);
   }
   const triggerMonthKey = firstOfMonth();
+  // Same rule as the write path: 18+ months since last in touch, no planned follow-up.
+  const plannedFollowUpIds = clientsWithOpenFollowUp(await openFollowUps(supabase, userId));
   for (const [clientId, lastDeal] of clientLastDeal.entries()) {
-    if (recentlyContactedIds.has(clientId)) continue;
-    if (new Date(lastDeal + "T12:00:00") < idleCutoff) {
+    if (recentlyContactedIds.has(clientId) || plannedFollowUpIds.has(clientId)) continue;
+    const lastContactAt = _clientMap.get(clientId)?.last_contact_at ?? null;
+    const touch = lastInTouch(lastDeal, lastContactAt);
+    if (touch < idleCutoff) {
       inserts.push({
         user_id: userId, client_id: clientId, opportunity_type: "idle_client",
         trigger_date: triggerMonthKey,
-        context: { last_deal: lastDeal, months_idle: monthsIdleLabel(lastDeal) },
+        context: { last_deal: lastDeal, last_contact_at: lastContactAt, months_idle: monthsSinceLabel(touch) },
       });
     }
   }

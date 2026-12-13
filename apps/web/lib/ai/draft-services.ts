@@ -26,6 +26,7 @@
  * - draftSocialPost returns inline with no DB write (no persistence table).
  */
 
+import { lastInTouch } from "@/lib/crm/recently-contacted";
 import { generateText } from "ai";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { models, aiCallHeaders } from "@/lib/ai/provider";
@@ -475,15 +476,14 @@ export async function draftOutreachForClient(input: {
     }
 
     case "past_client_check_in": {
+      // Months since you were last in touch: the later of the last deal and
+      // the last contact (the deal date was passed as the last contact).
       const lastDeal = latestRecord?.close_date ?? null;
-      const monthsIdle = lastDeal
-        ? Math.floor(
-            (Date.now() - new Date(lastDeal + "T12:00:00").getTime()) /
-              (1000 * 60 * 60 * 24 * 30),
-          )
-        : 12;
+      const lastContactAt = (client.last_contact_at as string | null) ?? null;
+      const touch = lastDeal ? lastInTouch(lastDeal, lastContactAt) : lastContactAt ? new Date(lastContactAt) : null;
+      const monthsIdle = touch ? Math.floor((Date.now() - touch.getTime()) / (1000 * 60 * 60 * 24 * 30)) : 12;
       triggerDate = firstOfMonth();
-      context = { months_idle: monthsIdle, last_contact_at: lastDeal };
+      context = { months_idle: monthsIdle, last_contact_at: lastContactAt, last_deal: lastDeal };
       break;
     }
 

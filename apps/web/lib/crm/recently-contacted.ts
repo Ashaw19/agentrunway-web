@@ -35,3 +35,33 @@ export function recentlyContactedClientIds(
   }
   return ids;
 }
+
+// ── Idle past clients ───────────────────────────────────────────────────────
+
+/** Months without being in touch before a past client counts as idle. */
+export const IDLE_MONTHS = 18;
+
+/**
+ * When you were last in touch with a past client: the later of their last
+ * deal's close date and their last CRM contact. A past client you texted last
+ * month isn't idle because their deal closed two years ago (Nancy Doyle,
+ * 2026-12-13: flagged "29 months" with contacts in October and November).
+ */
+export function lastInTouch(lastDeal: string, lastContactAt: string | null | undefined): Date {
+  const deal = new Date(`${lastDeal.slice(0, 10)}T12:00:00`);
+  const contact = lastContactAt ? new Date(lastContactAt) : null;
+  return contact && !Number.isNaN(contact.getTime()) && contact > deal ? contact : deal;
+}
+
+/** Whole 30-day months since a date, as words ("29 months"). */
+export function monthsSinceLabel(since: Date, now: Date = new Date()): string {
+  const months = Math.max(0, Math.floor((now.getTime() - since.getTime()) / (1000 * 60 * 60 * 24 * 30)));
+  return `${months} month${months !== 1 ? "s" : ""}`;
+}
+
+/** Clients with an open Checklist item: a follow-up is already planned, so no idle nudge. */
+export function clientsWithOpenFollowUp(tasks: readonly { client_id?: string | null; completed_at?: string | null }[]): Set<string> {
+  const ids = new Set<string>();
+  for (const t of tasks) if (t.client_id && !t.completed_at) ids.add(t.client_id);
+  return ids;
+}
