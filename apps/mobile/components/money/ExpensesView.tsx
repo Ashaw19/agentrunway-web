@@ -12,6 +12,7 @@ import {
   KeyboardAvoidingView,
   Modal,
   Platform,
+  StyleSheet,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -464,12 +465,11 @@ export default function ExpensesView({
     return (
       <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={() => setState("idle")}>
       <View style={{ flex: 1, backgroundColor: "#000" }}>
-        <CameraView
-          ref={cameraRef}
-          style={{ flex: 1 }}
-          facing="back"
-        >
-          <SafeAreaView style={{ flex: 1, justifyContent: "space-between" }}>
+        {/* The camera takes no children (expo-camera draws its preview over
+            them since SDK 55): the controls sit on top of it, absolutely. */}
+        <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing="back" />
+        <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+          <SafeAreaView style={{ flex: 1, justifyContent: "space-between" }} pointerEvents="box-none">
             {/* Top bar */}
             <View
               style={{
@@ -555,7 +555,7 @@ export default function ExpensesView({
               </Pressable>
             </View>
           </SafeAreaView>
-        </CameraView>
+        </View>
       </View>
       </Modal>
     );
