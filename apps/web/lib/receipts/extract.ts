@@ -115,7 +115,7 @@ export async function extractReceiptData(
   mimeType = upright.mimeType;
   const imageSizeKB = Math.round(imageBase64.length * 0.75 / 1024);
 
-  console.log(`[receipt/extract] Starting OCR. model=claude-haiku-4.5, mimeType=${mimeType}, ~${imageSizeKB}KB`);
+  console.log(`[receipt/extract] Starting OCR. model=claude-haiku-5-5, mimeType=${mimeType}, ~${imageSizeKB}KB`);
 
   const { text: raw } = await withRetry(
     () => generateText({

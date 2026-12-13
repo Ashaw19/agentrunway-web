@@ -14,9 +14,9 @@ import { type Persona } from "@/lib/flight-crew/personas";
 
 /**
  * Per-request reasoning depth (`output_config.effort`) on the Sonnet and Opus tiers.
- * The `@ai-sdk/anthropic` provider (≥3.0.74) accepts this as
- * `providerOptions.anthropic.effort` and auto-adds the `effort-2025-11-24`
- * beta header. Allowed values: "low" | "medium" | "high" | "xhigh" | "max".
+ * The `@ai-sdk/anthropic` provider accepts this as
+ * `providerOptions.anthropic.effort` (GA, no beta header). Allowed values:
+ * "low" | "medium" | "high" | "xhigh" | "max".
  *
  * Not sent on the `fast` tier: Haiku 5.5 runs with thinking off there
  * (provider.ts), so effort has nothing to tune. Callers gate on tier

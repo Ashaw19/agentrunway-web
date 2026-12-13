@@ -123,6 +123,8 @@ export async function POST(req: NextRequest) {
       headers: aiCallHeaders({ userId: user.id, feature: "extract-property" }),
     });
 
+    // An empty reply (the model declined) is a failure, never empty data.
+    if (!raw.trim()) throw new Error("extract-property: empty model reply");
     // Parse JSON from response (may have markdown code fences)
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     const extracted = jsonMatch ? JSON.parse(jsonMatch[0]) : {};

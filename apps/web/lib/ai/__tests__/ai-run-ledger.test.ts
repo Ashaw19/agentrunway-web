@@ -98,6 +98,40 @@ describe("aiRunLedgerMiddleware", () => {
     expect(stored).not.toContain("congratulations");
   });
 
+  it("logs and prices the model that answered when a refusal fallback served the reply", async () => {
+    const generated = mockModel({
+      modelId: "claude-sonnet-5-5",
+      doGenerate: async () => ({
+        content: [{ type: "text", text: "ok" }],
+        finishReason: { unified: "stop", raw: "end_turn" },
+        usage,
+        warnings: [],
+        response: { modelId: "claude-opus-5-5" },
+      }),
+    });
+    await generateText({ model: wrapLanguageModel({ model: generated, middleware: ledger }), prompt: "x" });
+    expect(rows[0].model_id).toBe("claude-opus-5-5");
+    expect(rows[0].estimated_cost_usd).toBeCloseTo((200 * 4 + 900 * 0.4 + 100 * 5 + 300 * 20) / 1e6, 9);
+
+    const streamed = mockModel({
+      modelId: "claude-sonnet-5-5",
+      doStream: async () => ({
+        stream: convertArrayToReadableStream([
+          { type: "stream-start", warnings: [] },
+          { type: "response-metadata", modelId: "claude-opus-5-5" },
+          { type: "text-start", id: "t" },
+          { type: "text-delta", id: "t", delta: "ok" },
+          { type: "text-end", id: "t" },
+          { type: "finish", finishReason: { unified: "stop", raw: "end_turn" }, usage },
+        ]),
+      }),
+    });
+    const r = streamText({ model: wrapLanguageModel({ model: streamed, middleware: ledger }), prompt: "x" });
+    await r.text;
+    await new Promise((res) => setTimeout(res, 0));
+    expect(rows[1].model_id).toBe("claude-opus-5-5");
+  });
+
   it("takes the ledger headers off the request before it reaches the provider", async () => {
     const inner = mockModel();
     const model = wrapLanguageModel({ model: inner, middleware: ledger });

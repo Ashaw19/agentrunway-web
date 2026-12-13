@@ -230,14 +230,18 @@ function buildRow(
   usage: LanguageModelV3Usage | undefined,
   finishReason: string | null,
   err: unknown,
+  servedModelId?: string,
 ): AiRunInsert {
   const u = usageCounts(usage);
+  // The model that answered: a server-side refusal fallback can differ from
+  // the one asked for, and the cost is that model's.
+  const modelId = servedModelId && servedModelId.length > 0 ? servedModelId : call.model.modelId;
   return {
     id: call.id,
     user_id: call.meta.userId,
     feature: call.meta.feature,
     provider: call.model.provider.slice(0, 60),
-    model_id: call.model.modelId.slice(0, 100),
+    model_id: modelId.slice(0, 100),
     request_id: call.meta.requestId,
     call_type: call.callType,
     input_tokens: u.inputTokens,
@@ -245,7 +249,7 @@ function buildRow(
     cache_read_tokens: u.cacheReadTokens,
     cache_write_tokens: u.cacheWriteTokens,
     reasoning_tokens: u.reasoningTokens,
-    estimated_cost_usd: estimateCostUsd(prices[call.model.modelId], u),
+    estimated_cost_usd: estimateCostUsd(prices[modelId] ?? prices[call.model.modelId], u),
     latency_ms: Math.max(0, Math.round(Date.now() - call.startedAt)),
     outcome,
     error_class: outcome === "ok" ? null : err === undefined ? null : errorClass(err),
@@ -283,7 +287,9 @@ export function createAIRunLedgerMiddleware(
       const { call, params: clean } = start(model, params, "generate");
       try {
         const result = await model.doGenerate(clean);
-        safeRecord(() => buildRow(call, prices, "ok", result.usage, result.finishReason?.unified ?? null, undefined));
+        safeRecord(() =>
+          buildRow(call, prices, "ok", result.usage, result.finishReason?.unified ?? null, undefined, result.response?.modelId),
+        );
         return result;
       } catch (err) {
         const aborted = isAbort(err) || clean.abortSignal?.aborted === true;
@@ -305,12 +311,13 @@ export function createAIRunLedgerMiddleware(
 
       let usage: LanguageModelV3Usage | undefined;
       let finishReason: string | null = null;
+      let servedModelId: string | undefined;
       let streamError: unknown;
       let settled = false;
       const settle = (outcome: AiRunOutcome, err?: unknown) => {
         if (settled) return;
         settled = true;
-        safeRecord(() => buildRow(call, prices, outcome, usage, finishReason, err));
+        safeRecord(() => buildRow(call, prices, outcome, usage, finishReason, err, servedModelId));
       };
 
       const reader = result.stream.getReader();
@@ -328,6 +335,8 @@ export function createAIRunLedgerMiddleware(
               finishReason = value.finishReason?.unified ?? null;
             } else if (value.type === "error") {
               streamError = value.error;
+            } else if (value.type === "response-metadata" && typeof value.modelId === "string") {
+              servedModelId = value.modelId;
             }
             controller.enqueue(value);
           } catch (err) {

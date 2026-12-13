@@ -2,7 +2,8 @@ import { streamText, stepCountIs } from "ai";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { NextRequest } from "next/server";
 
-export const maxDuration = 120;
+// Opus 5.5 always thinks; a Navigator turn with several tool calls needs room.
+export const maxDuration = 300;
 import { getRequestUser } from "@/lib/supabase/request-user";
 import { checkRateLimit, rateLimitHeaders } from "@/lib/rate-limit";
 import { log } from "@/lib/logger";
