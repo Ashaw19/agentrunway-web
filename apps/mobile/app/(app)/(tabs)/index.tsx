@@ -7,6 +7,7 @@ import {
   View,
   Text,
   ScrollView,
+  type ScrollViewInstance,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -143,7 +144,7 @@ export default function DashboardScreen() {
   const { payload, localSnoozes, voiceNoteDoneOn, fetchNextUp } = useNextUpStore();
   const [refreshing, setRefreshing] = useState(false);
   const [now, setNow] = useState(() => new Date());
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
   // The "Today's handful" row was tapped: its cards join the stack until the
   // band changes (R33). Not saved, so a restart clears it. `handfulFocusSeq`
   // counts the taps; each one scrolls the stack to the first handful card.
@@ -204,7 +205,7 @@ export default function DashboardScreen() {
     const sub = AppState.addEventListener("change", (nextState) => {
       // A call placed from Next up took the phone: the after-call question may ask.
       if (nextState === "background") useNextUpStore.getState().noteAppBackgrounded(Date.now());
-      if (appStateRef.current.match(/inactive|background/) && nextState === "active") {
+      if (appStateRef.current?.match(/inactive|background/) && nextState === "active") {
         // Back in front: the band may have moved and a Later may have run out.
         setNow(new Date());
         askAboutCall();

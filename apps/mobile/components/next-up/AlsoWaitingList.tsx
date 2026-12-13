@@ -5,8 +5,8 @@
  * stack: lib/next-up-view rowTap).
  *
  * A Checklist row holding exactly one task (swipeTaskId) can be marked done
- * in place: swipe it left (react-native-gesture-handler's Swipeable, under
- * the GestureHandlerRootView at the app's root), or use its accessibility
+ * in place: swipe it left (react-native-gesture-handler's ReanimatedSwipeable,
+ * under the GestureHandlerRootView at the app's root), or use its accessibility
  * action "Mark done". Both call `onSwipeDone(taskId)`, which does what the
  * card's "Mark one done" does.
  *
@@ -14,9 +14,9 @@
  * (`checklistOverdue`); red is for overdue items only.
  */
 
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { Swipeable } from "react-native-gesture-handler";
+import ReanimatedSwipeable, { type SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 import { useTranslation } from "react-i18next";
 import { Briefcase, Check, ChevronRight, Clock, Mail, Phone, Receipt, UserPlus } from "lucide-react-native";
 import type { AlsoWaitingRow, SectionKey } from "@agent-runway/core/lib/next-up/build";
@@ -82,29 +82,9 @@ export function AlsoWaitingList({ rows, onOpen, onSwipeDone, checklistOverdue = 
           const SectionIcon = SECTION_ICONS[row.section];
           const swipeTaskId = row.swipeTaskId;
           const swipeable = (child: ReactNode) => !swipeTaskId ? child : (
-            <Swipeable
-              key={row.section}
-              friction={2}
-              rightThreshold={72}
-              overshootRight={false}
-              renderRightActions={() => (
-                <View
-                  style={{
-                    flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: Space.lg,
-                    backgroundColor: c.success,
-                  }}
-                >
-                  <Check size={16} color="#FFFFFF" strokeWidth={2.6} />
-                  <Text style={{ fontSize: 13, fontWeight: "800", color: "#FFFFFF" }}>{t("alsoWaiting.markDone")}</Text>
-                </View>
-              )}
-              onSwipeableOpen={(_direction, swipe) => {
-                swipe.close();
-                onSwipeDone(swipeTaskId);
-              }}
-            >
+            <SwipeToDone key={row.section} label={t("alsoWaiting.markDone")} onDone={() => onSwipeDone(swipeTaskId)}>
               {child}
-            </Swipeable>
+            </SwipeToDone>
           );
           return swipeable(
             <Pressable
@@ -142,5 +122,36 @@ export function AlsoWaitingList({ rows, onOpen, onSwipeDone, checklistOverdue = 
         })}
       </View>
     </View>
+  );
+}
+
+/** Swipe left to reveal "Mark done"; letting go past the threshold marks it done and closes the row. */
+function SwipeToDone({ label, onDone, children }: { label: string; onDone: () => void; children: ReactNode }) {
+  const c = useColors();
+  const ref = useRef<SwipeableMethods>(null);
+  return (
+    <ReanimatedSwipeable
+      ref={ref}
+      friction={2}
+      rightThreshold={72}
+      overshootRight={false}
+      renderRightActions={() => (
+        <View
+          style={{
+            flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: Space.lg,
+            backgroundColor: c.success,
+          }}
+        >
+          <Check size={16} color="#FFFFFF" strokeWidth={2.6} />
+          <Text style={{ fontSize: 13, fontWeight: "800", color: "#FFFFFF" }}>{label}</Text>
+        </View>
+      )}
+      onSwipeableOpen={() => {
+        ref.current?.close();
+        onDone();
+      }}
+    >
+      {children}
+    </ReanimatedSwipeable>
   );
 }

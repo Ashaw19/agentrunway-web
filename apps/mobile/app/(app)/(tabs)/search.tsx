@@ -13,6 +13,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  type TextInputInstance,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -112,7 +113,7 @@ export default function SearchScreen() {
   const { mode } = useTheme();
   const sh = shadows(mode);
   const router = useRouter();
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<TextInputInstance>(null);
   const search = useDataStore((s) => s.search);
   const addActivity = useDataStore((s) => s.addActivity);
   const { t } = useT("profile");
@@ -625,7 +626,7 @@ function QuickNoteSheet({
   const [activityType, setActivityType] = useState<QuickNoteActivityType>("note");
   const [description, setDescription] = useState("");
   const [saving, setSaving] = useState(false);
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<TextInputInstance>(null);
 
   useEffect(() => {
     const timeout = setTimeout(() => inputRef.current?.focus(), 300);

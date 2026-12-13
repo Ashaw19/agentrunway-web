@@ -153,6 +153,18 @@ describe("the recording", () => {
     expect(files.has(URI)).toBe(false);
   });
 
+  it("uploads the recording as an expo-file-system File (Expo's fetch refuses a { uri, type, name } part)", async () => {
+    files.add(URI);
+    const append = vi.spyOn(FormData.prototype, "append");
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ transcript: "Called Sam" }) });
+    await transcribeRecording(URI);
+    const [field, part] = append.mock.calls[0] as unknown as [string, { uri?: string; constructor: { name: string } }];
+    expect(field).toBe("audio");
+    expect(part.constructor.name).toBe("File");
+    expect(part.uri).toBe(URI);
+    append.mockRestore();
+  });
+
   it("is deleted when there is no connection", async () => {
     files.add(URI);
     fetchMock.mockRejectedValue(new TypeError("Network request failed"));
