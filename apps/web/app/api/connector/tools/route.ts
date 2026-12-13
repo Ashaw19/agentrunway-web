@@ -8,7 +8,8 @@
  *
  * Body { action: "list" } → 200 { tools: BridgeToolInfo[] }
  * Body { action: "call", name, arguments } → 200 { text, isError }
- * 400 bad body; 401 no or bad token; 403 not Pro; 429 rate limited.
+ * 400 bad body; 401 no or bad token; 403 not Pro; 429 rate limited (120 calls a
+ * minute: checkRateLimit's window is in minutes).
  *
  * Writes go on AI activity "from the connector": the tools get a client whose
  * fetch is ledgerFetch and run inside withWriteLedger (source "mcp").
@@ -58,7 +59,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   const parsed = Body.safeParse(raw);
   if (!parsed.success) return NextResponse.json({ error: "Invalid request body" }, { status: 400, headers: NO_STORE });
 
-  const rl = await checkRateLimit(user.id, "connector_tool", 120, 60);
+  const rl = await checkRateLimit(user.id, "connector_tool", 120, 1);
   if (!rl.allowed) {
     return NextResponse.json(
       { error: "Too many requests. Please wait before trying again." },
