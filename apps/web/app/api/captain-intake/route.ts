@@ -16,8 +16,13 @@ import { streamText } from "ai";
 import { NextRequest } from "next/server";
 import { checkPublicRateLimit, ipKey, rateLimitHeaders } from "@/lib/rate-limit";
 import { models, aiCallHeaders } from "@/lib/ai/provider";
+import { fullStreamWithTierRetry, tierRetryTextResponse } from "@/lib/ai/claude-tier-retry";
+import { log } from "@/lib/logger";
 
 export const maxDuration = 60;
+
+/** Sent when the answer still fails after the retry (the same words the page shows for an empty reply). */
+const INTAKE_FAILURE_TEXT = "Sorry, something went wrong. Please try again.";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Public Captain system prompt
@@ -148,15 +153,27 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Stream response ────────────────────────────────────────────────────────
-  const result = streamText({
-    model:       models.default,
-    // Public, signed-out intake: no user, so the run is logged with none.
-    headers:     aiCallHeaders({ feature: "captain-intake" }),
-    system:      PUBLIC_CAPTAIN_SYSTEM_PROMPT,
-    messages,
-    maxOutputTokens: 450,
-    temperature: 0.7,
+  // A Sonnet failure or refusal before any text is retried once on Haiku
+  // (lib/ai/claude-tier-retry.ts); a stream that still fails sends a short
+  // line instead of an empty body.
+  const chunks = fullStreamWithTierRetry({
+    tier: "default",
+    start: (tier) =>
+      streamText({
+        model:       models[tier],
+        // Public, signed-out intake: no user, so the run is logged with none.
+        headers:     aiCallHeaders({ feature: "captain-intake" }),
+        system:      PUBLIC_CAPTAIN_SYSTEM_PROMPT,
+        messages,
+        maxOutputTokens: 450,
+        temperature: 0.7,
+      }),
+    onRetry: ({ from, to, reason, error }) =>
+      log.warn({ from, to, reason, err: error }, "[captain-intake] Claude tier failed before any text; retrying once on another Claude tier"),
   });
 
-  return result.toTextStreamResponse();
+  return tierRetryTextResponse(chunks, {
+    failureText: INTAKE_FAILURE_TEXT,
+    onStreamError: (error) => log.error({ err: error }, "[captain-intake] Stream failed after retry"),
+  });
 }
