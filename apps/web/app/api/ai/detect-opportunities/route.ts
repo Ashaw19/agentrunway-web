@@ -377,14 +377,17 @@ function categorizeReason(opportunityType: string): string {
 
 /** Open Checklist items (client ids only); none on a failed read, so the scan never stops on it. */
 async function openFollowUps(supabase: SupabaseClient, userId: string): Promise<Array<{ client_id: string | null; completed_at: string | null }>> {
-  const { data, error } = await supabase
-    .from("contact_tasks")
-    .select("client_id, completed_at")
-    .eq("user_id", userId)
-    .is("completed_at", null)
-    .limit(5000);
+  const { data, error } = await fetchAllRows<{ client_id: string | null; completed_at: string | null }>((from, to) =>
+    supabase
+      .from("contact_tasks")
+      .select("client_id, completed_at")
+      .eq("user_id", userId)
+      .is("completed_at", null)
+      .order("id")
+      .range(from, to),
+  );
   if (error) console.warn("[detect-opportunities] open follow-ups read failed:", error.code ?? "");
-  return (data ?? []) as Array<{ client_id: string | null; completed_at: string | null }>;
+  return data;
 }
 
 // ── Agent first name ──────────────────────────────────────────────────────────
