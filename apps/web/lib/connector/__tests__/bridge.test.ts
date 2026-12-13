@@ -214,3 +214,12 @@ describe("runBridgeTool: changes that are hard to reverse wait for Andrew's OK",
     expect(out).toEqual({ text: "Undo a Flight Crew change: that change wasn't found, so approving does nothing.", isError: false });
   });
 });
+
+describe("bridge route rate limit", () => {
+  it("is 120 calls a minute (checkRateLimit's window is in minutes; 60 made it 120 an hour)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const src = readFileSync(join(__dirname, "../../../app/api/connector/tools/route.ts"), "utf8");
+    expect(src).toMatch(/checkRateLimit\(user\.id, "connector_tool", 120, 1\)/);
+  });
+});
