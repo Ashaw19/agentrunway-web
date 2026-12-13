@@ -4,7 +4,7 @@
  * dashboard on 2026-10-20, unchanged.
  */
 import { useMemo, useRef, useState } from "react";
-import { View, Text, Pressable, TextInput } from "react-native";
+import { View, Text, Pressable, TextInput, type TextInputInstance } from "react-native";
 import * as Haptics from "expo-haptics";
 import { useTranslation } from "react-i18next";
 import { useDataStore, type Client } from "@/stores/data-store";
@@ -79,7 +79,7 @@ export function QuickCaptureSheet({
   const [activityType, setActivityType] = useState<ActivityType>("note");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
-  const notesRef = useRef<TextInput>(null);
+  const notesRef = useRef<TextInputInstance>(null);
 
   const filteredClients = useMemo(() => {
     if (!clientQuery.trim() || selectedClient) return [];

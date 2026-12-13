@@ -266,7 +266,7 @@ export default function DealsScreen() {
   const keyExtractor = useCallback((item: PipelineDeal | Transaction) => item.id, []);
 
   const ListHeader = useMemo(() => {
-    if (tab !== "pipeline" || filteredPipeline.length === 0) return null;
+    if (tab !== "pipeline" || filteredPipeline.length === 0) return undefined;
     return (
       <Card variant="default">
         <Text style={{ ...Type.label, color: c.textDim }}>{t("stages.breakdown")}</Text>

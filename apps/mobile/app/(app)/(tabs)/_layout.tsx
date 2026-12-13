@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { NativeTabs, Icon, Label, Badge } from "expo-router/unstable-native-tabs";
+import { NativeTabs } from "expo-router/native-tabs";
 import { useColors } from "@/lib/theme";
 import { useDataStore } from "@/stores/data-store";
 import { useT } from "@/lib/useT";
@@ -37,23 +37,23 @@ export default function TabsLayout() {
   return (
     <NativeTabs tintColor={c.primary} minimizeBehavior="onScrollDown">
       <NativeTabs.Trigger name="index">
-        <Label>{t("tabs.today")}</Label>
-        <Icon sf={{ default: "sun.max", selected: "sun.max.fill" }} />
-        <Badge hidden={!tabBadge(overdueCount)}>{tabBadge(overdueCount)}</Badge>
+        <NativeTabs.Trigger.Label>{t("tabs.today")}</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf={{ default: "sun.max", selected: "sun.max.fill" }} />
+        <NativeTabs.Trigger.Badge hidden={!tabBadge(overdueCount)}>{tabBadge(overdueCount)}</NativeTabs.Trigger.Badge>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="clients">
-        <Label>{t("tabs.clients")}</Label>
-        <Icon sf={{ default: "person.2", selected: "person.2.fill" }} />
-        <Badge hidden={!tabBadge(followUpCount)}>{tabBadge(followUpCount)}</Badge>
+        <NativeTabs.Trigger.Label>{t("tabs.clients")}</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf={{ default: "person.2", selected: "person.2.fill" }} />
+        <NativeTabs.Trigger.Badge hidden={!tabBadge(followUpCount)}>{tabBadge(followUpCount)}</NativeTabs.Trigger.Badge>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="deals">
-        <Label>{t("tabs.deals")}</Label>
-        <Icon sf={{ default: "briefcase", selected: "briefcase.fill" }} />
-        <Badge hidden={!tabBadge(pendingCount)}>{tabBadge(pendingCount)}</Badge>
+        <NativeTabs.Trigger.Label>{t("tabs.deals")}</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf={{ default: "briefcase", selected: "briefcase.fill" }} />
+        <NativeTabs.Trigger.Badge hidden={!tabBadge(pendingCount)}>{tabBadge(pendingCount)}</NativeTabs.Trigger.Badge>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="money">
-        <Label>{t("tabs.money")}</Label>
-        <Icon sf={{ default: "dollarsign.circle", selected: "dollarsign.circle.fill" }} />
+        <NativeTabs.Trigger.Label>{t("tabs.money")}</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf={{ default: "dollarsign.circle", selected: "dollarsign.circle.fill" }} />
       </NativeTabs.Trigger>
       {/* The system's own Search item: its icon, its localized title, set apart at the end. */}
       <NativeTabs.Trigger name="search" role="search" />
