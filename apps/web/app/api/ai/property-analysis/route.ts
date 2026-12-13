@@ -157,6 +157,8 @@ export async function POST(req: NextRequest) {
       headers: aiCallHeaders({ userId: user.id, feature: "property-analysis" }),
     });
 
+    // An empty reply (the model declined) is a failure, never an empty analysis.
+    if (!raw.trim()) throw new Error("property-analysis: empty model reply");
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : {};
 

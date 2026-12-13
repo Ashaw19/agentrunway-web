@@ -2,7 +2,7 @@
  * POST /api/ai/team-insights
  *
  * Returns a brief AI-generated insight for a team report card.
- * Uses Haiku 4.5 (models.fast) for quick, cheap generation.
+ * Uses Haiku 5.5 (models.fast) for quick, cheap generation.
  */
 
 import { generateText } from "ai";

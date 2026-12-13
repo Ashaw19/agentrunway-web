@@ -2,7 +2,7 @@
  * POST /api/ai/extract-property
  *
  * Accepts a screenshot or MLS listing image (base64), sends it to Claude
- * (Haiku 4.5 via Vercel AI SDK), and returns structured property data
+ * (Haiku 5.5 via Vercel AI SDK), and returns structured property data
  * extracted from the image. Used by the Showings Ledger to auto-fill
  * property details from a realtor.ca screenshot or MLS cut sheet photo.
  *
@@ -123,6 +123,8 @@ export async function POST(req: NextRequest) {
       headers: aiCallHeaders({ userId: user.id, feature: "extract-property" }),
     });
 
+    // An empty reply (the model declined) is a failure, never empty data.
+    if (!raw.trim()) throw new Error("extract-property: empty model reply");
     // Parse JSON from response (may have markdown code fences)
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     const extracted = jsonMatch ? JSON.parse(jsonMatch[0]) : {};

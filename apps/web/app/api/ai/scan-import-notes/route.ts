@@ -9,7 +9,7 @@
  * This powers the optional "flag these as Boarding?" prompt in
  * the CRM import flow (Phase 2 delight layer).
  *
- * Uses Claude Haiku 4.5 via Vercel AI SDK — cheap, fast, and
+ * Uses Claude Haiku 5.5 via Vercel AI SDK — cheap, fast, and
  * structured through generateObject for guaranteed JSON output.
  * Falls back to a deterministic regex scan if no AI key is set
  * or the model call fails.

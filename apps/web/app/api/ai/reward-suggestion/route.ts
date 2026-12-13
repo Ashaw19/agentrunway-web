@@ -2,7 +2,7 @@
  * POST /api/ai/reward-suggestion
  *
  * Returns a personalised client reward suggestion powered by Claude
- * (Haiku 4.5 via Vercel AI SDK).
+ * (Haiku 5.5 via Vercel AI SDK).
  *
  * If no AI key is set the route returns a graceful rule-based
  * fallback so the rest of the app never breaks.

@@ -22,7 +22,7 @@
     "./lib/record-writers": "./lib/record-writers.ts",
     "./lib/deal-documents/checklist": "./lib/deal-documents/checklist.ts",
     "./lib/deal-documents/conditions": "./lib/deal-documents/conditions.ts",
-    "./lib/deal-documents/deal-files":"./lib/deal-documents/deal-files.ts",
+    "./lib/deal-documents/deal-files": "./lib/deal-documents/deal-files.ts",
     "./lib/db-client": "./lib/db-client.ts",
     "./lib/capture/types": "./lib/capture/types.ts",
     "./lib/capture/dates": "./lib/capture/dates.ts",
@@ -69,7 +69,7 @@
     "vitest": "^4.1.5"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.105.1",
-    "zod": "^4.4.3"
+    "@supabase/supabase-js": "^2.120.0",
+    "zod": "^4.6.7"
   }
 }

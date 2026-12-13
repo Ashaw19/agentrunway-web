@@ -479,6 +479,8 @@ export async function understandMessage(
   const model = models.mailUnderstand;
   const { object } = await generateObject({
     model,
+    // Room for adaptive thinking plus the object; without it the request asks for 128K.
+    maxOutputTokens: 16000,
     providerOptions: MAIL_STRUCTURED_OUTPUT,
     schema: mailUnderstandingSchema,
     system,
