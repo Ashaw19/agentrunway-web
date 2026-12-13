@@ -2,7 +2,7 @@
  * Receipt OCR extraction via Claude vision.
  * Sends the receipt image as a base64 data URL and returns structured JSON.
  *
- * Model: Claude Haiku 4.5 (fast tier — cheap OCR extraction)
+ * Model: Claude Haiku 5.5 (fast tier — cheap OCR extraction)
  */
 import { generateText } from "ai";
 import { models, aiCallHeaders } from "@/lib/ai/provider";

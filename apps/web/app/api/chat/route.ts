@@ -1313,9 +1313,11 @@ ${troubleshootingContext}${escalationBlock}
   // Dynamic max_tokens: must be generous enough for multi-step tool calls.
   // Each tool call step (search → update → response) needs output tokens for
   // the tool_use JSON block + reasoning. 600 was too low and caused silent failures.
-  const maxTokens = tier === "complex" ? 4096 : tier === "fast" ? 2048 : 3000;
+  // Opus 5.5 always thinks, and thinking counts against the cap: the complex
+  // tier gets room for it (you pay only for what's used).
+  const maxTokens = tier === "complex" ? 16000 : tier === "fast" ? 2048 : 3000;
 
-  // ── Tax-safety mid-conversation system message gate (Opus 4.8 only) ───────
+  // ── Tax-safety mid-conversation system message gate (Opus only) ────────────
   // When set, the Opus provider's fetch passthrough appends a tax-information-
   // not-advice operating-context system message to the tail of the messages
   // array (see lib/ai/provider.ts → TAX_SAFETY_SYSTEM_MESSAGE). Conditions:
@@ -1536,15 +1538,15 @@ Be the expert — explain metrics, suggest features, direct to pages. Think abou
         // detectHandoff.displayText handles over-generation reliably on its
         // own; the server-side cap isn't worth the interaction cost.
         maxOutputTokens: maxTokens,
-        // Opus 4.8 rejects non-default temperature values (throws 400); omit for complex tier.
+        // The Claude 5.5 models take no temperature (the provider leaves it
+        // out); it still reaches the Groq fallback. Never sent on the complex tier.
         ...(tier !== "complex" ? { temperature: 0.7 } : {}),
         // Provider options (Anthropic):
         // - effort (output_config.effort): per-persona reasoning depth on the
         //   Opus/Sonnet tiers. Navigator=high (tax accuracy is the wedge),
         //   Captain=medium, Dispatcher=low. `@ai-sdk/anthropic` (≥3.0.74)
-        //   serializes this into `output_config.effort` and auto-adds the
-        //   `effort-2025-11-24` beta header. Gated by `personaEffort` so it is
-        //   never sent on the `fast` (Haiku) tier — Haiku 400s on effort.
+        //   serializes this into `output_config.effort`. Gated by
+        //   `personaEffort`: never sent on the `fast` tier (Haiku 5.5, thinking off).
         // - anthropicBeta (Task Budgets): Opus-only. The task_budget body is
         //   injected by the Opus provider's fetch passthrough (lib/ai/provider.ts);
         //   this entry guarantees the matching `anthropic-beta` header. The fetch

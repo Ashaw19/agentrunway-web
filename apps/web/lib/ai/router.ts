@@ -13,13 +13,14 @@ import { type ModelTier, models } from "./provider";
 import { type Persona } from "@/lib/flight-crew/personas";
 
 /**
- * Per-request reasoning depth (`output_config.effort`) on Opus 4.5+/Sonnet 4.6.
+ * Per-request reasoning depth (`output_config.effort`) on the Sonnet and Opus tiers.
  * The `@ai-sdk/anthropic` provider (≥3.0.74) accepts this as
  * `providerOptions.anthropic.effort` and auto-adds the `effort-2025-11-24`
  * beta header. Allowed values: "low" | "medium" | "high" | "xhigh" | "max".
  *
- * NOT supported on Haiku 4.5 (the `fast` tier) — passing it there 400s. Callers
- * must gate on tier (see `personaEffort`).
+ * Not sent on the `fast` tier: Haiku 5.5 runs with thinking off there
+ * (provider.ts), so effort has nothing to tune. Callers gate on tier
+ * (see `personaEffort`).
  */
 export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -32,9 +33,10 @@ export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
  * - Captain (orchestrator/routing): `medium` — balances coherence with cost.
  * - Dispatcher (clients/pipeline ops): `low` — fast, operational CRM actions.
  *
- * Returns `undefined` for the `fast` (Haiku) tier and the Groq `fallback`,
- * because `effort` is unsupported there and would 400. Effort only applies on
- * the `default` (Sonnet 4.6) and `complex` (Opus 4.8) tiers.
+ * Returns `undefined` for the `fast` (Haiku, thinking off) tier and the Groq
+ * `fallback`. Effort applies on the `default` (Sonnet 5.5) and `complex`
+ * (Opus 5.5) tiers; every value here is `high` or below, which Sonnet 5.5's
+ * thinking-off setting (`between_tools`) requires.
  */
 const PERSONA_TO_EFFORT: Record<Persona, ReasoningEffort> = {
   navigator: "high",

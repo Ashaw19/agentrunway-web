@@ -2,7 +2,7 @@
  * POST /api/ai/extract-property
  *
  * Accepts a screenshot or MLS listing image (base64), sends it to Claude
- * (Haiku 4.5 via Vercel AI SDK), and returns structured property data
+ * (Haiku 5.5 via Vercel AI SDK), and returns structured property data
  * extracted from the image. Used by the Showings Ledger to auto-fill
  * property details from a realtor.ca screenshot or MLS cut sheet photo.
  *

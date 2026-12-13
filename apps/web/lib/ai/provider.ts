@@ -271,6 +271,7 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   "claude-opus-4-8": { input: 5, output: 25 },
   "claude-haiku-5-5": { input: 0.1, output: 0.5 },
   "claude-sonnet-5-5": { input: 2, output: 10 },
+  "claude-opus-5-5": { input: 4, output: 20 },
   // Groq's models page, read 2026-12-11.
   "openai/gpt-oss-120b": { input: 0.33, output: 0.71 },
 };
@@ -280,35 +281,75 @@ const ledger = createAIRunLedgerMiddleware(MODEL_PRICES);
 const logged = (model: Parameters<typeof wrapLanguageModel>[0]["model"]) =>
   wrapLanguageModel({ model, middleware: ledger });
 
+/**
+ * Anthropic settings a model uses unless the caller sets its own: merged
+ * under `providerOptions.anthropic`, the caller's keys winning.
+ */
+export function anthropicDefaults(defaults: Record<string, unknown>): LanguageModelMiddleware {
+  return {
+    specificationVersion: "v3",
+    transformParams: async ({ params }) => ({
+      ...params,
+      providerOptions: {
+        ...params.providerOptions,
+        anthropic: { ...defaults, ...((params.providerOptions?.anthropic as Record<string, unknown> | undefined) ?? {}) },
+      } as typeof params.providerOptions,
+    }),
+  };
+}
+
+/**
+ * Thinking off where a 5.5 model allows it, as the 4.x models ran: Haiku 5.5
+ * takes `disabled` (at effort high or below); Sonnet 5.5 doesn't, and
+ * @ai-sdk/anthropic sends its lowest setting, `between_tools`, instead (no
+ * thinking up front). Keeps short output caps (a 256-token classification,
+ * a 200-token draft) from being spent on thinking.
+ */
+export const THINKING_OFF = { thinking: { type: "disabled" } } as const;
+
+/**
+ * When a 5.5 model declines a request (stop reason `refusal`), the API
+ * retries it on a fallback model picked by the refusal's category
+ * (`server-side-fallback-2026-07-01`; the provider adds the beta header).
+ * Haiku 5.5 has no server-side fallback.
+ */
+export const REFUSAL_FALLBACK = { fallbacks: "default" } as const;
+
 // ── Model References ────────────────────────────────────────────────────────
 // 3-tier routing: fast (cheap/simple) → default (standard) → complex (expensive/deep)
+// 2026-12-13: moved from Haiku 4.5 / Sonnet 4.6 / Opus 4.8 to the 5.5 models.
+// The provider (@ai-sdk/anthropic 4) knows them: it leaves out temperature
+// and top_p (5.5 models refuse them), and uses native structured output
+// instead of a forced tool call (refused by Sonnet and Opus 5.5).
 export const models = {
-  /** Haiku 4.5 — $1/$5 per MTok. Simple lookups, classifications, OCR extraction. */
-  fast: logged(anthropic("claude-haiku-4-5-20251001")),
+  /** Haiku 5.5 — $0.10/$0.50 per MTok (up to 100K input). Lookups, classifications, OCR extraction. Thinking off. */
+  fast: logged(wrapLanguageModel({ model: anthropic("claude-haiku-5-5"), middleware: anthropicDefaults(THINKING_OFF) })),
 
-  /** Sonnet 4.6 — $3/$15 per MTok. Conversations, analysis, drafts, CRM lookups. */
-  default: logged(anthropic("claude-sonnet-4-6")),
+  /** Sonnet 5.5 — $2/$10 per MTok. Conversations, analysis, drafts, CRM lookups. Thinking off (between_tools). */
+  default: logged(
+    wrapLanguageModel({ model: anthropic("claude-sonnet-5-5"), middleware: anthropicDefaults({ ...THINKING_OFF, ...REFUSAL_FALLBACK }) }),
+  ),
 
   /**
-   * Opus 4.8 — $5/$25 per MTok. Forecasting, scenario modeling, complex advisory.
+   * Opus 5.5 — $4/$20 per MTok. Forecasting, scenario modeling, complex advisory.
    *
-   * Same request surface as Opus 4.7 (no new breaking changes): adaptive
-   * thinking only, sampling params removed, Task Budgets beta unchanged.
-   * Higher intelligence ceiling and stronger long-horizon coherence at the
-   * same price — the charter's intended model (provider was pinned to 4.7).
+   * Always thinks (adaptive; it can't be turned off): effort is the control,
+   * per persona from the chat route (router.ts), API default `medium`. Its
+   * thinking counts against the output cap, so the chat route gives this
+   * tier room (16K).
    *
    * Uses the Opus-specific provider instance that injects an output_config
    * task budget (40K tokens) via fetch passthrough. See the
-   * `opusWithTaskBudgetFetch` definition above. Paired with the chat route's
-   * `maxOutputTokens` ceiling as the hard cap.
+   * `opusWithTaskBudgetFetch` definition above.
    */
-  complex: logged(anthropicOpus("claude-opus-4-8")),
+  complex: logged(wrapLanguageModel({ model: anthropicOpus("claude-opus-5-5"), middleware: anthropicDefaults(REFUSAL_FALLBACK) })),
 
   /**
    * Sonnet 5.5 — $2/$10 per MTok. Mail understanding (lib/mail/understanding.ts):
-   * reads one email and returns a Zod-validated object; no tools.
+   * reads one email and returns a Zod-validated object; no tools. Adaptive
+   * thinking (unchanged since it moved to 5.5).
    */
-  mailUnderstand: logged(anthropic("claude-sonnet-5-5")),
+  mailUnderstand: logged(wrapLanguageModel({ model: anthropic("claude-sonnet-5-5"), middleware: anthropicDefaults(REFUSAL_FALLBACK) })),
 
   /** Groq GPT OSS 120B — $0.33/$0.71 per MTok. Used when a Claude call fails. */
   fallback: logged(wrapLanguageModel({ model: groq(FALLBACK_MODEL_ID), middleware: fallbackReasoningMiddleware })),
