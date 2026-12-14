@@ -41,7 +41,7 @@ import { APP_TIME_ZONE, atlanticDayStart, atlanticISODate } from "@agent-runway/
 import type { AssistantAlertKind, AssistantAlertStatus, MailMessage } from "@agent-runway/core/types/database";
 import type { AlertInput, createAlert, deleteAlert } from "@/lib/microsoft/alert-calendar";
 import type { createReplyDraft, findDraftInConversation } from "@/lib/microsoft/mail-client";
-import { isLeadSource, loadTrustedForwarders } from "./lead-sources";
+import { isLeadSource, readTrustedForwarders } from "./lead-sources";
 import { normaliseUnderstanding } from "./review-display";
 import {
   alertAt, displayName, leadAlertTitle, needsDraft, receiptQuestionTitle, replyAlertTitle, replyNeededTitle, unansweredDue,
@@ -224,7 +224,7 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
   await clearReplied(ctx, replied);
   if (stopped(ctx)) return;
 
-  const worthy: Worthy[] = [];
+  let worthy: Worthy[] = [];
   for (const m of inbox) {
     if (replied.has(m.id)) continue;
     const u = normaliseUnderstanding(m.understanding);
@@ -232,16 +232,26 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
       worthy.push({ m, u, lead: null, draft: "normal" });
     }
   }
+  // The lead wrote in themselves: the usual reply goes to them.
+  const leadIsSender = (w: Worthy) => {
+    const email = w.u.lead?.email?.trim().toLowerCase();
+    return !!email && email === w.m.from_address?.trim().toLowerCase();
+  };
   // Who Andrew trusts to forward a lead: read once, and only when there is a lead.
-  if (worthy.some((w) => w.u.lead)) {
-    const forwarders = await loadTrustedForwarders(admin, ctx.userId);
-    for (const w of worthy) {
+  if (worthy.some((w) => w.u.lead && !leadIsSender(w))) {
+    let forwarders: Set<string> | null = null;
+    try {
+      forwarders = await readTrustedForwarders(admin, ctx.userId);
+    } catch (err) {
+      // Not known who is trusted: leave every lead email as it is until the next run.
+      fail(ctx, "trusted forwarders read failed", ctx.userId, { status: (err as { code?: string } | null)?.code ?? "db" });
+      worthy = worthy.filter((w) => !w.u.lead || leadIsSender(w));
+    }
+    for (const w of forwarders ? worthy : []) {
       const lead = w.u.lead;
-      if (!lead) continue;
-      const email = lead.email?.trim().toLowerCase() || null;
-      if (email && isLeadSource(w.m, forwarders)) Object.assign(w, { lead, draft: "toLead" });
-      // The lead wrote in themselves: the usual reply goes to them.
-      else if (email && email === w.m.from_address?.trim().toLowerCase()) continue;
+      if (!lead || leadIsSender(w)) continue;
+      const email = lead.email?.trim() || null;
+      if (email && isLeadSource(w.m, forwarders!)) Object.assign(w, { lead, draft: "toLead" });
       // A reply would reach the service or colleague, not the lead.
       else Object.assign(w, { lead, draft: "none" });
     }
@@ -257,7 +267,12 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
   }
 }
 
-/** Inbox ids with Andrew's later reply in the same conversation, to the reply's time. */
+/**
+ * Inbox ids with Andrew's later reply in the same conversation, to the reply's
+ * time. A lead draft has its subject and recipients changed; it is assumed
+ * (not documented by Graph) to keep the notice's conversationId, so its sent
+ * reply is still found here.
+ */
 async function findReplied(ctx: Ctx, inbox: MailRow[], cutoff: string): Promise<Map<string, string>> {
   const convs = [...new Set(inbox.map((m) => m.conversation_id).filter((c): c is string => !!c))];
   const sentBy = new Map<string, number[]>();
@@ -404,7 +419,10 @@ async function unansweredStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, Aler
     await raiseAlert(ctx, "unanswered", m.id, existing, {
       ...draftFields(m, u),
       title: lead ? leadAlertTitle(lead.name) : unansweredTitle(name),
-      what: `${name} wrote on ${wroteOn(m.received_at)}: ${subjectOf(m)}`,
+      // A lead's notice came from a service or colleague: name the lead, never them as the writer.
+      what: lead
+        ? `${lead.name} reached out on ${wroteOn(m.received_at)}: ${lead.property?.trim() || subjectOf(m)}`
+        : `${name} wrote on ${wroteOn(m.received_at)}: ${subjectOf(m)}`,
     });
   }
 }
@@ -442,16 +460,20 @@ async function draftRow(ctx: Ctx, w: Worthy): Promise<MailRow["draft_state"] | "
 async function leadAlreadyDrafted(ctx: Ctx, m: MailRow, email: string): Promise<boolean> {
   const t = Date.parse(m.received_at);
   const { data, error } = await ctx.deps.admin
-    .from("mail_messages").select("id, understanding")
+    .from("mail_messages").select("id")
     .eq("user_id", ctx.userId).eq("folder", "inbox").in("draft_state", ["requesting", "created"])
+    .ilike("understanding->lead->>email", likeLiteral(email))
+    .neq("id", m.id)
     .gte("received_at", new Date(t - LEAD_DUPLICATE_MS).toISOString())
     .lt("received_at", new Date(t + LEAD_DUPLICATE_MS).toISOString())
-    .limit(ROW_LIMIT);
+    .limit(1);
   if (error) throw dbError("mail_messages lead check", error);
-  const want = email.toLowerCase();
-  return ((data ?? []) as Array<{ id: string; understanding: unknown }>).some(
-    (r) => r.id !== m.id && normaliseUnderstanding(r.understanding)?.lead?.email?.trim().toLowerCase() === want,
-  );
+  return (data ?? []).length > 0;
+}
+
+/** Text matched as itself by ilike: the LIKE wildcards and the escape character escaped. */
+export function likeLiteral(s: string): string {
+  return s.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
 /** Mark a row with no draft yet 'skipped' (only while its state is unchanged). Returns the state now stored, or 'lost'. */
@@ -503,7 +525,12 @@ async function makeDraft(
 
   let draft: { id: string; webLink: string | null } | null = null;
   try {
-    if (stale && m.conversation_id) draft = await graph.findDraftInConversation(ctx.token, m.conversation_id);
+    // A lead draft is adopted only when it is addressed to the lead alone.
+    if (stale && m.conversation_id) {
+      draft = address
+        ? await graph.findDraftInConversation(ctx.token, m.conversation_id, { to: address.to })
+        : await graph.findDraftInConversation(ctx.token, m.conversation_id);
+    }
     if (!draft && attempts > MAX_DRAFT_ATTEMPTS) return await saveDraft(ctx, m, { draft_state: "failed" });
     if (!draft) {
       draft = address

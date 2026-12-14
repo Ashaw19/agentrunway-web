@@ -460,6 +460,44 @@ describe("findDraftInConversation", () => {
   });
 });
 
+describe("findDraftInConversation for a lead", () => {
+  const to = (a: string) => ({ emailAddress: { address: a } });
+
+  it("selects the recipients and returns only a draft addressed to the lead alone (case ignored)", async () => {
+    const f = seqFetch([{
+      value: [
+        { id: "d-fub", webLink: "https://outlook/fub", toRecipients: [to("leads@followupboss.com")], ccRecipients: [] },
+        { id: "d-both", toRecipients: [to("sam@example.test"), to("erin@team.example.test")] },
+        { id: "d-cc", toRecipients: [to("sam@example.test")], ccRecipients: [to("erin@team.example.test")] },
+        { id: "d-ok", webLink: "https://outlook/ok", toRecipients: [to("SAM@example.test")], ccRecipients: [] },
+      ],
+    }, 200]);
+    const out = await findDraftInConversation("tok", "c", { to: " sam@example.test " });
+    expect(out).toEqual({ id: "d-ok", webLink: "https://outlook/ok" });
+    const u = new URL(String(f.mock.calls[0][0]));
+    expect(u.searchParams.get("$select")).toBe("id,webLink,toRecipients,ccRecipients");
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("deletes (best effort) a draft in the conversation that is not addressed to the lead alone, and returns null", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const f = seqFetch(
+      [{ value: [{ id: "d/fub", toRecipients: [to("leads@followupboss.com")] }, { id: "d-none" }] }, 200],
+      [{}, 204],
+      [{ error: "secret" }, 500],
+    );
+    expect(await findDraftInConversation("tok", "c", { to: "sam@example.test" })).toBeNull();
+    expect(f.mock.calls.slice(1).map((c) => [String(c[0]), c[1].method])).toEqual([
+      ["https://graph.microsoft.com/v1.0/me/messages/d%2Ffub", "DELETE"],
+      ["https://graph.microsoft.com/v1.0/me/messages/d-none", "DELETE"],
+    ]);
+    const logged = warn.mock.calls.flat().map(String).join(" ");
+    expect(logged).toContain("500");
+    expect(logged).not.toMatch(/secret|followupboss/);
+    warn.mockRestore();
+  });
+});
+
 /** Every .ts file under a folder, recursively. */
 function tsFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {

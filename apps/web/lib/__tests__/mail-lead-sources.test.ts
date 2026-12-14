@@ -1,6 +1,6 @@
 /** Lead sources: which emails may plant a client from a lead. Made-up data only. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LEAD_NOTICE_SENDERS, isLeadNoticeSender, isLeadSource, loadTrustedForwarders } from "../mail/lead-sources";
+import { LEAD_NOTICE_SENDERS, isLeadNoticeSender, isLeadSource, loadTrustedForwarders, readTrustedForwarders } from "../mail/lead-sources";
 
 const FORWARDERS = new Set(["erin@team.example.test"]);
 
@@ -83,6 +83,13 @@ describe("loadTrustedForwarders", () => {
     const logged = warn.mock.calls.flat().join(" ");
     expect(logged).toContain("XX000");
     expect(logged).not.toContain("erin@");
+  });
+
+  it("readTrustedForwarders reports a database error by throwing, with the code only", async () => {
+    const err = await readTrustedForwarders(admin({ data: null, error: { code: "XX000", message: "row erin@team.example.test" } }).client, "user-1").catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.code).toBe("XX000");
+    expect(err.message).not.toContain("erin@");
   });
 
   it("fails closed when the read throws", async () => {

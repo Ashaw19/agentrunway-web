@@ -231,8 +231,9 @@ Receipt: fill it only for a receipt or bill, with the total and HST as printed. 
 ${CATEGORY_LINES}
 
 Lead:
-- Fill lead only when the email passes on one person's request to see, buy or sell a home or to work with Andrew: a lead-assignment notice, a website or portal form, a showing request or inquiry, or such a notice forwarded by a colleague. Otherwise lead is null.
-- The lead is that person, never the sender, the forwarder or a service.
+- Fill lead only when someone else passes on one person's request to see, buy or sell a home or to work with Andrew: a lead-assignment notice, a website or portal form, a showing request or inquiry sent by a service, or such a notice forwarded by a colleague. Otherwise lead is null.
+- A person writing to Andrew themselves about a home is not a lead: leave lead null and use newPerson for them as usual.
+- The lead is the person passed on, never the sender, the forwarder or a service.
 - Copy name, email, phone and property exactly as the email shows them. Use null for any the email doesn't give.
 - message is the person's own words copied exactly, or null.
 - source is where the email says the lead came from (for example REALTOR.ca, ReferralExchange, a website), or null.
@@ -432,11 +433,11 @@ function phoneDigits(phone: string): string | null {
 /**
  * The lead only when its name is in the email (2+ characters after
  * normalising); each other field only when the email holds it: the email
- * address as written (ignoring case), the phone's digits among the email's
+ * address as written (ignoring case) or the sender's own address, the phone's digits among the email's
  * digits, the property, message and source as text (whitespace and case
  * normalised). A missing lead (an understanding stored before leads) is null.
  */
-function validateLead(lead: Lead | null | undefined, bodyText: string): Lead | null {
+function validateLead(lead: Lead | null | undefined, bodyText: string, fromAddress: string | null): Lead | null {
   if (!lead || typeof lead.name !== "string") return null;
   const body = normText(bodyText);
   const name = normText(lead.name);
@@ -447,7 +448,12 @@ function validateLead(lead: Lead | null | undefined, bodyText: string): Lead | n
     return n && body.includes(n) ? v.trim() : null;
   };
   const rawEmail = typeof lead.email === "string" ? lead.email.trim() : "";
-  const email = EMAIL_SHAPE.test(rawEmail) && bodyText.toLowerCase().includes(rawEmail.toLowerCase()) ? rawEmail : null;
+  // The sender's own address counts too: a person who wrote in themselves.
+  const sender = fromAddress?.trim().toLowerCase() || null;
+  const email =
+    EMAIL_SHAPE.test(rawEmail) && (bodyText.toLowerCase().includes(rawEmail.toLowerCase()) || rawEmail.toLowerCase() === sender)
+      ? rawEmail
+      : null;
   const digits = typeof lead.phone === "string" ? phoneDigits(lead.phone) : null;
   const phone = digits && bodyText.replace(/\D/g, "").includes(digits) ? lead.phone!.trim() : null;
   return {
@@ -473,6 +479,8 @@ export function validateUnderstanding(
   bodyText: string,
   candidates: UnderstandingCandidates,
   attachmentNames: string[],
+  /** The message's from address: a lead whose email is the sender's is kept with it. */
+  fromAddress: string | null = null,
 ): MailUnderstanding {
   const body = normText(bodyText);
   const quoted = (q: string) => {
@@ -528,7 +536,7 @@ export function validateUnderstanding(
             categoryKey: isReceiptCategoryKey(u.receipt.categoryKey) ? u.receipt.categoryKey : null,
           }
         : null,
-    lead: validateLead(u.lead, bodyText),
+    lead: validateLead(u.lead, bodyText, fromAddress),
     draftReply: u.replyOwed && u.draftReply ? stripDashes(u.draftReply) : null,
   };
 }
@@ -558,7 +566,7 @@ export async function understandMessage(
   // Quotes may come from the subject line as well as the body.
   const text = `${msg.subject ?? ""}\n${msg.body_text ?? ""}`;
   return {
-    understanding: validateUnderstanding(object, text, candidates, realAttachmentNames(msg)),
+    understanding: validateUnderstanding(object, text, candidates, realAttachmentNames(msg), msg.from_address),
     model: (model as { modelId: string }).modelId,
   };
 }

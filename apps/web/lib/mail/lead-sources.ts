@@ -6,8 +6,9 @@
  *    Andrew's own site form), by its from address;
  *  - a forward ("Fw:" / "Fwd:") from someone Andrew trusts: a stored work
  *    contact he entered or said Yes to (confirmed_at set), any role.
- * The helpers are pure; the loader reads the user's work contacts and fails
- * closed (an empty set) on any error. Logs carry error codes only.
+ * The helpers are pure. readTrustedForwarders reads the user's work contacts
+ * and throws on an error; loadTrustedForwarders fails closed (an empty set).
+ * Logs and errors carry error codes only.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -42,24 +43,32 @@ export function isLeadSource(
 
 /**
  * The lowercased emails of the user's work contacts Andrew trusts
- * (confirmed_at set), any role. Empty on any error, so nothing is trusted.
+ * (confirmed_at set), any role. Throws on a database error (the error
+ * carries the code only), so a caller can retry rather than treat every lead
+ * as untrusted.
  */
+export async function readTrustedForwarders(admin: SupabaseClient, userId: string): Promise<Set<string>> {
+  const { data, error } = await admin.from("work_contacts").select("email, confirmed_at").eq("user_id", userId);
+  if (error) {
+    const code = (error as { code?: string }).code ?? "db";
+    throw Object.assign(new Error(`work_contacts read failed: ${code}`), { code });
+  }
+  const out = new Set<string>();
+  for (const c of (data ?? []) as Array<{ email?: unknown; confirmed_at?: unknown }>) {
+    if (!c.confirmed_at || typeof c.email !== "string") continue;
+    const e = norm(c.email);
+    if (e) out.add(e);
+  }
+  return out;
+}
+
+/** readTrustedForwarders, failing closed: an empty set on any error, logging the code only. */
 export async function loadTrustedForwarders(admin: SupabaseClient, userId: string): Promise<Set<string>> {
   try {
-    const { data, error } = await admin.from("work_contacts").select("email, confirmed_at").eq("user_id", userId);
-    if (error) {
-      console.warn("[lead-sources] work_contacts load failed:", (error as { code?: string }).code ?? "");
-      return new Set();
-    }
-    const out = new Set<string>();
-    for (const c of (data ?? []) as Array<{ email?: unknown; confirmed_at?: unknown }>) {
-      if (!c.confirmed_at || typeof c.email !== "string") continue;
-      const e = norm(c.email);
-      if (e) out.add(e);
-    }
-    return out;
+    return await readTrustedForwarders(admin, userId);
   } catch (err) {
-    console.warn("[lead-sources] work_contacts load threw:", err instanceof Error ? err.name : "unknown");
+    const code = (err as { code?: unknown } | null)?.code;
+    console.warn("[lead-sources] work_contacts load failed:", typeof code === "string" ? code : err instanceof Error ? err.name : "unknown");
     return new Set();
   }
 }

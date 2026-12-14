@@ -261,24 +261,63 @@ export async function createReplyDraft(
   return draft;
 }
 
-/** Find an existing draft in a conversation (used before re-creating one). */
+/**
+ * Find an existing draft in a conversation (used before re-creating one).
+ * A draft keeps its conversationId when its subject or recipients change
+ * (assumed from Graph's behaviour, not documented), so a lead draft whose
+ * subject was set is still found here.
+ *
+ * With `opts.to` (a draft that must go to one lead) only a draft addressed to
+ * that person alone (no other to, no cc) is returned. Any other draft in the
+ * conversation is the unaddressed or half-made one an earlier try left
+ * (createReply answered too late, or the address update and its clean-up
+ * both failed): it is deleted, best effort, and null is returned so a new one
+ * is made. Errors carry the status only.
+ */
 export async function findDraftInConversation(
   accessToken: string,
-  conversationId: string
+  conversationId: string,
+  opts?: { to?: string }
 ): Promise<{ id: string; webLink: string | null } | null> {
+  const to = opts?.to?.trim().toLowerCase();
   const filter = `conversationId eq '${conversationId.replace(/'/g, "''")}'`;
   const url =
     `${GRAPH}/me/mailFolders/drafts/messages?$filter=${encodeURIComponent(filter)}` +
-    `&$select=id,webLink&$top=1`;
+    (to ? `&$select=id,webLink,toRecipients,ccRecipients&$top=10` : `&$select=id,webLink&$top=1`);
+  const headers = { Authorization: `Bearer ${accessToken}`, Prefer: IMMUTABLE_ID };
   const res = await fetch(url, {
     method: "GET",
-    headers: { Authorization: `Bearer ${accessToken}`, Prefer: IMMUTABLE_ID },
+    headers,
     signal: AbortSignal.timeout(DRAFT_TIMEOUT_MS),
   });
   if (!res.ok) throw statusError(`Outlook draft lookup failed: ${res.status}`, res.status);
-  const json = (await res.json()) as { value?: Array<{ id: string; webLink?: string }> };
-  const first = json.value?.[0];
-  return first ? { id: first.id, webLink: first.webLink ?? null } : null;
+  const json = (await res.json()) as {
+    value?: Array<{ id: string; webLink?: string; toRecipients?: GraphRecipient[]; ccRecipients?: GraphRecipient[] }>;
+  };
+  const drafts = json.value ?? [];
+  if (!to) {
+    const first = drafts[0];
+    return first ? { id: first.id, webLink: first.webLink ?? null } : null;
+  }
+  const onlyToLead = (d: (typeof drafts)[number]) => {
+    const toList = addresses(d.toRecipients);
+    return toList.length === 1 && toList[0] === to && addresses(d.ccRecipients).length === 0;
+  };
+  const good = drafts.find(onlyToLead);
+  if (good) return { id: good.id, webLink: good.webLink ?? null };
+  for (const d of drafts) {
+    try {
+      const del = await fetch(`${GRAPH}/me/messages/${encodeURIComponent(d.id)}`, {
+        method: "DELETE",
+        headers,
+        signal: AbortSignal.timeout(DRAFT_TIMEOUT_MS),
+      });
+      if (!del.ok) console.warn("[mail-client] misaddressed draft delete failed:", del.status);
+    } catch {
+      console.warn("[mail-client] misaddressed draft delete failed: no answer");
+    }
+  }
+  return null;
 }
 
 /**

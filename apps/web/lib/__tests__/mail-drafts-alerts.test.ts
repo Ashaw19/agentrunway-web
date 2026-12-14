@@ -4,10 +4,34 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ALERTS_START, runDraftsAndAlerts, type DraftsAlertsDeps } from "../mail/drafts-alerts";
 import { alertAt } from "../mail/reply-rules";
-import type { MailUnderstanding } from "../mail/understanding";
+import { validateUnderstanding, type MailUnderstanding, type MailUnderstandingRaw } from "../mail/understanding";
 
 type Row = Record<string, unknown>;
 type Err = { code?: string; message: string };
+
+/** A LIKE / ILIKE pattern as a case-insensitive whole-value regex: % any run, _ one character, a backslash escapes. */
+function likeRegex(pattern: string): RegExp {
+  let out = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i]!;
+    if (c === "\\" && i + 1 < pattern.length) out += pattern[++i]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    else if (c === "%") out += ".*";
+    else if (c === "_") out += ".";
+    else out += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${out}$`, "is");
+}
+
+/** A row's value at a PostgREST path: "col", "col->>key" or "col->a->>key" (text). */
+function atPath(r: Row, path: string): unknown {
+  const [head, text] = path.split("->>");
+  const parts = head!.split("->");
+  let v: unknown = r[parts[0]!];
+  for (const k of parts.slice(1)) v = v && typeof v === "object" ? (v as Row)[k] : undefined;
+  if (text === undefined) return v;
+  const t = v && typeof v === "object" ? (v as Row)[text] : undefined;
+  return t == null ? null : String(t);
+}
 
 const USER = "user-1";
 const STARTED = "2026-12-01T00:00:00.000Z";
@@ -95,6 +119,14 @@ function fakeDb(seed: Record<string, Row[]>, clock: () => Date) {
         return q;
       },
       is: (k: string, v: unknown) => (tests.push((r) => (r[k] ?? null) === v), q),
+      neq: (k: string, v: unknown) => (tests.push((r) => r[k] !== v), q),
+      ilike: (k: string, p: string) => {
+        tests.push((r) => {
+          const v = atPath(r, k);
+          return typeof v === "string" && likeRegex(p).test(v);
+        });
+        return q;
+      },
       not: (k: string, o: string, v: unknown) => {
         if (o !== "is") throw new Error(`fake: not.${o}`);
         tests.push((r) => (r[k] ?? null) !== v);
@@ -1102,6 +1134,8 @@ describe("runDraftsAndAlerts: leads", () => {
     const s = setup({ mail_messages: [fub({ received_at: THU, applied_at: THU })] }, "2026-12-14T16:00:00.000Z");
     await s.run();
     expect(alertArg(s).title).toBe("New lead: Sam Sample");
+    // Names the lead, never the service as the writer.
+    expect(alertArg(s).what).toBe("Sam Sample reached out on Thu 10 Dec: 10 Example Court");
     expect(s.alerts().map((r) => r.kind)).toEqual(["unanswered"]);
   });
 
@@ -1150,6 +1184,56 @@ describe("runDraftsAndAlerts: leads", () => {
     expect(alertArg(s).title).toBe("New lead: Sam Sample");
     expect(alertArg(s).draftWebLink).toBeUndefined();
     expect(s.alerts().map((r) => r.kind)).toEqual(["unanswered"]);
+  });
+
+  it("a direct inquiry the model still filled as a lead keeps its normal reply draft (through validateUnderstanding)", async () => {
+    const body = "Hi Andrew,\nCan I see 12 Main St Saturday?\nJane";
+    const raw: MailUnderstandingRaw = {
+      ...u({ senderRole: "new_lead", contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: null }, draftReply: "Hi Jane, Saturday works. Andrew" }),
+      deal: { ref: null, evidence: "" },
+      lead: { name: "Jane", email: "jane@gmail.com", phone: null, property: "12 Main St", message: "Can I see 12 Main St Saturday?", side: "buyer", source: null },
+    };
+    const none = { clients: [], workContacts: [], deals: [] };
+    // Without the sender's address the email isn't in the body and would be dropped.
+    expect(validateUnderstanding(raw, body, none, []).lead!.email).toBeNull();
+    const understood = validateUnderstanding(raw, body, none, [], "jane@gmail.com");
+    expect(understood.lead).toMatchObject({ name: "Jane", email: "jane@gmail.com" });
+
+    const s = setup({ mail_messages: [mail({ from_address: "jane@gmail.com", from_name: "Jane", subject: "12 Main St", understanding: understood })] });
+    const out = await s.run();
+    expect(out).toEqual({ drafts: 1, alerts: 1, cleared: 0, errors: 0 });
+    expect(s.graph.createReplyDraft.mock.calls[0]).toEqual(["tok", "g1", "Hi Jane, Saturday works. Andrew"]);
+    expect(s.msg()).toMatchObject({ draft_state: "created" });
+    expect(alertArg(s).title).toBe("Reply drafted for Jane");
+  });
+
+  it("a stale claim on a lead draft looks in Drafts for one addressed to the lead alone", async () => {
+    const s = setup({ mail_messages: [fub({ draft_state: "requesting", draft_attempts: 1 })] });
+    await s.run();
+    expect(s.graph.findDraftInConversation.mock.calls[0]).toEqual(["tok", "conv-1", { to: "Sam.Sample@example.test" }]);
+    expect(s.graph.createReplyDraft.mock.calls[0]![3]).toEqual({ to: "Sam.Sample@example.test", subject: "10 Example Court" });
+  });
+
+  it("when who is trusted can't be read, lead emails are left untouched this run; others go on", async () => {
+    const s = setup({ mail_messages: [fub(), forward(), mail({ id: "m9", graph_id: "g9", received_at: "2026-12-14T13:02:00.000Z" })], work_contacts: [ERIN] });
+    s.db.failOn("work_contacts", "select");
+    const out = await s.run();
+    expect(out.errors).toBe(1);
+    expect(s.msg("m1")).toMatchObject({ draft_state: "none", draft_attempts: 0 });
+    expect(s.msg("m2")).toMatchObject({ draft_state: "none", draft_attempts: 0 });
+    expect(s.msg("m9")).toMatchObject({ draft_state: "created" });
+    expect(s.alerts().map((a) => a.source_id)).toEqual(["m9"]);
+    const logged = (console.warn as unknown as ReturnType<typeof vi.fn>).mock.calls.flat().join(" ");
+    expect(logged).toContain("XX000");
+    expect(logged).not.toContain("Sam");
+  });
+
+  it("the duplicate check matches the lead's email exactly: LIKE wildcards in it match only themselves", async () => {
+    const first = fub({ understanding: leadU({ email: "samXsample@example.test" }), draft_state: "created", draft_attempts: 1 });
+    const second = fub({ id: "m2", graph_id: "g2", received_at: "2026-12-14T13:01:00.000Z", understanding: leadU({ email: "sam_sample@example.test" }) });
+    const s = setup({ mail_messages: [first, second] });
+    await s.run();
+    expect(s.msg("m2")).toMatchObject({ draft_state: "created" });
   });
 
   it("mail with no lead never reads work contacts", async () => {

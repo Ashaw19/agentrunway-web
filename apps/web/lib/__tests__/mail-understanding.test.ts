@@ -539,6 +539,14 @@ describe("leads", () => {
     expect(out).toMatchObject({ name: "Sam Sample", property: null, message: null, source: null, side: "unknown" });
   });
 
+  it("keeps an email that is the sender's own address even when the body doesn't show it", () => {
+    const own = (from: string | null) =>
+      validateUnderstanding({ ...base(), lead: lead({ email: "Jane@Example.test", name: "Sam Sample" }) } as MailUnderstandingRaw, text, candidates, [], from).lead!.email;
+    expect(own("jane@example.test")).toBe("Jane@Example.test");
+    expect(own("other@example.test")).toBeNull();
+    expect(own(null)).toBeNull();
+  });
+
   it("an understanding stored before leads (no lead at all) gives null", () => {
     expect(run(undefined)).toBeNull();
     expect(run(null)).toBeNull();
@@ -555,6 +563,7 @@ describe("leads", () => {
     expect(system).toContain("never the sender, the forwarder or a service");
     expect(system).toContain('senderRole is "new_lead" and replyOwed is true');
     expect(system).toContain("draftReply is written to the lead");
+    expect(system).toContain("A person writing to Andrew themselves about a home is not a lead");
     expect(system).not.toMatch(/[–—]/);
   });
 });

@@ -39,6 +39,12 @@ export interface ApplyContext {
    * the email's text become a client.
    */
   leadSource: boolean;
+  /**
+   * The stored email of u.contact.matchedClientId, read only for a lead from
+   * a lead source (null otherwise): the match is the lead only when it is the
+   * lead's email.
+   */
+  matchedClientEmail: string | null;
   /** The Atlantic day (YYYY-MM-DD) the email arrived: a lead's follow-up is due then. */
   receivedDay: string;
 }
@@ -137,14 +143,29 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
   // A new person whose own email is not the sender's (a lead portal, someone
   // writing for them) is not the sender: no client, an unsure_match instead.
   let notSender = false;
-  const np = u.contact.newPerson;
+  const senderAddress = ctx.fromAddress?.trim().toLowerCase() || null;
+  // A lead whose email is the sender's wrote in themselves: the sender path.
+  const leadIsSender = !!u.lead?.email && !!senderAddress && u.lead.email.trim().toLowerCase() === senderAddress;
+  // The new person, or a lead who is the sender when no new person was given.
+  const np =
+    u.contact.newPerson ??
+    (u.lead && leadIsSender ? { name: u.lead.name, email: u.lead.email, phone: u.lead.phone, company: null } : null);
   // A lead from a lead source (a lead-notice service, or a trusted colleague's
   // forward) is the one case where a person read from the email's text, with
   // the email and phone the email gives, becomes a client.
   const lead = u.lead && inbox && ctx.leadSource && !contactLow ? u.lead : null;
+  // The matched client comes from the from, to and cc addresses, so on a lead
+  // email it can be the forwarder: it is the lead only when its stored email
+  // is the lead's. Otherwise the lead is created (writeClient finds a client
+  // already on file by name).
+  const matchedIsLead =
+    !!lead?.email &&
+    !!u.contact.matchedClientId &&
+    !!ctx.matchedClientEmail &&
+    ctx.matchedClientEmail.trim().toLowerCase() === lead.email.trim().toLowerCase();
   if (lead) {
-    if (u.contact.matchedClientId) {
-      client = { kind: "existing", id: u.contact.matchedClientId };
+    if (matchedIsLead) {
+      client = { kind: "existing", id: u.contact.matchedClientId! };
     } else {
       client = {
         kind: "create",
@@ -157,6 +178,10 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
     }
   } else if (u.contact.matchedClientId) {
     client = { kind: "existing", id: u.contact.matchedClientId };
+  } else if (u.lead && inbox && !leadIsSender) {
+    // A lead passed on by someone who is not a lead source (or one we are not
+    // sure of) never becomes a client from the email's text: flag it.
+    notSender = true;
   } else if (np && inbox && (u.senderRole === "client" || u.senderRole === "new_lead") && !contactLow) {
     // The email address is the one the message came from, never one read from
     // the body; the phone only when the new person is that sender.

@@ -20,6 +20,19 @@ import type { AiRunWrite } from "@agent-runway/core/types/database";
 type Row = Record<string, unknown>;
 type Err = { code?: string; message: string };
 
+/** A LIKE / ILIKE pattern as a case-insensitive whole-value regex: % any run, _ one character, a backslash escapes. */
+function likeRegex(pattern: string): RegExp {
+  let out = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i]!;
+    if (c === "\\" && i + 1 < pattern.length) out += pattern[++i]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    else if (c === "%") out += ".*";
+    else if (c === "_") out += ".";
+    else out += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${out}$`, "is");
+}
+
 const USER = "user-1";
 const GRAPH = "graph-abc";
 
@@ -95,6 +108,7 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
       in: (c: string, v: unknown[]) => (filters.push((r) => v.includes(r[c])), q),
       is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), q),
       neq: (c: string, v: unknown) => (filters.push((r) => r[c] !== v), q),
+      ilike: (c: string, p: string) => (filters.push((r) => typeof r[c] === "string" && likeRegex(p).test(r[c] as string)), q),
       gte: () => q,
       order: () => q,
       limit: (k: number) => ((max = k), q),
@@ -967,6 +981,55 @@ describe("leads from a lead source", () => {
     const db = fakeDb({ work_contacts: [ERIN] });
     await applyMessage(deps(db), input(leadU(), { ...FORWARD, subject: "Showing request for 10 Example Court" }));
     expect(db.rows("clients")).toEqual([]);
+  });
+
+  it("the follow-up check ignores case and spacing in the title", async () => {
+    const db = fakeDb({ work_contacts: [ERIN] });
+    await applyMessage(deps(db), input(leadU(), FUB));
+    tasks(db)[0].title = "contact  SAM sample";
+    await applyMessage(deps(db), input(leadU({ lead: { ...LEAD, name: "SAM  Sample" } }), FORWARD));
+    expect(tasks(db)).toHaveLength(1);
+  });
+
+  it("a matched client that is the forwarder is not the lead: the lead gets its own client", async () => {
+    const erinClient = { ...CLIENT, id: "client-erin", name: "Erin Leader", name_search: "erin leader", email: "erin@team.example.test" };
+    const db = fakeDb({ work_contacts: [ERIN], clients: [erinClient] });
+    await applyMessage(deps(db), input(leadU({ contact: { matchedClientId: "client-erin", matchedWorkContactId: null, newPerson: null } }), FORWARD));
+    const sam = db.rows("clients").find((c) => c.name === "Sam Sample");
+    expect(sam).toMatchObject({ email: "sam.sample@example.test" });
+    expect(tasks(db)[0].client_id).toBe(sam!.id);
+    expect(db.rows("contact_activities").map((a) => a.client_id)).toEqual([sam!.id]);
+  });
+
+  it("a matched client whose stored email is the lead's is used", async () => {
+    const samClient = { ...CLIENT, id: "client-sam", name: "Samuel Sample", name_search: "samuel sample", email: "SAM.SAMPLE@example.test" };
+    const db = fakeDb({ clients: [samClient] });
+    await applyMessage(deps(db), input(leadU({ contact: { matchedClientId: "client-sam", matchedWorkContactId: null, newPerson: null } }), FUB));
+    expect(db.rows("clients")).toHaveLength(1);
+    expect(tasks(db)[0].client_id).toBe("client-sam");
+  });
+
+  it("when who is trusted can't be read, the apply throws (code only) and writes nothing; a retry finishes", async () => {
+    const db = fakeDb({ work_contacts: [ERIN] });
+    db.failOn("work_contacts", "select");
+    const err = await applyMessage(deps(db), input(leadU(), FORWARD)).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain("XX000");
+    expect(err.message).not.toMatch(/Sam|erin/i);
+    expect(db.rows("clients")).toEqual([]);
+    expect(db.rows("assistant_flags")).toEqual([]);
+    db.clearFailures();
+    await applyMessage(deps(db), input(leadU(), FORWARD));
+    expect(db.rows("clients")).toHaveLength(1);
+  });
+
+  it("a direct inquiry (the lead is the sender) is the sender path: a client from the sender, no lead follow-up", async () => {
+    const db = fakeDb();
+    const jane = { name: "Jane Doe", email: "jane@gmail.com", phone: null, property: "12 Main St", message: null, side: "buyer" as const, source: null };
+    await applyMessage(deps(db), input(leadU({ lead: jane }), { from_address: "jane@gmail.com", from_name: "Jane Doe", subject: "12 Main St" }));
+    expect(db.rows("clients")).toEqual([expect.objectContaining({ name: "Jane Doe", email: "jane@gmail.com", lead_source: "other" })]);
+    expect(tasks(db)).toEqual([]);
+    expect(db.rows("assistant_flags")).toEqual([]);
   });
 
   it("mail with no lead never reads work contacts for it", async () => {

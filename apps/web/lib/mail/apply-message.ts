@@ -50,7 +50,7 @@ import { TRUSTED_WORK_ROLES, planApply, statesClosingDateChange, vendorKey, type
 import { partRecorded, recordAssistantWrites, type AssistantWrite, type AssistantWritePart } from "./assistant-writes";
 import { raiseFlags, signingDocType, signingFlag, type RaisableFlag } from "./deal-flags";
 import { fileEmailAttachments } from "./file-attachments";
-import { isLeadSource, loadTrustedForwarders } from "./lead-sources";
+import { isLeadSource, readTrustedForwarders } from "./lead-sources";
 import { linkPeopleFromEmail } from "./people-from-email";
 import type { DealRef } from "./triage";
 import type { MailUnderstanding } from "./understanding";
@@ -213,10 +213,27 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
   const base = { folder, subject: message.subject, fromName: message.from_name, fromAddress: message.from_address, understanding: u, receivedDay } as const;
 
   // Skipping depends on the understanding alone: ask before reading anything.
-  if (planApply({ ...base, leadSource: false, senderWorkRole: null, deal: null, vendorRule: null, openConditions: [] }).skipAll) return { parts: [], skipped: true };
+  const skipOnly = { ...base, leadSource: false, matchedClientEmail: null, senderWorkRole: null, deal: null, vendorRule: null, openConditions: [] };
+  if (planApply(skipOnly).skipAll) return { parts: [], skipped: true };
 
-  // Only an inbox lead looks up who Andrew trusts to forward one.
-  const leadSource = folder === "inbox" && !!u.lead && isLeadSource(message, await loadTrustedForwarders(admin, userId));
+  // Only an inbox lead looks up who Andrew trusts to forward one. A failed
+  // read throws (code only), so the apply is retried rather than the lead
+  // treated as untrusted.
+  let leadSource = false;
+  if (folder === "inbox" && u.lead) {
+    let forwarders: Set<string>;
+    try {
+      forwarders = await readTrustedForwarders(admin, userId);
+    } catch (err) {
+      throw partError("client", (err as { code?: string }).code);
+    }
+    leadSource = isLeadSource(message, forwarders);
+  }
+  // For a lead, the matched client counts only when it is the lead (apply-plan).
+  const matchedClientEmail =
+    leadSource && u.contact.matchedClientId
+      ? ((await readRow(admin, "client", "clients", userId, u.contact.matchedClientId, "id, email"))?.email as string | null | undefined) ?? null
+      : null;
 
   const loaded = u.deal.ref ? await loadDeal(admin, userId, u.deal.ref) : null;
   // A deal that is no longer there gets nothing: no file, no documents.
@@ -224,6 +241,7 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
   const plan: ApplyPlan = planApply({
     ...base,
     leadSource,
+    matchedClientEmail,
     deal: loaded?.snapshot ?? null,
     // Only inbox mail on a deal stating a new closing date can move it.
     senderWorkRole:
@@ -339,7 +357,7 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
         // (a notice and a colleague's forward) adds none while one is open.
         // This email's own row (an earlier run's) is never its duplicate.
         if (f.title.startsWith("Contact ") && !(await readRow(admin, "memory", "contact_tasks", userId, id, "id"))) {
-          if (await openTaskWithTitle(admin, userId, clientId, f.title, id, now)) continue;
+          if (await openContactTask(admin, userId, clientId, f.title, id, now)) continue;
         }
         must("memory", await writeContactTask(db, userId, { clientId, title: f.title, dueDate: f.dueDate, priority: f.priority ?? "normal" }, { id }));
         const row = await readRow(admin, "memory", "contact_tasks", userId, id);
@@ -460,11 +478,15 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
 
 const DUPLICATE_TASK_DAYS = 7;
 
+/** Lower case, spaces collapsed: how two Checklist titles are compared. */
+const titleKey = (t: string) => t.trim().replace(/\s+/g, " ").toLowerCase();
+
 /**
- * True when the client has an open (not completed) Checklist item with this
- * title, other than `ownId`, created in the last 7 days.
+ * True when the client has an open (not completed) "Contact ..." Checklist
+ * item with this title (case and spacing ignored), other than `ownId`,
+ * created in the last 7 days.
  */
-async function openTaskWithTitle(
+async function openContactTask(
   admin: SupabaseClient,
   userId: string,
   clientId: string,
@@ -473,18 +495,21 @@ async function openTaskWithTitle(
   now: Date,
 ): Promise<boolean> {
   const since = new Date(now.getTime() - DUPLICATE_TASK_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  // The pattern is fixed text (no wildcards from the email): every open
+  // "Contact ..." item, compared in code.
   const { data, error } = await admin
     .from("contact_tasks")
-    .select("id")
+    .select("id, title")
     .eq("user_id", userId)
     .eq("client_id", clientId)
-    .eq("title", title.trim())
+    .ilike("title", "contact %")
     .is("completed_at", null)
     .gte("created_at", since)
     .neq("id", ownId)
-    .limit(1);
+    .limit(100);
   check("memory", error as DbError);
-  return (data ?? []).length > 0;
+  const want = titleKey(title);
+  return ((data ?? []) as Array<{ title?: unknown }>).some((r) => typeof r.title === "string" && titleKey(r.title) === want);
 }
 
 /** How many documents on the file came from this email (0 or 1 is enough). */
