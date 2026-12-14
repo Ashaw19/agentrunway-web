@@ -2699,7 +2699,7 @@ export interface VendorRule {
   updated_at:  string;
 }
 
-export type AssistantAlertKind = "reply" | "unanswered" | "flag" | "receipt_question";
+export type AssistantAlertKind = "reply" | "unanswered" | "flag" | "receipt_question" | "notice";
 export type AssistantAlertStatus = "pending" | "sent" | "failed" | "cleared";
 
 /** A phone alert (Outlook calendar event) the assistant raised (00208). */
@@ -2707,7 +2707,7 @@ export interface AssistantAlert {
   id:         string;
   user_id:    string;
   kind:       AssistantAlertKind;
-  /** mail_messages.id (reply, unanswered), assistant_flags.id (flag), mail_receipts.id (receipt_question). No FK. */
+  /** mail_messages.id (reply, unanswered, notice), assistant_flags.id (flag), mail_receipts.id (receipt_question). No FK. */
   source_id:  string;
   event_id:   string | null;
   alert_at:   string;

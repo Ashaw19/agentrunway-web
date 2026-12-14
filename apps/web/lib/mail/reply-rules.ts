@@ -5,6 +5,7 @@
  */
 import { addDaysISO, atlanticISODate, atlanticWallClock } from "@agent-runway/core/lib/local-date";
 import type { DraftState } from "@agent-runway/core/types/database";
+import { isNoticeOnlySender } from "./notice-senders";
 import type { MailUnderstanding } from "./understanding";
 
 type Role = MailUnderstanding["senderRole"];
@@ -24,14 +25,21 @@ export const DRAFT_ROLES: ReadonlySet<Role> = new Set<Role>([
   "other",
 ]);
 
+/**
+ * Mail that earns a draft (and so reply and unanswered alerts). Never mail
+ * from a notice-only service (Touchbase), whatever the stored understanding
+ * says: it gets a notice alert instead.
+ */
 export function needsDraft(m: {
   folder: string;
+  from_address: string | null;
   applied_at: string | null;
   draft_state: DraftState;
   understanding: MailUnderstanding | null;
 }): boolean {
   const u = m.understanding;
   if (m.folder !== "inbox" || !m.applied_at || m.draft_state !== "none" || !u) return false;
+  if (isNoticeOnlySender(m.from_address)) return false;
   if (!u.replyOwed || !DRAFT_ROLES.has(u.senderRole)) return false;
   return typeof u.draftReply === "string" && u.draftReply.trim().length > 0;
 }
@@ -115,6 +123,22 @@ export function replyNeededTitle(name: string): string {
 /** The reply and unanswered alert for a lead from a lead source, by the lead's name. */
 export function leadAlertTitle(leadName: string): string {
   return `New lead: ${leadName}`;
+}
+
+const NOTICE_SUBJECT_MAX = 70;
+
+/**
+ * "Touchbase: <subject>": the subject with spaces collapsed, a trailing "..."
+ * (or "…") dropped, and cut at a word to about 70 characters.
+ */
+export function noticeAlertTitle(label: string, subject: string | null): string {
+  let s = (subject ?? "").replace(/\s+/g, " ").trim().replace(/\s*(?:\.{3,}|\u2026)+$/, "").trim();
+  if (s.length > NOTICE_SUBJECT_MAX) {
+    const cut = s.slice(0, NOTICE_SUBJECT_MAX);
+    const space = cut.lastIndexOf(" ");
+    s = (space > NOTICE_SUBJECT_MAX / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:-]+$/, "");
+  }
+  return `${label}: ${s || "new notice"}`;
 }
 
 export function unansweredTitle(name: string): string {

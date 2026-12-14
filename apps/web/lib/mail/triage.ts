@@ -2,6 +2,7 @@
  * Mail triage: skip rules and candidate matching. Pure functions, no I/O.
  */
 import { isLeadNoticeSender } from "./lead-sources";
+import { isNoticeOnlySender } from "./notice-senders";
 
 export type DealRef = { pipelineDealId: string } | { transactionId: string };
 
@@ -37,10 +38,14 @@ function isSignatureSender(address: string): boolean {
   return SIGNATURE_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`));
 }
 
-/** True for a system sender (no-reply local part, or an e-signature domain): never a person's email. */
+/**
+ * True for a system sender (no-reply local part, an e-signature domain, or a
+ * notice-only service such as Touchbase): never a person's email.
+ */
 export function isSystemAddress(address: string | null): boolean {
   const a = (address ?? "").trim().toLowerCase();
   if (!a.includes("@")) return false;
+  if (isNoticeOnlySender(a)) return true;
   const local = a.split("@")[0] ?? "";
   return NO_REPLY_LOCAL.test(local) || isSignatureSender(a);
 }
@@ -64,8 +69,9 @@ export function skipReason(
   ) {
     return "self";
   }
-  // A lead notice (unsubscribe footer, unknown sender) is never a newsletter.
-  if (m.folder === "inbox" && isLeadNoticeSender(from)) return null;
+  // A lead notice or a notice-only service (unsubscribe footer, unknown or
+  // no-reply sender) is never skipped: a lead, or a reminder that one came in.
+  if (m.folder === "inbox" && (isLeadNoticeSender(from) || isNoticeOnlySender(from))) return null;
   if (from) {
     const local = from.split("@")[0] ?? "";
     if (NO_REPLY_LOCAL.test(local) && !isSignatureSender(from)) return "no_reply_sender";

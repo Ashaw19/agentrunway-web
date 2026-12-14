@@ -60,6 +60,14 @@ describe("skipReason", () => {
     // Anyone else with the same footer is still a newsletter.
     expect(skipReason({ ...base, from_address: "news@portal.example.test", body_text: body }, own)).toBe("newsletter");
   });
+  it("never skips inbox mail from a notice-only sender (Touchbase), and its address is a system address", () => {
+    const body = "Notice on property. To stop these emails, unsubscribe.";
+    for (const from of ["touchbase@telmatik.com", "TouchBase@Telmatik.com"]) {
+      expect(skipReason({ ...base, from_address: from, subject: "Notice on property - MLS: NB000001", body_text: body }, own)).toBeNull();
+      expect(isSystemAddress(from)).toBe(true);
+    }
+    expect(isSystemAddress("agent@telmatik.com")).toBe(false);
+  });
   it("skips own alerts first", () => {
     expect(skipReason({ ...base, subject: "Agent Runway test alert" }, own)).toBe("own_alert");
     expect(skipReason({ ...base, from_address: "andrew@example.test", body_text: "Open in Agent Runway" }, own)).toBe("own_alert");

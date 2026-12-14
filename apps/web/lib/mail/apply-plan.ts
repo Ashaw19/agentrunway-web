@@ -9,6 +9,7 @@ import {
   dealDiscrepancies,
   type RaisableFlag,
 } from "./deal-flags";
+import { isNoticeOnlySender } from "./notice-senders";
 import type { MailUnderstanding } from "./understanding";
 import { TRUSTED_WORK_ROLES } from "@/lib/work-contacts";
 
@@ -153,7 +154,9 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
   // A lead from a lead source (a lead-notice service, or a trusted colleague's
   // forward) is the one case where a person read from the email's text, with
   // the email and phone the email gives, becomes a client.
-  const lead = u.lead && inbox && ctx.leadSource && !contactLow ? u.lead : null;
+  // A notice-only service (Touchbase) is never a client and passes on no lead.
+  const notice = isNoticeOnlySender(ctx.fromAddress);
+  const lead = !notice && u.lead && inbox && ctx.leadSource && !contactLow ? u.lead : null;
   // The matched client comes from the from, to and cc addresses, so on a lead
   // email it can be the forwarder: it is the lead only when its stored email
   // is the lead's. Otherwise the lead is created (writeClient finds a client
@@ -178,6 +181,8 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
     }
   } else if (u.contact.matchedClientId) {
     client = { kind: "existing", id: u.contact.matchedClientId };
+  } else if (notice) {
+    // No client from its address, and no flag for a person named in it.
   } else if (u.lead && inbox && !leadIsSender) {
     // A lead passed on by someone who is not a lead source (or one we are not
     // sure of) never becomes a client from the email's text: flag it.

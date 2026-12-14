@@ -9,6 +9,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { WorkContact, WorkContactRole } from "@agent-runway/core/types/database";
 import { recordAssistantWrites, type AssistantWrite } from "./assistant-writes";
 import type { MailUnderstanding } from "./understanding";
+import { isNoticeOnlySender } from "./notice-senders";
 import { isSystemAddress } from "./triage";
 
 const ROLE_MAP: Partial<Record<MailUnderstanding["senderRole"], WorkContactRole>> = {
@@ -115,8 +116,12 @@ export async function linkPeopleFromEmail(
     const matchedId = understanding.contact.matchedWorkContactId;
     const matched = matchedId ? contacts.find((c) => c.id === matchedId) ?? null : null;
 
+    // A notice-only service (Touchbase) is never a person: not its address,
+    // and not its own name given back as a new person.
+    const noticeSender = isNoticeOnlySender(senderEmail);
     const np = understanding.contact.newPerson;
-    const npName = clean(np?.name);
+    const npNameRaw = clean(np?.name);
+    const npName = noticeSender && npNameRaw && senderName && npNameRaw.toLowerCase() === senderName.toLowerCase() ? null : npNameRaw;
     const phone = npName ? clean(np?.phone) : null;
     const company = npName ? clean(np?.company) : null;
 
@@ -132,6 +137,7 @@ export async function linkPeopleFromEmail(
         email = senderEmail;
       }
     } else {
+      if (noticeSender) return counts;
       name = senderName ?? senderEmail;
       email = senderEmail;
     }

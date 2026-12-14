@@ -15,6 +15,7 @@ import { DOC_TYPES, OTHER_DOC_TYPE } from "@agent-runway/core/lib/deal-documents
 import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
 import { RECEIPT_CATEGORIES, isReceiptCategoryKey } from "../types/receipt";
 import { aiCallHeaders, models } from "../ai/provider";
+import { isNoticeOnlySender } from "./notice-senders";
 import type { DealRef } from "./triage";
 
 /**
@@ -472,7 +473,8 @@ function validateLead(lead: Lead | null | undefined, bodyText: string, fromAddre
  * `bodyText` (whitespace and case normalised), amounts whose digits appear in
  * their quote, real YYYY-MM-DD dates whose day appears in their quote, contact and deal ids among the candidates, documents
  * that are real (non-inline) attachments, docTypes from the checklist, and a
- * lead whose name (and each other field) is in the email.
+ * lead whose name (and each other field) is in the email. Mail from a
+ * notice-only sender (notice-senders.ts) owes no reply and names no lead.
  */
 export function validateUnderstanding(
   u: MailUnderstandingRaw | MailUnderstanding,
@@ -498,6 +500,7 @@ export function validateUnderstanding(
     amountInQuote(r.total, r.quote) &&
     (r.hst === null || amountInQuote(r.hst, r.quote));
   const attachments = new Set(attachmentNames);
+  const notice = isNoticeOnlySender(fromAddress);
 
   return {
     ...u,
@@ -536,8 +539,10 @@ export function validateUnderstanding(
             categoryKey: isReceiptCategoryKey(u.receipt.categoryKey) ? u.receipt.categoryKey : null,
           }
         : null,
-    lead: validateLead(u.lead, bodyText, fromAddress),
-    draftReply: u.replyOwed && u.draftReply ? stripDashes(u.draftReply) : null,
+    // A notice-only service (Touchbase) is never replied to and passes on no lead.
+    lead: notice ? null : validateLead(u.lead, bodyText, fromAddress),
+    replyOwed: notice ? false : u.replyOwed,
+    draftReply: !notice && u.replyOwed && u.draftReply ? stripDashes(u.draftReply) : null,
   };
 }
 
