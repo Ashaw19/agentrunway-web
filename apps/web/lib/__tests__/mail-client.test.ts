@@ -479,22 +479,11 @@ describe("findDraftInConversation for a lead", () => {
     expect(f).toHaveBeenCalledTimes(1);
   });
 
-  it("deletes (best effort) a draft in the conversation that is not addressed to the lead alone, and returns null", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const f = seqFetch(
-      [{ value: [{ id: "d/fub", toRecipients: [to("leads@followupboss.com")] }, { id: "d-none" }] }, 200],
-      [{}, 204],
-      [{ error: "secret" }, 500],
-    );
+  it("leaves any draft not addressed to the lead alone untouched (no delete) and returns null", async () => {
+    const f = seqFetch([{ value: [{ id: "d/fub", toRecipients: [to("leads@followupboss.com")] }, { id: "d-none" }] }, 200]);
     expect(await findDraftInConversation("tok", "c", { to: "sam@example.test" })).toBeNull();
-    expect(f.mock.calls.slice(1).map((c) => [String(c[0]), c[1].method])).toEqual([
-      ["https://graph.microsoft.com/v1.0/me/messages/d%2Ffub", "DELETE"],
-      ["https://graph.microsoft.com/v1.0/me/messages/d-none", "DELETE"],
-    ]);
-    const logged = warn.mock.calls.flat().map(String).join(" ");
-    expect(logged).toContain("500");
-    expect(logged).not.toMatch(/secret|followupboss/);
-    warn.mockRestore();
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(f.mock.calls[0][1].method).toBe("GET");
   });
 });
 

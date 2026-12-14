@@ -268,11 +268,10 @@ export async function createReplyDraft(
  * subject was set is still found here.
  *
  * With `opts.to` (a draft that must go to one lead) only a draft addressed to
- * that person alone (no other to, no cc) is returned. Any other draft in the
- * conversation is the unaddressed or half-made one an earlier try left
- * (createReply answered too late, or the address update and its clean-up
- * both failed): it is deleted, best effort, and null is returned so a new one
- * is made. Errors carry the status only.
+ * that person alone (no other to, no cc) is returned; with none, null, so a
+ * new one is made. Any other draft in the conversation is left alone: it may
+ * be Andrew's own, and nothing deletes a draft this code did not just make.
+ * Errors carry the status only.
  */
 export async function findDraftInConversation(
   accessToken: string,
@@ -304,20 +303,7 @@ export async function findDraftInConversation(
     return toList.length === 1 && toList[0] === to && addresses(d.ccRecipients).length === 0;
   };
   const good = drafts.find(onlyToLead);
-  if (good) return { id: good.id, webLink: good.webLink ?? null };
-  for (const d of drafts) {
-    try {
-      const del = await fetch(`${GRAPH}/me/messages/${encodeURIComponent(d.id)}`, {
-        method: "DELETE",
-        headers,
-        signal: AbortSignal.timeout(DRAFT_TIMEOUT_MS),
-      });
-      if (!del.ok) console.warn("[mail-client] misaddressed draft delete failed:", del.status);
-    } catch {
-      console.warn("[mail-client] misaddressed draft delete failed: no answer");
-    }
-  }
-  return null;
+  return good ? { id: good.id, webLink: good.webLink ?? null } : null;
 }
 
 /**
