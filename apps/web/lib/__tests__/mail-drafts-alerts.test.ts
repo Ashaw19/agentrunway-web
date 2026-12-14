@@ -1105,21 +1105,51 @@ describe("runDraftsAndAlerts: leads", () => {
     expect(s.alerts().map((r) => r.kind)).toEqual(["unanswered"]);
   });
 
-  it("a lead from a sender that is not a lead source keeps today's reply: to the sender, usual title", async () => {
-    // An untrusted forward, and a trusted forwarder's own (not forwarded) email.
-    for (const row of [forward({ id: "m1", graph_id: "g1" }), forward({ id: "m1", graph_id: "g1", subject: "Showing request for 10 Example Court" })]) {
-      const s = setup({ mail_messages: [row], work_contacts: row.subject!.toString().startsWith("Fwd") ? [] : [ERIN] });
+  it("a lead who wrote in themselves (their address is the sender's) is drafted as usual", async () => {
+    const own = mail({ from_address: "sam.sample@example.test", from_name: "Sam Sample", understanding: leadU() });
+    const s = setup({ mail_messages: [own] });
+    const out = await s.run();
+    expect(out).toEqual({ drafts: 1, alerts: 1, cleared: 0, errors: 0 });
+    expect(s.graph.createReplyDraft.mock.calls[0]).toEqual(["tok", "g1", "Hi Sam, thanks for reaching out about 10 Example Court."]);
+    expect(alertArg(s).title).toBe("Reply drafted for Sam Sample");
+    expect(alertArg(s).draftWebLink).toBe("https://outlook.example.test/draft-1");
+  });
+
+  it("a lead no draft can reach gets no draft, but a New lead alert with no draft link", async () => {
+    const cases: Array<[Row, Row[]]> = [
+      [forward({ id: "m1", graph_id: "g1" }), []], // forwarded by someone not trusted
+      [forward({ id: "m1", graph_id: "g1", subject: "Showing request for 10 Example Court" }), [ERIN]], // a trusted forwarder's own email
+      [fub({ understanding: leadU({ email: null as never }) }), []], // a lead source, but no email for the lead
+    ];
+    for (const [row, contacts] of cases) {
+      const s = setup({ mail_messages: [row], work_contacts: contacts });
+      const out = await s.run();
+      expect(out).toEqual({ drafts: 0, alerts: 1, cleared: 0, errors: 0 });
+      expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
+      expect(s.graph.findDraftInConversation).not.toHaveBeenCalled();
+      expect(s.msg()).toMatchObject({ draft_state: "skipped", draft_attempts: 0 });
+      const a = alertArg(s);
+      expect(a.title).toBe("New lead: Sam Sample");
+      expect(a.draftWebLink).toBeUndefined();
+      expect(s.alerts()).toEqual([expect.objectContaining({ kind: "reply", source_id: "m1", status: "sent" })]);
+
+      // Next run: nothing more.
+      s.advance(5 * MIN);
       await s.run();
-      expect(s.graph.createReplyDraft.mock.calls[0]).toEqual(["tok", "g1", "Hi Sam, thanks for reaching out about 10 Example Court."]);
-      expect(alertArg(s).title).toBe("Reply drafted for Erin Leader");
+      expect(s.graph.createAlert).toHaveBeenCalledTimes(1);
+      expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
     }
   });
 
-  it("a lead-source lead with no email address is drafted as before, titled by the lead", async () => {
-    const s = setup({ mail_messages: [fub({ understanding: leadU({ email: null as never }) })] });
+  it("an overdue lead no draft can reach gets one unanswered alert, titled by the lead, with no draft link", async () => {
+    const THU = "2026-12-10T15:00:00.000Z";
+    const s = setup({ mail_messages: [forward({ id: "m1", graph_id: "g1", received_at: THU, applied_at: THU })] }, "2026-12-14T16:00:00.000Z");
     await s.run();
-    expect(s.graph.createReplyDraft.mock.calls[0]).toHaveLength(3);
+    expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
+    expect(s.msg()).toMatchObject({ draft_state: "skipped" });
     expect(alertArg(s).title).toBe("New lead: Sam Sample");
+    expect(alertArg(s).draftWebLink).toBeUndefined();
+    expect(s.alerts().map((r) => r.kind)).toEqual(["unanswered"]);
   });
 
   it("mail with no lead never reads work contacts", async () => {

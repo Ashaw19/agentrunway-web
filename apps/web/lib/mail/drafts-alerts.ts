@@ -18,12 +18,15 @@
  *     since ALERTS_START get one alert each; a flag only when it came from
  *     mail received since the inbox sync began (never from backfilled mail,
  *     never without an email).
- * A lead from a lead source (lead-sources.ts) with an email address gets its
- * draft addressed to the lead, not to the service or colleague who passed it
- * on, and its alerts say "New lead: <name>". The same lead often arrives twice
- * (a notice and a forward): a lead email whose lead (same email address) is
- * already drafted, or being drafted, from mail received within 7 days of it
- * is marked 'skipped', with no draft and no alert.
+ * A draft never goes to anyone but the person its text is written to. For an
+ * email naming a lead: from a lead source (lead-sources.ts) with the lead's
+ * email address, the draft is addressed to the lead and its alerts say "New
+ * lead: <name>"; written by the lead themselves (their address is the
+ * sender's), it is drafted as usual; otherwise there is no draft ('skipped')
+ * but still a "New lead: <name>" alert, with no draft link. The same lead
+ * often arrives twice (a notice and a forward): a lead email addressed to a
+ * lead (same email address) already drafted, or being drafted, from mail
+ * received within 7 days of it is marked 'skipped', with no draft and no alert.
  * An alert row is inserted first (the unique key stops duplicates), then the
  * event is created. At most 30 alerts are created per user per Atlantic day
  * (sent ones, cleared ones included).
@@ -113,8 +116,13 @@ interface AlertRow {
 const ALERT_COLUMNS = "id, kind, source_id, event_id, status, attempts, updated_at";
 
 type Lead = NonNullable<MailUnderstanding["lead"]>;
-/** lead: set only for a lead from a lead source (lead-sources.ts). */
-type Worthy = { m: MailRow; u: MailUnderstanding; lead: Lead | null };
+/**
+ * draft: "toLead", addressed to the lead (a lead source with the lead's
+ * email); "normal", a reply to the sender; "none", no draft at all (a lead
+ * that can't be reached by replying or addressing). lead: set when the
+ * alerts are titled by the lead ("toLead" and "none").
+ */
+type Worthy = { m: MailRow; u: MailUnderstanding; lead: Lead | null; draft: "toLead" | "normal" | "none" };
 type Content = Omit<AlertInput, "at">;
 
 interface Ctx {
@@ -220,12 +228,23 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
   for (const m of inbox) {
     if (replied.has(m.id)) continue;
     const u = normaliseUnderstanding(m.understanding);
-    if (u && needsDraft({ folder: m.folder, applied_at: m.applied_at, draft_state: "none", understanding: u })) worthy.push({ m, u, lead: null });
+    if (u && needsDraft({ folder: m.folder, applied_at: m.applied_at, draft_state: "none", understanding: u })) {
+      worthy.push({ m, u, lead: null, draft: "normal" });
+    }
   }
   // Who Andrew trusts to forward a lead: read once, and only when there is a lead.
   if (worthy.some((w) => w.u.lead)) {
     const forwarders = await loadTrustedForwarders(admin, ctx.userId);
-    for (const w of worthy) if (w.u.lead && isLeadSource(w.m, forwarders)) w.lead = w.u.lead;
+    for (const w of worthy) {
+      const lead = w.u.lead;
+      if (!lead) continue;
+      const email = lead.email?.trim().toLowerCase() || null;
+      if (email && isLeadSource(w.m, forwarders)) Object.assign(w, { lead, draft: "toLead" });
+      // The lead wrote in themselves: the usual reply goes to them.
+      else if (email && email === w.m.from_address?.trim().toLowerCase()) continue;
+      // A reply would reach the service or colleague, not the lead.
+      else Object.assign(w, { lead, draft: "none" });
+    }
   }
   const alerts = await existingAlerts(ctx, ["reply", "unanswered"], worthy.map((w) => w.m.id));
   const due = (w: Worthy) => unansweredDue(w.m.received_at, now);
@@ -333,6 +352,13 @@ function wroteOn(iso: string): string {
   return `${get("weekday")} ${get("day")} ${get("month")}`;
 }
 
+/**
+ * A draft state that may alert: made, failed, or (for a lead with no draft
+ * possible) skipped. A lead email skipped as a second copy never alerts.
+ */
+const settled = (w: Worthy, state: MailRow["draft_state"] | "lost") =>
+  state === "created" || state === "failed" || (state === "skipped" && w.draft === "none");
+
 async function draftsStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, AlertRow>): Promise<void> {
   let drafted = 0;
   for (const w of rows) {
@@ -342,8 +368,8 @@ async function draftsStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, AlertRow
       if (drafted >= DRAFT_BATCH || !draftTime(ctx)) continue;
       drafted++;
       const state = await draftRow(ctx, w);
-      if (state !== "created" && state !== "failed") continue;
-    } else if (m.draft_state !== "created" && m.draft_state !== "failed") {
+      if (!settled(w, state)) continue;
+    } else if (!settled(w, m.draft_state)) {
       continue;
     }
     const existing = alerts.get(key("reply", m.id));
@@ -363,7 +389,7 @@ async function unansweredStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, Aler
     const { m, u, lead } = w;
     if (done >= UNANSWERED_BATCH || stopped(ctx)) return;
     // A second email for a lead already drafted: no draft, no alert.
-    if (m.draft_state === "skipped") continue;
+    if (m.draft_state === "skipped" && w.draft !== "none") continue;
     const existing = alerts.get(key("unanswered", m.id));
     if (!alertWanted(ctx, existing)) continue;
     const needsDraftFirst = m.draft_state === "none" || m.draft_state === "requesting";
@@ -372,7 +398,7 @@ async function unansweredStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, Aler
     // Wait for a settled draft: alert with the link once made, without it only when drafting failed.
     if (needsDraftFirst) {
       const state = await draftRow(ctx, w);
-      if (state !== "created" && state !== "failed") continue;
+      if (!settled(w, state)) continue;
     }
     const name = nameOf(m);
     await raiseAlert(ctx, "unanswered", m.id, existing, {
@@ -384,15 +410,17 @@ async function unansweredStep(ctx: Ctx, rows: Worthy[], alerts: Map<string, Aler
 }
 
 /**
- * Draft one row. A lead with an email address is drafted to the lead; before
- * a first try (state 'none') it is marked 'skipped' instead when the same
- * lead is already drafted from other mail. A claim ('requesting') was checked
+ * Draft one row. A lead that no draft can reach is marked 'skipped'. A lead
+ * with an email address from a lead source is drafted to the lead; before a
+ * first try (state 'none') it is marked 'skipped' instead when the same lead
+ * is already drafted from other mail. A claim ('requesting') was checked
  * before it was made, so it goes straight on.
  */
 async function draftRow(ctx: Ctx, w: Worthy): Promise<MailRow["draft_state"] | "lost"> {
   const { m, u, lead } = w;
+  if (w.draft === "none") return skipDraft(ctx, m);
   const to = lead?.email?.trim();
-  if (!to) return makeDraft(ctx, m, u.draftReply ?? "");
+  if (w.draft !== "toLead" || !to) return makeDraft(ctx, m, u.draftReply ?? "");
   if (m.draft_state === "none") {
     let drafted: boolean;
     try {
@@ -426,11 +454,11 @@ async function leadAlreadyDrafted(ctx: Ctx, m: MailRow, email: string): Promise<
   );
 }
 
-/** Mark a not-yet-tried row 'skipped' (only while still 'none'). Returns the state now stored, or 'lost'. */
+/** Mark a row with no draft yet 'skipped' (only while its state is unchanged). Returns the state now stored, or 'lost'. */
 async function skipDraft(ctx: Ctx, m: MailRow): Promise<MailRow["draft_state"] | "lost"> {
   const { data, error } = await ctx.deps.admin
     .from("mail_messages").update({ draft_state: "skipped" })
-    .eq("id", m.id).eq("user_id", ctx.userId).eq("draft_state", "none")
+    .eq("id", m.id).eq("user_id", ctx.userId).eq("draft_state", m.draft_state)
     .select("id");
   if (error) {
     fail(ctx, "draft skip failed", m.id, dbError("mail_messages skip", error));
