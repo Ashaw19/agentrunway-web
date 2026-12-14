@@ -100,6 +100,15 @@ describe("normaliseUnderstanding", () => {
     expect(u.facts).toHaveLength(1);
     expect(u.confidence.deal).toBe("medium");
   });
+  it("an understanding stored before leads has lead null; a stored lead is kept and tidied", () => {
+    expect(normaliseUnderstanding({ senderRole: "client" })!.lead).toBeNull();
+    expect(normaliseUnderstanding({ lead: "x" })!.lead).toBeNull();
+    expect(normaliseUnderstanding({ lead: { email: "a@example.test" } })!.lead).toBeNull();
+    expect(normaliseUnderstanding({ lead: { name: "Sam Sample", email: "sam@example.test", side: "seller", phone: 5 } })!.lead).toEqual({
+      name: "Sam Sample", email: "sam@example.test", phone: null, property: null, message: null, side: "seller", source: null,
+    });
+    expect(normaliseUnderstanding({ lead: { name: "Sam Sample", side: "maybe" } })!.lead!.side).toBe("unknown");
+  });
 });
 
 describe("truncateError", () => {

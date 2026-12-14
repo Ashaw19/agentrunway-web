@@ -1,6 +1,7 @@
 /**
  * Mail triage: skip rules and candidate matching. Pure functions, no I/O.
  */
+import { isLeadNoticeSender } from "./lead-sources";
 
 export type DealRef = { pipelineDealId: string } | { transactionId: string };
 
@@ -63,6 +64,8 @@ export function skipReason(
   ) {
     return "self";
   }
+  // A lead notice (unsubscribe footer, unknown sender) is never a newsletter.
+  if (m.folder === "inbox" && isLeadNoticeSender(from)) return null;
   if (from) {
     const local = from.split("@")[0] ?? "";
     if (NO_REPLY_LOCAL.test(local) && !isSignatureSender(from)) return "no_reply_sender";

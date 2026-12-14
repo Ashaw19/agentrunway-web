@@ -51,6 +51,15 @@ describe("skipReason", () => {
     expect(skipReason({ ...base, from_address: "noreply@authentisign.com.evil.test" }, own)).toBe("no_reply_sender");
     expect(skipReason({ ...base, from_address: "noreply@notauthentisign.com" }, own)).toBe("no_reply_sender");
   });
+  it("never skips inbox mail from a lead-notice sender as a newsletter or no-reply sender", () => {
+    const body = "You've received a new lead named Sam Sample. Unsubscribe from these emails";
+    for (const from of ["leads@followupboss.com", "Leads@EllisRealty.ca", "realtor-site@agentrunway.ca"]) {
+      expect(skipReason({ ...base, from_address: from, body_text: body }, own)).toBeNull();
+      expect(skipReason({ ...base, from_address: from, body_text: body }, own, false)).toBeNull();
+    }
+    // Anyone else with the same footer is still a newsletter.
+    expect(skipReason({ ...base, from_address: "news@portal.example.test", body_text: body }, own)).toBe("newsletter");
+  });
   it("skips own alerts first", () => {
     expect(skipReason({ ...base, subject: "Agent Runway test alert" }, own)).toBe("own_alert");
     expect(skipReason({ ...base, from_address: "andrew@example.test", body_text: "Open in Agent Runway" }, own)).toBe("own_alert");

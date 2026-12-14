@@ -94,6 +94,7 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
       eq: (c: string, v: unknown) => (filters.push((r) => r[c] === v), q),
       in: (c: string, v: unknown[]) => (filters.push((r) => v.includes(r[c])), q),
       is: (c: string, v: unknown) => (filters.push((r) => (r[c] ?? null) === v), q),
+      neq: (c: string, v: unknown) => (filters.push((r) => r[c] !== v), q),
       gte: () => q,
       order: () => q,
       limit: (k: number) => ((max = k), q),
@@ -165,6 +166,7 @@ function u(over: Partial<MailUnderstanding> = {}): MailUnderstanding {
     documents: [],
     signingNotice: null,
     receipt: null,
+    lead: null,
     replyOwed: false,
     draftReply: null,
     confidence: { contact: "high", deal: "high" },
@@ -860,5 +862,116 @@ describe("final review fixes", () => {
       expect({ part, status: res.status, message: res.message }).toMatchObject({ part, status: "undone" });
     }
     expect(db.rows("clients")).toEqual([]);
+  });
+});
+
+describe("leads from a lead source", () => {
+  const LEAD = {
+    name: "Sam Sample",
+    email: "sam.sample@example.test",
+    phone: "(506) 555-0142",
+    property: "10 Example Court",
+    message: "Evenings this week.",
+    side: "buyer" as const,
+    source: "REALTOR.ca",
+  };
+  const leadU = (over: Partial<MailUnderstanding> = {}) =>
+    u({
+      senderRole: "new_lead",
+      contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: null },
+      lead: { ...LEAD },
+      replyOwed: true,
+      draftReply: "Hi Sam, thanks for reaching out.",
+      ...over,
+    });
+  const FUB = { from_address: "leads@followupboss.com", from_name: "Follow Up Boss", subject: "Lead assigned - Sam Sample - $249,900" };
+  const ERIN = { id: "wc-erin", user_id: USER, name: "Erin Leader", email: "Erin@Team.Example.test", role: "other", confirmed_at: "2026-03-01T12:00:00Z", trust_declined_at: null };
+  const FORWARD = { id: "mail-2", graph_id: "graph-fwd", from_address: "erin@team.example.test", from_name: "Erin Leader", subject: "Fwd: Showing request for 10 Example Court" };
+  const tasks = (db: ReturnType<typeof fakeDb>) => db.rows("contact_tasks");
+
+  it("creates the client from the lead, with a timeline line, a note and a high-priority follow-up due the day it arrived", async () => {
+    const db = fakeDb();
+    const out = await applyMessage(deps(db), input(leadU(), FUB));
+    expect(out.parts).toEqual(["timeline", "memory", "client"]);
+    const clients = db.rows("clients");
+    expect(clients).toHaveLength(1);
+    expect(clients[0]).toMatchObject({
+      id: deterministicId(GRAPH, "client", 0),
+      name: "Sam Sample",
+      email: "sam.sample@example.test",
+      phone: "(506) 555-0142",
+      lead_source: "online",
+      property_interest_type: "budget",
+    });
+    expect(db.rows("contact_activities")[0]).toMatchObject({ client_id: clients[0].id, description: "Lead from REALTOR.ca: 10 Example Court" });
+    expect(db.rows("client_notes").map((r) => r.content)).toEqual(['New lead from REALTOR.ca, asking about 10 Example Court. Their message: "Evenings this week."']);
+    expect(tasks(db)).toEqual([
+      expect.objectContaining({ id: deterministicId(GRAPH, "memory", 1), client_id: clients[0].id, title: "Contact Sam Sample", due_date: "2026-03-09", priority: "high" }),
+    ]);
+    expect(db.rows("assistant_flags")).toEqual([]);
+  });
+
+  it("a referral source is saved as a referral lead", async () => {
+    const db = fakeDb();
+    await applyMessage(deps(db), input(leadU({ lead: { ...LEAD, source: "ReferralExchange" } }), FUB));
+    expect(db.rows("clients")[0]).toMatchObject({ lead_source: "referral" });
+  });
+
+  it("a second email for the same lead (a trusted colleague's forward) gives one client and one follow-up", async () => {
+    const db = fakeDb({ work_contacts: [ERIN] });
+    await applyMessage(deps(db), input(leadU(), FUB));
+    const out = await applyMessage(deps(db), input(leadU(), FORWARD));
+    expect(db.rows("clients")).toHaveLength(1);
+    expect(tasks(db)).toHaveLength(1);
+    expect(tasks(db)[0].id).toBe(deterministicId(GRAPH, "memory", 1));
+    // The forward still logs its line and note on the same client, and records no task.
+    expect(out.parts).toEqual(["timeline", "memory"]);
+    expect(db.rows("contact_activities").map((r) => r.client_id)).toEqual([db.rows("clients")[0].id, db.rows("clients")[0].id]);
+    const fwdMemory = db.rows("ai_run_writes").filter((r) => r.tool_call_id === "graph-fwd:memory");
+    expect(fwdMemory.map((r) => r.table_name)).toEqual(["client_notes"]);
+  });
+
+  it("a completed Contact item does not stop a new one", async () => {
+    const db = fakeDb({ work_contacts: [ERIN] });
+    await applyMessage(deps(db), input(leadU(), FUB));
+    tasks(db)[0].completed_at = "2026-03-10T12:00:00Z";
+    await applyMessage(deps(db), input(leadU(), FORWARD));
+    expect(tasks(db)).toHaveLength(2);
+  });
+
+  it("a retry after the ledger was lost writes no second row and still records its own follow-up", async () => {
+    const db = fakeDb();
+    await applyMessage(deps(db), input(leadU(), FUB));
+    db.rows("ai_run_writes").splice(0);
+    const again = await applyMessage(deps(db), input(leadU(), FUB));
+    expect(again.parts).toEqual(["timeline", "memory", "client"]);
+    expect(db.rows("clients")).toHaveLength(1);
+    expect(db.rows("contact_activities")).toHaveLength(1);
+    expect(db.rows("client_notes")).toHaveLength(1);
+    expect(tasks(db)).toHaveLength(1);
+    // Its own earlier row is recorded, not skipped as a duplicate.
+    expect(db.ledger("memory").map((r) => r.table_name)).toEqual(["client_notes", "contact_tasks"]);
+    expect(db.ledger("memory")[1].row_id).toBe(deterministicId(GRAPH, "memory", 1));
+  });
+
+  it("a lead forwarded by someone Andrew has not trusted makes no client and one unsure_match flag", async () => {
+    const db = fakeDb({ work_contacts: [{ ...ERIN, confirmed_at: null }] });
+    const np = { name: "Sam Sample", email: "sam.sample@example.test", phone: null, company: null };
+    await applyMessage(deps(db), input(leadU({ contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: np } }), FORWARD));
+    expect(db.rows("clients")).toEqual([]);
+    expect(tasks(db)).toEqual([]);
+    expect(db.rows("assistant_flags").map((f) => f.kind)).toEqual(["unsure_match"]);
+  });
+
+  it("a trusted colleague's own email (not a forward) naming a lead is not a lead source", async () => {
+    const db = fakeDb({ work_contacts: [ERIN] });
+    await applyMessage(deps(db), input(leadU(), { ...FORWARD, subject: "Showing request for 10 Example Court" }));
+    expect(db.rows("clients")).toEqual([]);
+  });
+
+  it("mail with no lead never reads work contacts for it", async () => {
+    const db = fakeDb({ clients: [CLIENT] });
+    await applyMessage(deps(db), input(u()));
+    expect(db.calls.filter((c) => c.table === "work_contacts")).toEqual([]);
   });
 });

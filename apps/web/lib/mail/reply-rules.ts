@@ -112,6 +112,11 @@ export function replyNeededTitle(name: string): string {
   return `Reply needed: ${name}`;
 }
 
+/** The reply and unanswered alert for a lead from a lead source, by the lead's name. */
+export function leadAlertTitle(leadName: string): string {
+  return `New lead: ${leadName}`;
+}
+
 export function unansweredTitle(name: string): string {
   return `Still waiting on a reply: ${name}`;
 }

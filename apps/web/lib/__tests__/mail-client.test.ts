@@ -366,6 +366,67 @@ describe("createReplyDraft", () => {
   });
 });
 
+describe("createReplyDraft addressed to a lead", () => {
+  it("PATCHes the lead as the only recipient, no cc, the subject, and only our text (no quoted notice)", async () => {
+    const f = seqFetch(
+      [created({ contentType: "html", content: "<div>Lead assigned: Sam Sample, (506) 555-0142</div>" }), 201],
+      [{ id: "d/1" }, 200],
+    );
+    const out = await createReplyDraft("tok", "m/1", "Hi Sam,\nThanks for reaching out.", { to: " sam.sample@example.test ", subject: "10 Example Court" });
+    expect(out).toEqual({ id: "d/1", webLink: "https://outlook.example.test/d1" });
+    expect(f).toHaveBeenCalledTimes(2);
+    const [url2, init2] = f.mock.calls[1];
+    expect(String(url2)).toBe("https://graph.microsoft.com/v1.0/me/messages/d%2F1");
+    expect(init2.method).toBe("PATCH");
+    expect(JSON.parse(init2.body)).toEqual({
+      toRecipients: [{ emailAddress: { address: "sam.sample@example.test" } }],
+      ccRecipients: [],
+      subject: "10 Example Court",
+      body: { contentType: "html", content: "<div>Hi Sam,<br>Thanks for reaching out.</div>" },
+    });
+    expect(init2.body).not.toContain("Lead assigned");
+  });
+
+  it("leaves the subject alone when none is given", async () => {
+    const f = seqFetch([created(), 201], [{}, 200]);
+    await createReplyDraft("tok", "m", "Hi", { to: "sam@example.test" });
+    expect(JSON.parse(f.mock.calls[1][1].body)).not.toHaveProperty("subject");
+  });
+
+  it("without opts (or with no address) the PATCH is unchanged: body only, with the quote", async () => {
+    for (const opts of [undefined, {}, { to: "  " }]) {
+      const f = seqFetch([created({ contentType: "html", content: "<p>quoted</p>" }), 201], [{}, 200]);
+      await createReplyDraft("tok", "m", "Hi", opts);
+      expect(JSON.parse(f.mock.calls[1][1].body)).toEqual({ body: { contentType: "html", content: "<div>Hi</div><br><p>quoted</p>" } });
+      expect(f).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("a failed PATCH deletes the misaddressed draft and throws with the status only", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const f = seqFetch([created(), 201], [{ error: "secret email content" }, 400], [{}, 204]);
+    const err = await createReplyDraft("tok", "m", "Secret draft text", { to: "sam@example.test" }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.status).toBe(400);
+    expect(err.message).not.toMatch(/secret|Secret|sam@/);
+    expect(f).toHaveBeenCalledTimes(3);
+    expect(f.mock.calls[2][1].method).toBe("DELETE");
+    expect(String(f.mock.calls[2][0])).toBe("https://graph.microsoft.com/v1.0/me/messages/d%2F1");
+    expect(warn.mock.calls.flat().map(String).join(" ")).not.toMatch(/secret|Secret|sam@/);
+    warn.mockRestore();
+  });
+
+  it("a PATCH with no answer also deletes the draft and throws with no status", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const f = seqFetch([created(), 201], new Error("The operation was aborted due to timeout"), [{}, 204]);
+    const err = await createReplyDraft("tok", "m", "x", { to: "sam@example.test" }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.status).toBeUndefined();
+    expect(f.mock.calls[2][1].method).toBe("DELETE");
+    warn.mockRestore();
+  });
+});
+
 describe("findDraftInConversation", () => {
   it("GETs the drafts folder with an escaped, encoded filter", async () => {
     const f = mockFetch({ value: [{ id: "d9", webLink: "https://outlook/d9" }] });

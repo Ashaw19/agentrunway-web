@@ -67,6 +67,7 @@ function base(over: Partial<MailUnderstandingRaw> = {}): MailUnderstandingRaw {
     documents: [],
     signingNotice: null,
     receipt: null,
+    lead: null,
     replyOwed: false,
     draftReply: null,
     confidence: { contact: "low", deal: "low" },
@@ -488,5 +489,72 @@ describe("stated changes, receipt date and category", () => {
     expect(system).toContain("statesChange");
     expect(system).toContain(realKey);
     expect(system).not.toMatch(/[\u2013\u2014]/);
+  });
+});
+
+describe("leads", () => {
+  const subject = "Lead assigned - Sam Sample - $249,900";
+  const body =
+    "You've received a new lead named Sam Sample from Realtor.ca interested in 10 Example Court, Saint John, NB ($249,900) " +
+    "(506) 555-0142 sam.sample@example.test\nMessage: I would like to see it this weekend.";
+  const text = `${subject}\n${body}`;
+  const lead = (over: Partial<NonNullable<MailUnderstandingRaw["lead"]>> = {}) => ({
+    name: "Sam Sample",
+    email: "sam.sample@example.test",
+    phone: "(506) 555-0142",
+    property: "10 Example Court, Saint John, NB",
+    message: "I would like to see it this weekend.",
+    side: "buyer" as const,
+    source: "Realtor.ca",
+    ...over,
+  });
+  const run = (l: MailUnderstandingRaw["lead"] | undefined) => validateUnderstanding({ ...base(), lead: l } as MailUnderstandingRaw, text, candidates, []).lead;
+
+  it("keeps every field copied word for word from the email", () => {
+    expect(run(lead())).toEqual(lead());
+  });
+
+  it("drops an email address the email doesn't hold, and one that isn't an address", () => {
+    expect(run(lead({ email: "someone.else@example.test" }))!.email).toBeNull();
+    expect(run(lead({ email: "Sam Sample" }))!.email).toBeNull();
+    // Case differs from the email: still the same address.
+    expect(run(lead({ email: "SAM.SAMPLE@example.test" }))!.email).toBe("SAM.SAMPLE@example.test");
+  });
+
+  it("matches the phone by its digits across formatting, an 11-digit number starting with 1 included", () => {
+    expect(run(lead({ phone: "506-555-0142" }))!.phone).toBe("506-555-0142");
+    expect(run(lead({ phone: "5065550142" }))!.phone).toBe("5065550142");
+    expect(run(lead({ phone: "+1 506 555 0142" }))!.phone).toBe("+1 506 555 0142");
+    expect(run(lead({ phone: "506-555-9999" }))!.phone).toBeNull();
+    expect(run(lead({ phone: "555-0142" }))!.phone).toBeNull();
+  });
+
+  it("drops the whole lead when its name is not in the email", () => {
+    expect(run(lead({ name: "Jordan Madeup" }))).toBeNull();
+    expect(run(lead({ name: "S" }))).toBeNull();
+  });
+
+  it("nulls a property, message or source the email doesn't hold, and an unknown side", () => {
+    const out = run(lead({ property: "99 Hidden Lane", message: "Call me tonight", source: "ReferralExchange", side: "x" as never }))!;
+    expect(out).toMatchObject({ name: "Sam Sample", property: null, message: null, source: null, side: "unknown" });
+  });
+
+  it("an understanding stored before leads (no lead at all) gives null", () => {
+    expect(run(undefined)).toBeNull();
+    expect(run(null)).toBeNull();
+  });
+
+  it("the schema accepts a lead and null", () => {
+    expect(() => mailUnderstandingSchema.parse({ ...base(), lead: lead() })).not.toThrow();
+    expect(() => mailUnderstandingSchema.parse({ ...base(), lead: null })).not.toThrow();
+  });
+
+  it("the prompt has a Lead section: the lead is never the sender, the draft goes to the lead, no dashes", () => {
+    const { system } = buildPrompt(msg, candidates, directoryNames);
+    expect(system).toContain("Lead:");
+    expect(system).toContain("never the sender, the forwarder or a service");
+    expect(system).toContain('senderRole is "new_lead" and replyOwed is true');
+    expect(system).toContain("draftReply is written to the lead");
+    expect(system).not.toMatch(/[–—]/);
   });
 });

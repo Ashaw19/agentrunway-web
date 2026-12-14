@@ -135,6 +135,7 @@ function u(over: Partial<MailUnderstanding> = {}): MailUnderstanding {
     documents: [],
     signingNotice: null,
     receipt: null,
+    lead: null,
     replyOwed: true,
     draftReply: "Thanks Pat, I will call you this afternoon.",
     confidence: { contact: "high", deal: "high" },
@@ -174,7 +175,7 @@ function setup(seed: Record<string, Row[]> = {}, start = NOW) {
   const db = fakeDb({ mail_sync_state: [{ user_id: USER, folder: "inbox", started_at: STARTED }], mail_messages: [], ...seed }, clock);
   let k = 0;
   const graph = {
-    createReplyDraft: vi.fn(async (_token: string, _id: string, _text: string) => {
+    createReplyDraft: vi.fn(async (_token: string, _id: string, _text: string, _opts?: { to?: string; subject?: string }) => {
       k++;
       return { id: `draft-${k}`, webLink: `https://outlook.example.test/draft-${k}` };
     }),
@@ -1018,6 +1019,114 @@ describe("runDraftsAndAlerts: draft time budget", () => {
     const out = await s.run(Date.parse(MON_NOON) + 30_000);
     expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
     expect(out.alerts).toBe(0);
+  });
+});
+
+describe("runDraftsAndAlerts: leads", () => {
+  const LEAD = {
+    name: "Sam Sample",
+    email: "Sam.Sample@example.test",
+    phone: "(506) 555-0142",
+    property: "10 Example Court",
+    message: null,
+    side: "buyer" as const,
+    source: "REALTOR.ca",
+  };
+  const leadU = (lead: Partial<typeof LEAD> = {}) =>
+    u({ senderRole: "new_lead", lead: { ...LEAD, ...lead }, draftReply: "Hi Sam, thanks for reaching out about 10 Example Court." });
+  const fub = (over: Row = {}) =>
+    mail({ from_address: "leads@followupboss.com", from_name: "Follow Up Boss", subject: "Lead assigned - Sam Sample", understanding: leadU(), ...over });
+  const forward = (over: Row = {}) =>
+    mail({
+      id: "m2", graph_id: "g2", conversation_id: "conv-2", from_address: "erin@team.example.test", from_name: "Erin Leader",
+      subject: "Fwd: Showing request for 10 Example Court", received_at: "2026-12-14T13:01:00.000Z", applied_at: "2026-12-14T13:06:00.000Z",
+      understanding: leadU({ email: "sam.sample@EXAMPLE.test" }), ...over,
+    });
+  const ERIN = { id: "wc-erin", user_id: USER, email: "Erin@Team.Example.test", role: "other", confirmed_at: "2026-12-01T00:00:00.000Z" };
+
+  it("drafts a lead's reply to the lead, with the home as the subject, and titles the alert by the lead", async () => {
+    const s = setup({ mail_messages: [fub()] });
+    const out = await s.run();
+    expect(out).toEqual({ drafts: 1, alerts: 1, cleared: 0, errors: 0 });
+    expect(s.graph.createReplyDraft.mock.calls[0]).toEqual([
+      "tok", "g1", "Hi Sam, thanks for reaching out about 10 Example Court.", { to: "Sam.Sample@example.test", subject: "10 Example Court" },
+    ]);
+    expect(s.msg()).toMatchObject({ draft_state: "created" });
+    expect(alertArg(s).title).toBe("New lead: Sam Sample");
+    expect(alertArg(s).what).toBe("Email from Follow Up Boss: Lead assigned - Sam Sample");
+  });
+
+  it("with no home named the subject is a thank-you", async () => {
+    const s = setup({ mail_messages: [fub({ understanding: leadU({ property: null as never }) })] });
+    await s.run();
+    expect(s.graph.createReplyDraft.mock.calls[0]![3]).toEqual({ to: "Sam.Sample@example.test", subject: "Thanks for reaching out" });
+  });
+
+  it("a second email for the same lead (a trusted forward) is skipped: one draft, one alert", async () => {
+    const s = setup({ mail_messages: [fub(), forward()], work_contacts: [ERIN] });
+    const out = await s.run();
+    expect(out).toEqual({ drafts: 1, alerts: 1, cleared: 0, errors: 0 });
+    expect(s.graph.createReplyDraft).toHaveBeenCalledTimes(1);
+    expect(s.msg("m1")).toMatchObject({ draft_state: "created" });
+    expect(s.msg("m2")).toMatchObject({ draft_state: "skipped", draft_attempts: 0 });
+    expect(s.alerts().map((a) => a.source_id)).toEqual(["m1"]);
+
+    // Nothing more for it later, the unanswered alert included.
+    s.setNow("2026-12-17T16:00:00.000Z");
+    await s.run();
+    expect(s.graph.createReplyDraft).toHaveBeenCalledTimes(1);
+    expect(s.alerts().filter((a) => a.source_id === "m2")).toEqual([]);
+  });
+
+  it("the same lead already drafted from later mail also skips (whichever is drafted first wins)", async () => {
+    const s = setup({ mail_messages: [fub({ received_at: "2026-12-14T13:02:00.000Z" }), forward({ draft_state: "created", draft_graph_id: "d-old", draft_attempts: 1 })], work_contacts: [ERIN] });
+    await s.run();
+    expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
+    expect(s.msg("m1")).toMatchObject({ draft_state: "skipped" });
+  });
+
+  it("a different lead, or the same lead more than 7 days apart, is drafted", async () => {
+    const other = forward({ understanding: leadU({ name: "Jo Other", email: "jo@example.test" }) });
+    const s = setup({ mail_messages: [fub(), other], work_contacts: [ERIN] });
+    await s.run();
+    expect(s.graph.createReplyDraft).toHaveBeenCalledTimes(2);
+
+    const old = fub({ id: "m0", graph_id: "g0", received_at: "2026-12-06T12:00:00.000Z", draft_state: "created", draft_attempts: 1 });
+    const t = setup({ mail_messages: [old, forward()], work_contacts: [ERIN] });
+    await t.run();
+    expect(t.msg("m2")).toMatchObject({ draft_state: "created" });
+  });
+
+  it("the unanswered alert for a lead is titled by the lead", async () => {
+    const THU = "2026-12-10T15:00:00.000Z";
+    const s = setup({ mail_messages: [fub({ received_at: THU, applied_at: THU })] }, "2026-12-14T16:00:00.000Z");
+    await s.run();
+    expect(alertArg(s).title).toBe("New lead: Sam Sample");
+    expect(s.alerts().map((r) => r.kind)).toEqual(["unanswered"]);
+  });
+
+  it("a lead from a sender that is not a lead source keeps today's reply: to the sender, usual title", async () => {
+    // An untrusted forward, and a trusted forwarder's own (not forwarded) email.
+    for (const row of [forward({ id: "m1", graph_id: "g1" }), forward({ id: "m1", graph_id: "g1", subject: "Showing request for 10 Example Court" })]) {
+      const s = setup({ mail_messages: [row], work_contacts: row.subject!.toString().startsWith("Fwd") ? [] : [ERIN] });
+      await s.run();
+      expect(s.graph.createReplyDraft.mock.calls[0]).toEqual(["tok", "g1", "Hi Sam, thanks for reaching out about 10 Example Court."]);
+      expect(alertArg(s).title).toBe("Reply drafted for Erin Leader");
+    }
+  });
+
+  it("a lead-source lead with no email address is drafted as before, titled by the lead", async () => {
+    const s = setup({ mail_messages: [fub({ understanding: leadU({ email: null as never }) })] });
+    await s.run();
+    expect(s.graph.createReplyDraft.mock.calls[0]).toHaveLength(3);
+    expect(alertArg(s).title).toBe("New lead: Sam Sample");
+  });
+
+  it("mail with no lead never reads work contacts", async () => {
+    const s = setup({ mail_messages: [mail()], work_contacts: [ERIN] });
+    const spy = vi.spyOn(s.db.admin as unknown as { from: (t: string) => unknown }, "from");
+    await s.run();
+    expect(spy.mock.calls.map((c) => c[0])).not.toContain("work_contacts");
   });
 });
 
