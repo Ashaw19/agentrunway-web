@@ -22,6 +22,11 @@
  * records it rather than writing a second one. A part's ledger rows are
  * written only once the whole part is done.
  *
+ * A lead from a lead source (lead-sources.ts) makes or finds its client, and
+ * its "Contact <name>" Checklist item is skipped while the client already has
+ * an open one with that title from the last 7 days (the same lead often comes
+ * twice: a notice and a colleague's forward).
+ *
  * A write error throws to the caller after the parts before it were recorded.
  * Documents, people and flags log and swallow their own errors, as in the
  * deal backfill. Logs carry ids and error codes only, never email content.
@@ -45,6 +50,7 @@ import { TRUSTED_WORK_ROLES, planApply, statesClosingDateChange, vendorKey, type
 import { partRecorded, recordAssistantWrites, type AssistantWrite, type AssistantWritePart } from "./assistant-writes";
 import { raiseFlags, signingDocType, signingFlag, type RaisableFlag } from "./deal-flags";
 import { fileEmailAttachments } from "./file-attachments";
+import { isLeadSource, readTrustedForwarders } from "./lead-sources";
 import { linkPeopleFromEmail } from "./people-from-email";
 import type { DealRef } from "./triage";
 import type { MailUnderstanding } from "./understanding";
@@ -203,16 +209,39 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
   const { userId, message, understanding: u } = input;
   const graphId = message.graph_id;
   const folder = message.folder === "sent" ? "sent" : "inbox";
-  const base = { folder, subject: message.subject, fromName: message.from_name, fromAddress: message.from_address, understanding: u } as const;
+  const receivedDay = atlanticDayOf(message.received_at, deps.now());
+  const base = { folder, subject: message.subject, fromName: message.from_name, fromAddress: message.from_address, understanding: u, receivedDay } as const;
 
   // Skipping depends on the understanding alone: ask before reading anything.
-  if (planApply({ ...base, senderWorkRole: null, deal: null, vendorRule: null, openConditions: [] }).skipAll) return { parts: [], skipped: true };
+  const skipOnly = { ...base, leadSource: false, matchedClientEmail: null, senderWorkRole: null, deal: null, vendorRule: null, openConditions: [] };
+  if (planApply(skipOnly).skipAll) return { parts: [], skipped: true };
+
+  // Only an inbox lead looks up who Andrew trusts to forward one. A failed
+  // read throws (code only), so the apply is retried rather than the lead
+  // treated as untrusted.
+  let leadSource = false;
+  if (folder === "inbox" && u.lead) {
+    let forwarders: Set<string>;
+    try {
+      forwarders = await readTrustedForwarders(admin, userId);
+    } catch (err) {
+      throw partError("client", (err as { code?: string }).code);
+    }
+    leadSource = isLeadSource(message, forwarders);
+  }
+  // For a lead, the matched client counts only when it is the lead (apply-plan).
+  const matchedClientEmail =
+    leadSource && u.contact.matchedClientId
+      ? ((await readRow(admin, "client", "clients", userId, u.contact.matchedClientId, "id, email"))?.email as string | null | undefined) ?? null
+      : null;
 
   const loaded = u.deal.ref ? await loadDeal(admin, userId, u.deal.ref) : null;
   // A deal that is no longer there gets nothing: no file, no documents.
   const dealRef: DealRef | null = loaded ? u.deal.ref : null;
   const plan: ApplyPlan = planApply({
     ...base,
+    leadSource,
+    matchedClientEmail,
     deal: loaded?.snapshot ?? null,
     // Only inbox mail on a deal stating a new closing date can move it.
     senderWorkRole:
@@ -243,7 +272,13 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
       const outcome = await writeClient(
         db,
         userId,
-        { name: c.name, ...(c.email ? { email: c.email } : {}), ...(c.phone ? { phone: c.phone } : {}), leadSource: "other" },
+        {
+          name: c.name,
+          ...(c.email ? { email: c.email } : {}),
+          ...(c.phone ? { phone: c.phone } : {}),
+          leadSource: c.leadSource ?? "other",
+          ...(c.side ? { side: c.side } : {}),
+        },
         { id },
       );
       if (outcome.duplicateOf) {
@@ -318,12 +353,18 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
       }
       for (const f of plan.followUps) {
         const id = deterministicId(graphId, "memory", n++);
-        must("memory", await writeContactTask(db, userId, { clientId, title: f.title, dueDate: f.dueDate, priority: "normal" }, { id }));
+        // One "Contact <name>" item per lead: a second email for the same lead
+        // (a notice and a colleague's forward) adds none while one is open.
+        // This email's own row (an earlier run's) is never its duplicate.
+        if (f.title.startsWith("Contact ") && !(await readRow(admin, "memory", "contact_tasks", userId, id, "id"))) {
+          if (await openContactTask(admin, userId, clientId, f.title, id, now)) continue;
+        }
+        must("memory", await writeContactTask(db, userId, { clientId, title: f.title, dueDate: f.dueDate, priority: f.priority ?? "normal" }, { id }));
         const row = await readRow(admin, "memory", "contact_tasks", userId, id);
         writes.push({ table: "contact_tasks", rowId: id, action: "insert", before: null, after: row ?? { id } });
       }
       await record("memory", writes);
-      parts.push("memory");
+      if (writes.length > 0) parts.push("memory");
     }
   } catch (err) {
     // The client stays undoable even when every retry fails.
@@ -433,6 +474,42 @@ export async function applyMessage(deps: ApplyMessageDeps, input: ApplyMessageIn
   }
 
   return { parts, skipped: false };
+}
+
+const DUPLICATE_TASK_DAYS = 7;
+
+/** Lower case, spaces collapsed: how two Checklist titles are compared. */
+const titleKey = (t: string) => t.trim().replace(/\s+/g, " ").toLowerCase();
+
+/**
+ * True when the client has an open (not completed) "Contact ..." Checklist
+ * item with this title (case and spacing ignored), other than `ownId`,
+ * created in the last 7 days.
+ */
+async function openContactTask(
+  admin: SupabaseClient,
+  userId: string,
+  clientId: string,
+  title: string,
+  ownId: string,
+  now: Date,
+): Promise<boolean> {
+  const since = new Date(now.getTime() - DUPLICATE_TASK_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  // The pattern is fixed text (no wildcards from the email): every open
+  // "Contact ..." item, compared in code.
+  const { data, error } = await admin
+    .from("contact_tasks")
+    .select("id, title")
+    .eq("user_id", userId)
+    .eq("client_id", clientId)
+    .ilike("title", "contact %")
+    .is("completed_at", null)
+    .gte("created_at", since)
+    .neq("id", ownId)
+    .limit(100);
+  check("memory", error as DbError);
+  const want = titleKey(title);
+  return ((data ?? []) as Array<{ title?: unknown }>).some((r) => typeof r.title === "string" && titleKey(r.title) === want);
 }
 
 /** How many documents on the file came from this email (0 or 1 is enough). */

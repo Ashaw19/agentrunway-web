@@ -33,17 +33,40 @@ export interface ApplyContext {
   deal: DealSnapshot | null;
   vendorRule: "business" | "personal" | null;
   openConditions: { kind: string; label: string }[];
+  /**
+   * The message came from a lead source (lead-sources.ts: a lead-notice
+   * sender, or a trusted colleague's forward): only then may a lead read from
+   * the email's text become a client.
+   */
+  leadSource: boolean;
+  /**
+   * The stored email of u.contact.matchedClientId, read only for a lead from
+   * a lead source (null otherwise): the match is the lead only when it is the
+   * lead's email.
+   */
+  matchedClientEmail: string | null;
+  /** The Atlantic day (YYYY-MM-DD) the email arrived: a lead's follow-up is due then. */
+  receivedDay: string;
 }
 
 export interface ApplyPlan {
   skipAll: boolean;
   client:
     | { kind: "existing"; id: string }
-    | { kind: "create"; name: string; email: string | null; phone: string | null }
+    | {
+        kind: "create";
+        name: string;
+        email: string | null;
+        phone: string | null;
+        /** The writer's lead source; left out for a sender who is the new person. */
+        leadSource?: "referral" | "online";
+        side?: "buyer" | "seller";
+      }
     | null;
   timeline: { line: string } | null;
   notes: { text: string }[];
-  followUps: { title: string; dueDate: string }[];
+  /** priority defaults to "normal". */
+  followUps: { title: string; dueDate: string; priority?: "normal" | "high" }[];
   closingDate: { action: "fill" | "apply"; date: string; quote: string } | null;
   flags: RaisableFlag[];
   fileDocuments: boolean;
@@ -120,9 +143,45 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
   // A new person whose own email is not the sender's (a lead portal, someone
   // writing for them) is not the sender: no client, an unsure_match instead.
   let notSender = false;
-  const np = u.contact.newPerson;
-  if (u.contact.matchedClientId) {
+  const senderAddress = ctx.fromAddress?.trim().toLowerCase() || null;
+  // A lead whose email is the sender's wrote in themselves: the sender path.
+  const leadIsSender = !!u.lead?.email && !!senderAddress && u.lead.email.trim().toLowerCase() === senderAddress;
+  // The new person, or a lead who is the sender when no new person was given.
+  const np =
+    u.contact.newPerson ??
+    (u.lead && leadIsSender ? { name: u.lead.name, email: u.lead.email, phone: u.lead.phone, company: null } : null);
+  // A lead from a lead source (a lead-notice service, or a trusted colleague's
+  // forward) is the one case where a person read from the email's text, with
+  // the email and phone the email gives, becomes a client.
+  const lead = u.lead && inbox && ctx.leadSource && !contactLow ? u.lead : null;
+  // The matched client comes from the from, to and cc addresses, so on a lead
+  // email it can be the forwarder: it is the lead only when its stored email
+  // is the lead's. Otherwise the lead is created (writeClient finds a client
+  // already on file by name).
+  const matchedIsLead =
+    !!lead?.email &&
+    !!u.contact.matchedClientId &&
+    !!ctx.matchedClientEmail &&
+    ctx.matchedClientEmail.trim().toLowerCase() === lead.email.trim().toLowerCase();
+  if (lead) {
+    if (matchedIsLead) {
+      client = { kind: "existing", id: u.contact.matchedClientId! };
+    } else {
+      client = {
+        kind: "create",
+        name: lead.name,
+        email: lead.email?.trim() || null,
+        phone: lead.phone?.trim() || null,
+        leadSource: lead.source && /referral/i.test(lead.source) ? "referral" : "online",
+        ...(lead.side === "buyer" || lead.side === "seller" ? { side: lead.side } : {}),
+      };
+    }
+  } else if (u.contact.matchedClientId) {
     client = { kind: "existing", id: u.contact.matchedClientId };
+  } else if (u.lead && inbox && !leadIsSender) {
+    // A lead passed on by someone who is not a lead source (or one we are not
+    // sure of) never becomes a client from the email's text: flag it.
+    notSender = true;
   } else if (np && inbox && (u.senderRole === "client" || u.senderRole === "new_lead") && !contactLow) {
     // The email address is the one the message came from, never one read from
     // the body; the phone only when the new person is that sender.
@@ -134,17 +193,27 @@ export function planApply(ctx: ApplyContext): ApplyPlan {
   }
 
   // Name for lines. Sent mail is from Andrew, so only the new person's name applies there.
-  const name = firstWord(np?.name) ?? (inbox ? firstWord(ctx.fromName) : null);
-  const timeline = client
-    ? {
-        line: name
-          ? `Email ${inbox ? "from" : "to"} ${name}: ${subject}`
-          : `Email ${inbox ? "received" : "sent"}: ${subject}`,
-      }
-    : null;
+  const name = lead ? firstWord(lead.name) : firstWord(np?.name) ?? (inbox ? firstWord(ctx.fromName) : null);
+  const from = lead?.source ? ` from ${lead.source}` : "";
+  const timeline = !client
+    ? null
+    : lead
+      ? { line: `Lead${from}: ${lead.property ?? subject}` }
+      : {
+          line: name
+            ? `Email ${inbox ? "from" : "to"} ${name}: ${subject}`
+            : `Email ${inbox ? "received" : "sent"}: ${subject}`,
+        };
 
   const notes: ApplyPlan["notes"] = [];
   const followUps: ApplyPlan["followUps"] = [];
+  if (lead) {
+    notes.push({
+      text: `New lead${from}${lead.property ? `, asking about ${lead.property}` : ""}.${lead.message ? ` Their message: "${lead.message}"` : ""}`,
+    });
+    // Spaces collapsed, so two notices for one lead give the same title (apply-message dedupes on it).
+    followUps.push({ title: `Contact ${lead.name.trim().replace(/\s+/g, " ")}`, dueDate: ctx.receivedDay, priority: "high" });
+  }
   if (client && !contactLow && inbox) {
     for (const p of u.personalDetails) {
       notes.push({ text: p.detail });

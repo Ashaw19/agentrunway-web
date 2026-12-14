@@ -135,6 +135,18 @@ export const mailUnderstandingSchema = z.object({
         .describe("One of the expense category ids listed in the prompt, or null when none fits"),
     })
     .nullable(),
+  lead: z
+    .object({
+      name: z.string().describe("The lead's name, copied as the email shows it"),
+      email: z.string().nullable().describe("The lead's own email address, copied exactly, or null"),
+      phone: z.string().nullable().describe("The lead's phone number, copied exactly, or null"),
+      property: z.string().nullable().describe("The home asked about, copied as the email shows it, or null"),
+      message: z.string().nullable().describe("The lead's own words, copied exactly, or null"),
+      side: z.enum(["buyer", "seller", "unknown"]),
+      source: z.string().nullable().describe("Where the email says the lead came from, or null"),
+    })
+    .nullable()
+    .describe("One person asking to see, buy or sell a home or to work with Andrew; null for any other email"),
   replyOwed: z.boolean(),
   draftReply: z.string().nullable(),
   confidence: z.object({ contact: level, deal: level }),
@@ -217,6 +229,16 @@ Signing notice: fill it only when the email is an e-signature service saying a d
 
 Receipt: fill it only for a receipt or bill, with the total and HST as printed. Set receiptDate to the date printed on the receipt (YYYY-MM-DD), or null. If the receipt's date is not beside the total and HST in one quote, set receiptDate to null. Set categoryKey to the best fit from these ids, or null:
 ${CATEGORY_LINES}
+
+Lead:
+- Fill lead only when someone else passes on one person's request to see, buy or sell a home or to work with Andrew: a lead-assignment notice, a website or portal form, a showing request or inquiry sent by a service, or such a notice forwarded by a colleague. Otherwise lead is null.
+- A person writing to Andrew themselves about a home is not a lead: leave lead null and use newPerson for them as usual.
+- The lead is the person passed on, never the sender, the forwarder or a service.
+- Copy name, email, phone and property exactly as the email shows them. Use null for any the email doesn't give.
+- message is the person's own words copied exactly, or null.
+- source is where the email says the lead came from (for example REALTOR.ca, ReferralExchange, a website), or null.
+- side is buyer for a showing request or a question about a listing, seller when they want to sell, otherwise unknown.
+- For a lead, senderRole is "new_lead" and replyOwed is true. draftReply is written to the lead, never to the colleague or service that passed it on: greet them by first name, thank them for reaching out about the home, and offer to help or set up a time.
 
 Reply:
 - replyOwed is true only when the sender is waiting on Andrew.
@@ -396,17 +418,69 @@ function normaliseRef(
   return null;
 }
 
+type Lead = NonNullable<MailUnderstandingRaw["lead"]>;
+
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** The phone's 10 digits (11 starting with 1 loses the 1), or null for any other count. */
+function phoneDigits(phone: string): string | null {
+  const d = phone.replace(/\D/g, "");
+  if (d.length === 10) return d;
+  if (d.length === 11 && d.startsWith("1")) return d.slice(1);
+  return null;
+}
+
+/**
+ * The lead only when its name is in the email (2+ characters after
+ * normalising); each other field only when the email holds it: the email
+ * address as written (ignoring case) or the sender's own address, the phone's digits among the email's
+ * digits, the property, message and source as text (whitespace and case
+ * normalised). A missing lead (an understanding stored before leads) is null.
+ */
+function validateLead(lead: Lead | null | undefined, bodyText: string, fromAddress: string | null): Lead | null {
+  if (!lead || typeof lead.name !== "string") return null;
+  const body = normText(bodyText);
+  const name = normText(lead.name);
+  if (name.length < 2 || !body.includes(name)) return null;
+  const inBody = (v: string | null | undefined): string | null => {
+    if (typeof v !== "string") return null;
+    const n = normText(v);
+    return n && body.includes(n) ? v.trim() : null;
+  };
+  const rawEmail = typeof lead.email === "string" ? lead.email.trim() : "";
+  // The sender's own address counts too: a person who wrote in themselves.
+  const sender = fromAddress?.trim().toLowerCase() || null;
+  const email =
+    EMAIL_SHAPE.test(rawEmail) && (bodyText.toLowerCase().includes(rawEmail.toLowerCase()) || rawEmail.toLowerCase() === sender)
+      ? rawEmail
+      : null;
+  const digits = typeof lead.phone === "string" ? phoneDigits(lead.phone) : null;
+  const phone = digits && bodyText.replace(/\D/g, "").includes(digits) ? lead.phone!.trim() : null;
+  return {
+    name: lead.name.trim(),
+    email,
+    phone,
+    property: inBody(lead.property),
+    message: inBody(lead.message),
+    side: lead.side === "buyer" || lead.side === "seller" ? lead.side : "unknown",
+    source: inBody(lead.source),
+  };
+}
+
 /**
  * Keep only what the email supports: quotes of 8+ characters found in
  * `bodyText` (whitespace and case normalised), amounts whose digits appear in
  * their quote, real YYYY-MM-DD dates whose day appears in their quote, contact and deal ids among the candidates, documents
- * that are real (non-inline) attachments, docTypes from the checklist.
+ * that are real (non-inline) attachments, docTypes from the checklist, and a
+ * lead whose name (and each other field) is in the email.
  */
 export function validateUnderstanding(
   u: MailUnderstandingRaw | MailUnderstanding,
   bodyText: string,
   candidates: UnderstandingCandidates,
   attachmentNames: string[],
+  /** The message's from address: a lead whose email is the sender's is kept with it. */
+  fromAddress: string | null = null,
 ): MailUnderstanding {
   const body = normText(bodyText);
   const quoted = (q: string) => {
@@ -462,6 +536,7 @@ export function validateUnderstanding(
             categoryKey: isReceiptCategoryKey(u.receipt.categoryKey) ? u.receipt.categoryKey : null,
           }
         : null,
+    lead: validateLead(u.lead, bodyText, fromAddress),
     draftReply: u.replyOwed && u.draftReply ? stripDashes(u.draftReply) : null,
   };
 }
@@ -491,7 +566,7 @@ export async function understandMessage(
   // Quotes may come from the subject line as well as the body.
   const text = `${msg.subject ?? ""}\n${msg.body_text ?? ""}`;
   return {
-    understanding: validateUnderstanding(object, text, candidates, realAttachmentNames(msg)),
+    understanding: validateUnderstanding(object, text, candidates, realAttachmentNames(msg), msg.from_address),
     model: (model as { modelId: string }).modelId,
   };
 }

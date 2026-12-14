@@ -145,6 +145,8 @@ export function normaliseUnderstanding(v: unknown): MailUnderstanding | null {
   const sn = isObj(v.signingNotice) ? v.signingNotice : null;
   const rc = isObj(v.receipt) ? v.receipt : null;
   const bop = rc?.businessOrPersonal;
+  // Understandings stored before leads have none: null.
+  const ld = isObj(v.lead) && typeof v.lead.name === "string" ? v.lead : null;
   return {
     senderRole: (typeof v.senderRole === "string" ? v.senderRole : "other") as MailUnderstanding["senderRole"],
     contact: {
@@ -186,6 +188,17 @@ export function normaliseUnderstanding(v: unknown): MailUnderstanding | null {
           quote: str(rc.quote) ?? "",
           receiptDate: str(rc.receiptDate),
           categoryKey: str(rc.categoryKey),
+        }
+      : null,
+    lead: ld
+      ? {
+          name: ld.name as string,
+          email: str(ld.email),
+          phone: str(ld.phone),
+          property: str(ld.property),
+          message: str(ld.message),
+          side: ld.side === "buyer" || ld.side === "seller" ? ld.side : "unknown",
+          source: str(ld.source),
         }
       : null,
     replyOwed: v.replyOwed === true,

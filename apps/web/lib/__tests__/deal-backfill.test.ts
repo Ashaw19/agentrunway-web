@@ -142,6 +142,7 @@ function understanding(over: Partial<MailUnderstanding> = {}): MailUnderstanding
     documents: [{ attachmentName: "Agreement.pdf", docType: "agreement_of_purchase_and_sale" }],
     signingNotice: null,
     receipt: null,
+    lead: null,
     replyOwed: false,
     draftReply: null,
     confidence: { contact: "high", deal: "high" },

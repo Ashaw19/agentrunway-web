@@ -14,6 +14,7 @@ function u(over: Partial<MailUnderstanding> = {}): MailUnderstanding {
     documents: [],
     signingNotice: null,
     receipt: null,
+    lead: null,
     replyOwed: false,
     draftReply: null,
     confidence: { contact: "high", deal: "high" },
@@ -31,6 +32,9 @@ function ctx(over: Partial<ApplyContext> = {}, uo: Partial<MailUnderstanding> = 
     deal: PIPE,
     vendorRule: null,
     openConditions: [],
+    leadSource: false,
+    matchedClientEmail: null,
+    receivedDay: "2026-03-10",
     ...over,
   };
 }
@@ -384,5 +388,119 @@ describe("vendorKey", () => {
       expect(planApply(ctx({}, { ...bill, receipt: receipt({ quote }) })).receipt).toEqual(ask);
     }
     expect(planApply(ctx({}, { ...bill, receipt: receipt({ quote: "total $10.00 hst $1.30 used" }) })).receipt).toEqual({ decision: "business", decidedBy: "assistant" });
+  });
+});
+
+describe("planApply: leads", () => {
+  const LEAD = {
+    name: "Sam Sample",
+    email: "sam.sample@example.test",
+    phone: "(506) 555-0142",
+    property: "10 Example Court",
+    message: "I would like to see it this weekend.",
+    side: "buyer" as const,
+    source: "REALTOR.ca",
+  };
+  const leadMail = (over: Partial<MailUnderstanding> = {}, l: Partial<typeof LEAD> | null = {}): Partial<MailUnderstanding> => ({
+    senderRole: "new_lead",
+    deal: { ref: null, evidence: "" },
+    contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: null },
+    lead: l ? { ...LEAD, ...l } : null,
+    replyOwed: true,
+    draftReply: "Hi Sam, thanks for reaching out about 10 Example Court.",
+    ...over,
+  });
+  const fromSource = { fromAddress: "leads@followupboss.com", fromName: "Follow Up Boss", subject: "Lead assigned - Sam Sample", leadSource: true, receivedDay: "2026-12-14" };
+
+  it("a lead from a lead source creates the client with the lead's details, online source and side", () => {
+    const p = planApply(ctx(fromSource, leadMail()));
+    expect(p.client).toEqual({
+      kind: "create", name: "Sam Sample", email: "sam.sample@example.test", phone: "(506) 555-0142", leadSource: "online", side: "buyer",
+    });
+    expect(p.flags).toEqual([]);
+  });
+
+  it("a referral source is a referral lead; an unknown side is left out", () => {
+    const p = planApply(ctx(fromSource, leadMail({}, { source: "ReferralExchange", side: "unknown" as never })));
+    expect(p.client).toEqual({ kind: "create", name: "Sam Sample", email: "sam.sample@example.test", phone: "(506) 555-0142", leadSource: "referral" });
+    const seller = planApply(ctx(fromSource, leadMail({}, { side: "seller" as never, source: null as never })));
+    expect(seller.client).toMatchObject({ leadSource: "online", side: "seller" });
+  });
+
+  it("a lead matched to a client on file uses that client when its stored email is the lead's", () => {
+    const matched = leadMail({ contact: { matchedClientId: "c1", matchedWorkContactId: null, newPerson: null } });
+    const p = planApply(ctx({ ...fromSource, matchedClientEmail: "SAM.Sample@example.test" }, matched));
+    expect(p.client).toEqual({ kind: "existing", id: "c1" });
+    expect(p.followUps).toEqual([{ title: "Contact Sam Sample", dueDate: "2026-12-14", priority: "high" }]);
+  });
+
+  it("a matched client that is not the lead (the forwarder, from the cc line) is ignored: the lead is created", () => {
+    const matched = leadMail({ contact: { matchedClientId: "c-erin", matchedWorkContactId: null, newPerson: null } });
+    for (const matchedClientEmail of ["erin@team.example.test", null]) {
+      const p = planApply(ctx({ ...fromSource, matchedClientEmail }, matched));
+      expect(p.client).toMatchObject({ kind: "create", name: "Sam Sample", email: "sam.sample@example.test" });
+    }
+    // No email for the lead: never the matched client either.
+    const noEmail = planApply(ctx({ ...fromSource, matchedClientEmail: "erin@team.example.test" }, leadMail({ contact: matched.contact }, { email: null as never })));
+    expect(noEmail.client).toMatchObject({ kind: "create", name: "Sam Sample", email: null });
+  });
+
+  it("a lead not from a lead source never takes the new-person branch, even with the sender as newPerson", () => {
+    const sender = { name: "Erin Leader", email: "erin@team.example.test", phone: null, company: null };
+    const p = planApply(ctx(
+      { ...fromSource, leadSource: false, fromAddress: "erin@team.example.test" },
+      leadMail({ contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: sender } }),
+    ));
+    expect(p.client).toBeNull();
+    expect(p.flags.map((f) => f.kind)).toEqual(["unsure_match"]);
+    // With no newPerson at all: still the flag, so the lead is not lost.
+    const bare = planApply(ctx({ ...fromSource, leadSource: false, fromAddress: "erin@team.example.test" }, leadMail()));
+    expect(bare.client).toBeNull();
+    expect(bare.flags.map((f) => f.kind)).toEqual(["unsure_match"]);
+  });
+
+  it("a lead who is the sender (their email is the from address) takes the sender path as before", () => {
+    const self = { ...fromSource, leadSource: false, fromAddress: "Sam.Sample@example.test", fromName: "Sam Sample", subject: "Can I see 10 Example Court?" };
+    const p = planApply(ctx(self, leadMail()));
+    expect(p.client).toEqual({ kind: "create", name: "Sam Sample", email: "Sam.Sample@example.test", phone: "(506) 555-0142" });
+    expect(p.flags).toEqual([]);
+    expect(p.timeline).toEqual({ line: "Email from Sam: Can I see 10 Example Court?" });
+    expect(p.followUps).toEqual([]);
+  });
+
+  it("writes the lead's timeline line, note and a high-priority follow-up due the day it arrived", () => {
+    const p = planApply(ctx(fromSource, leadMail({ personalDetails: [{ detail: "Has a dog", followUpOn: null, quote: "we have a dog" }] })));
+    expect(p.timeline).toEqual({ line: "Lead from REALTOR.ca: 10 Example Court" });
+    expect(p.notes).toEqual([
+      { text: 'New lead from REALTOR.ca, asking about 10 Example Court. Their message: "I would like to see it this weekend."' },
+      { text: "Has a dog" },
+    ]);
+    expect(p.followUps).toEqual([{ title: "Contact Sam Sample", dueDate: "2026-12-14", priority: "high" }]);
+  });
+
+  it("with no source, property or message the lines fall back to the subject", () => {
+    const p = planApply(ctx(fromSource, leadMail({}, { source: null as never, property: null as never, message: null as never })));
+    expect(p.timeline).toEqual({ line: "Lead: Lead assigned - Sam Sample" });
+    expect(p.notes).toEqual([{ text: "New lead." }]);
+  });
+
+  it("a lead from a sender that is not a lead source keeps today's unsure_match, with no client", () => {
+    const np = { name: "Sam Sample", email: "sam.sample@example.test", phone: null, company: null };
+    const p = planApply(ctx({ ...fromSource, leadSource: false }, leadMail({ contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: np } })));
+    expect(p.client).toBeNull();
+    expect(p.timeline).toBeNull();
+    expect(p.notes).toEqual([]);
+    expect(p.followUps).toEqual([]);
+    expect(p.flags.map((f) => f.kind)).toEqual(["unsure_match"]);
+    // Exactly what the same email without a lead plans.
+    const without = planApply(ctx({ ...fromSource, leadSource: false }, leadMail({ contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: np } }, null)));
+    expect(p).toEqual(without);
+  });
+
+  it("no lead from sent mail or with a low contact confidence", () => {
+    expect(planApply(ctx({ ...fromSource, folder: "sent" }, leadMail())).client).toBeNull();
+    const low = planApply(ctx(fromSource, leadMail({ confidence: { contact: "low", deal: "high" } })));
+    expect(low.client).toBeNull();
+    expect(low.followUps).toEqual([]);
   });
 });

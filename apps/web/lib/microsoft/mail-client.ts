@@ -183,11 +183,18 @@ function textToHtml(text: string): string {
  * If that PATCH fails the empty draft is still returned (better than losing
  * it) and only the status is logged. Errors carry the status only, never the
  * response body, which could echo email content.
+ *
+ * With `opts.to` (a lead passed on by a service or a colleague) the same PATCH
+ * addresses the draft to that one person instead: no cc, the subject when
+ * given, and only our text (the quoted original is the notice, not theirs).
+ * Here a failed PATCH would leave an empty draft addressed to the service or
+ * colleague, so that draft is deleted (best effort) and the call throws.
  */
 export async function createReplyDraft(
   accessToken: string,
   messageId: string,
-  text: string
+  text: string,
+  opts?: { to?: string; subject?: string }
 ): Promise<{ id: string; webLink: string | null }> {
   const headers = {
     Authorization: `Bearer ${accessToken}`,
@@ -208,42 +215,95 @@ export async function createReplyDraft(
   };
   if (!json.id) throw statusError("Outlook draft create failed: no id", res.status);
   const draft = { id: json.id, webLink: json.webLink ?? null };
+  const draftUrl = `${GRAPH}/me/messages/${encodeURIComponent(draft.id)}`;
 
-  const quoted = json.body?.content ?? "";
-  const quotedHtml = json.body?.contentType?.toLowerCase() === "text" ? textToHtml(quoted) : quoted;
-  const content = `<div>${textToHtml(text)}</div><br>${quotedHtml}`;
+  const to = opts?.to?.trim();
+  let patchBody: Record<string, unknown>;
+  if (to) {
+    patchBody = {
+      toRecipients: [{ emailAddress: { address: to } }],
+      ccRecipients: [],
+      ...(opts?.subject ? { subject: opts.subject } : {}),
+      body: { contentType: "html", content: `<div>${textToHtml(text)}</div>` },
+    };
+  } else {
+    const quoted = json.body?.content ?? "";
+    const quotedHtml = json.body?.contentType?.toLowerCase() === "text" ? textToHtml(quoted) : quoted;
+    patchBody = { body: { contentType: "html", content: `<div>${textToHtml(text)}</div><br>${quotedHtml}` } };
+  }
+  let patchStatus: number | null = null;
   try {
-    const patch = await fetch(`${GRAPH}/me/messages/${encodeURIComponent(draft.id)}`, {
+    const patch = await fetch(draftUrl, {
       method: "PATCH",
       headers,
-      body: JSON.stringify({ body: { contentType: "html", content } }),
+      body: JSON.stringify(patchBody),
       signal: AbortSignal.timeout(DRAFT_TIMEOUT_MS),
     });
-    if (!patch.ok) console.warn("[mail-client] draft text update failed:", patch.status);
+    if (!patch.ok) {
+      patchStatus = patch.status;
+      console.warn("[mail-client] draft text update failed:", patch.status);
+    }
   } catch {
+    patchStatus = 0;
     console.warn("[mail-client] draft text update failed: no answer");
+  }
+  if (to && patchStatus !== null) {
+    try {
+      const del = await fetch(draftUrl, { method: "DELETE", headers, signal: AbortSignal.timeout(DRAFT_TIMEOUT_MS) });
+      if (!del.ok) console.warn("[mail-client] misaddressed draft delete failed:", del.status);
+    } catch {
+      console.warn("[mail-client] misaddressed draft delete failed: no answer");
+    }
+    // With no answer there is no status: the caller looks in Drafts before trying again.
+    if (patchStatus === 0) throw new Error("Outlook draft address update failed: no answer");
+    throw statusError(`Outlook draft address update failed: ${patchStatus}`, patchStatus);
   }
   return draft;
 }
 
-/** Find an existing draft in a conversation (used before re-creating one). */
+/**
+ * Find an existing draft in a conversation (used before re-creating one).
+ * A draft keeps its conversationId when its subject or recipients change
+ * (assumed from Graph's behaviour, not documented), so a lead draft whose
+ * subject was set is still found here.
+ *
+ * With `opts.to` (a draft that must go to one lead) only a draft addressed to
+ * that person alone (no other to, no cc) is returned; with none, null, so a
+ * new one is made. Any other draft in the conversation is left alone: it may
+ * be Andrew's own, and nothing deletes a draft this code did not just make.
+ * Errors carry the status only.
+ */
 export async function findDraftInConversation(
   accessToken: string,
-  conversationId: string
+  conversationId: string,
+  opts?: { to?: string }
 ): Promise<{ id: string; webLink: string | null } | null> {
+  const to = opts?.to?.trim().toLowerCase();
   const filter = `conversationId eq '${conversationId.replace(/'/g, "''")}'`;
   const url =
     `${GRAPH}/me/mailFolders/drafts/messages?$filter=${encodeURIComponent(filter)}` +
-    `&$select=id,webLink&$top=1`;
+    (to ? `&$select=id,webLink,toRecipients,ccRecipients&$top=10` : `&$select=id,webLink&$top=1`);
+  const headers = { Authorization: `Bearer ${accessToken}`, Prefer: IMMUTABLE_ID };
   const res = await fetch(url, {
     method: "GET",
-    headers: { Authorization: `Bearer ${accessToken}`, Prefer: IMMUTABLE_ID },
+    headers,
     signal: AbortSignal.timeout(DRAFT_TIMEOUT_MS),
   });
   if (!res.ok) throw statusError(`Outlook draft lookup failed: ${res.status}`, res.status);
-  const json = (await res.json()) as { value?: Array<{ id: string; webLink?: string }> };
-  const first = json.value?.[0];
-  return first ? { id: first.id, webLink: first.webLink ?? null } : null;
+  const json = (await res.json()) as {
+    value?: Array<{ id: string; webLink?: string; toRecipients?: GraphRecipient[]; ccRecipients?: GraphRecipient[] }>;
+  };
+  const drafts = json.value ?? [];
+  if (!to) {
+    const first = drafts[0];
+    return first ? { id: first.id, webLink: first.webLink ?? null } : null;
+  }
+  const onlyToLead = (d: (typeof drafts)[number]) => {
+    const toList = addresses(d.toRecipients);
+    return toList.length === 1 && toList[0] === to && addresses(d.ccRecipients).length === 0;
+  };
+  const good = drafts.find(onlyToLead);
+  return good ? { id: good.id, webLink: good.webLink ?? null } : null;
 }
 
 /**
