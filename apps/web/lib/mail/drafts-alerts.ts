@@ -14,7 +14,11 @@
  *     Drafts before creating another.
  *  3. Unanswered: two business days on with no reply, one more alert (making
  *     the draft first if it is missing). Such an email gets no reply alert.
- *  4. Open discrepancy and condition_email flags and 'ask' receipts created
+ *  4. Notices: each email from a notice-only service (notice-senders.ts:
+ *     Touchbase), received since the inbox sync began and in the last 14
+ *     days, gets one "notice" alert saying it came in, with no draft link.
+ *     Such mail never gets a draft or a reply or unanswered alert.
+ *  5. Open discrepancy and condition_email flags and 'ask' receipts created
  *     since ALERTS_START get one alert each; a flag only when it came from
  *     mail received since the inbox sync began (never from backfilled mail,
  *     never without an email).
@@ -42,9 +46,10 @@ import type { AssistantAlertKind, AssistantAlertStatus, MailMessage } from "@age
 import type { AlertInput, createAlert, deleteAlert } from "@/lib/microsoft/alert-calendar";
 import type { createReplyDraft, findDraftInConversation } from "@/lib/microsoft/mail-client";
 import { isLeadSource, readTrustedForwarders } from "./lead-sources";
+import { NOTICE_ONLY_SENDERS, noticeSenderLabel } from "./notice-senders";
 import { normaliseUnderstanding } from "./review-display";
 import {
-  alertAt, displayName, leadAlertTitle, needsDraft, receiptQuestionTitle, replyAlertTitle, replyNeededTitle, unansweredDue,
+  alertAt, displayName, leadAlertTitle, needsDraft, noticeAlertTitle, receiptQuestionTitle, replyAlertTitle, replyNeededTitle, unansweredDue,
   unansweredTitle,
 } from "./reply-rules";
 import type { MailUnderstanding } from "./understanding";
@@ -228,7 +233,7 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
   for (const m of inbox) {
     if (replied.has(m.id)) continue;
     const u = normaliseUnderstanding(m.understanding);
-    if (u && needsDraft({ folder: m.folder, applied_at: m.applied_at, draft_state: "none", understanding: u })) {
+    if (u && needsDraft({ folder: m.folder, from_address: m.from_address, applied_at: m.applied_at, draft_state: "none", understanding: u })) {
       worthy.push({ m, u, lead: null, draft: "normal" });
     }
   }
@@ -260,6 +265,11 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
   const due = (w: Worthy) => unansweredDue(w.m.received_at, now);
   await draftsStep(ctx, worthy.filter((w) => !due(w)), alerts);
   await unansweredStep(ctx, worthy.filter(due), alerts);
+  try {
+    await noticesStep(ctx, cutoff);
+  } catch (err) {
+    fail(ctx, "notices failed", ctx.userId, err);
+  }
   try {
     await flagsAndReceipts(ctx, startedAt);
   } catch (err) {
@@ -651,6 +661,37 @@ async function storeSent(ctx: Ctx, rowId: string, eventId: string | null): Promi
     return;
   }
   ctx.out.alerts++;
+}
+
+/**
+ * One "notice" alert per inbox email from a notice-only service, received
+ * since `cutoff` (the inbox sync's start, at most 14 days back), oldest
+ * first. Mail skipped at intake (before notice senders were kept) never
+ * alerts. No draft text or link: nothing is drafted for these.
+ */
+async function noticesStep(ctx: Ctx, cutoff: string): Promise<void> {
+  if (stopped(ctx) || ctx.sentToday >= DAILY_ALERT_CAP) return;
+  // Newest first, so a pile of old notices can't crowd new ones out of the limit.
+  const { data, error } = await ctx.deps.admin
+    .from("mail_messages").select("id, from_address, subject, received_at")
+    .eq("user_id", ctx.userId).eq("folder", "inbox").in("from_address", [...NOTICE_ONLY_SENDERS.keys()])
+    .neq("status", "skipped").gte("received_at", cutoff)
+    .order("received_at", { ascending: false }).limit(ROW_LIMIT);
+  if (error) throw dbError("mail_messages notices", error);
+  const rows = ((data ?? []) as Array<{ id: string; from_address: string | null; subject: string | null }>).reverse();
+  const existing = await existingAlerts(ctx, ["notice"], rows.map((r) => r.id));
+  let done = 0;
+  for (const r of rows) {
+    if (done >= OTHER_BATCH || stopped(ctx) || ctx.sentToday >= DAILY_ALERT_CAP) return;
+    const prior = existing.get(key("notice", r.id));
+    if (!alertWanted(ctx, prior)) continue;
+    done++;
+    const label = noticeSenderLabel(r.from_address) ?? "Notice";
+    await raiseAlert(ctx, "notice", r.id, prior, {
+      title: noticeAlertTitle(label, r.subject),
+      what: `A ${label} notice came in. Open Outlook to see it.`,
+    });
+  }
 }
 
 /** The ids of this user's mail received since the inbox sync began, from those given. */

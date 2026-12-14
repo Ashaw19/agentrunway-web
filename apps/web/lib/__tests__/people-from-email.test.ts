@@ -284,6 +284,26 @@ describe("linkPeopleFromEmail", () => {
     expect(state.parties[0]).toMatchObject({ work_contact_id: "wc-5", role: "brokerage_admin" });
   });
 
+  it("never makes a person from a notice-only sender (Touchbase): not its address, not its name", async () => {
+    const touchbase = { from_address: "touchbase@telmatik.com", from_name: "Touchbase", graph_id: "g-tb" };
+    for (const newPerson of [null, { name: "Touchbase", email: "touchbase@telmatik.com", phone: null, company: null }]) {
+      const { admin, state } = fakeAdmin();
+      const r = await linkPeopleFromEmail({ admin }, { ...base, message: touchbase, understanding: und({ senderRole: "co_op_agent", newPerson }) });
+      expect(r).toEqual({ created: 0, linked: 0 });
+      expect(state.contacts).toEqual([]);
+    }
+  });
+
+  it("a co-op agent named in a Touchbase notice is kept, without the Touchbase address", async () => {
+    const { admin, state } = fakeAdmin();
+    await linkPeopleFromEmail({ admin }, {
+      ...base,
+      message: { from_address: "touchbase@telmatik.com", from_name: "Touchbase", graph_id: "g-tb" },
+      understanding: und({ senderRole: "co_op_agent", newPerson: { name: "Jo Agent", email: "touchbase@telmatik.com", phone: null, company: "Sample Realty" } }),
+    });
+    expect(state.contacts).toEqual([expect.objectContaining({ name: "Jo Agent", email: null, role: "co_op_agent" })]);
+  });
+
   it("stores a newPerson with a system address without an email", async () => {
     const { admin, state } = fakeAdmin();
     await linkPeopleFromEmail({ admin }, { ...base, understanding: und({ newPerson: { name: "Robo Sender", email: "noreply@example.test", phone: null, company: null } }) });

@@ -504,3 +504,32 @@ describe("planApply: leads", () => {
     expect(low.followUps).toEqual([]);
   });
 });
+
+describe("planApply: notice-only senders (Touchbase)", () => {
+  const touchbase = { fromAddress: "touchbase@telmatik.com", fromName: "Touchbase", subject: "Showing confirmation - Jo Agent, Sample Realty" };
+
+  it("never creates a client from the sender, and raises no flag for a person named in it", () => {
+    const np = { name: "Touchbase", email: "touchbase@telmatik.com", phone: null, company: null };
+    for (const senderRole of ["new_lead", "client", "co_op_agent"] as const) {
+      const p = planApply(ctx(touchbase, { senderRole, deal: { ref: null, evidence: "" }, contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: np } }));
+      expect(p.client).toBeNull();
+      expect(p.timeline).toBeNull();
+      expect(p.flags).toEqual([]);
+    }
+  });
+
+  it("a lead in it (even marked a lead source) is never a client nor a flag", () => {
+    const lead = { name: "Jo Buyer", email: "jo@example.test", phone: null, property: "10 Example Court", message: null, side: "buyer" as const, source: null };
+    for (const leadSource of [false, true]) {
+      const p = planApply(ctx({ ...touchbase, leadSource }, { senderRole: "new_lead", deal: { ref: null, evidence: "" }, lead }));
+      expect(p.client).toBeNull();
+      expect(p.followUps).toEqual([]);
+      expect(p.flags).toEqual([]);
+    }
+  });
+
+  it("the deal side still applies as for any email: a closing date from the body fills an empty one", () => {
+    const p = planApply(ctx({ ...touchbase, deal: { kind: "pipeline", id: "d1", expectedCloseDate: null, estimatedPrice: null } }, { senderRole: "co_op_agent", facts: [closing("2026-03-20")] }));
+    expect(p.closingDate).toMatchObject({ action: "fill", date: "2026-03-20" });
+  });
+});

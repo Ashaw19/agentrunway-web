@@ -1244,6 +1244,88 @@ describe("runDraftsAndAlerts: leads", () => {
   });
 });
 
+describe("runDraftsAndAlerts: notice-only senders (Touchbase)", () => {
+  const tb = (over: Row = {}) =>
+    mail({
+      id: "t1", graph_id: "gt1", conversation_id: "conv-t1", from_address: "touchbase@telmatik.com", from_name: "Touchbase",
+      subject: "Showing confirmation - Jo Agent,  Sample Realty...", status: "understood",
+      // As stored before this change: understood as a co-op agent owing a reply.
+      understanding: u({ senderRole: "co_op_agent", contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: null }, draftReply: "Hi Jo, thanks for booking." }),
+      ...over,
+    });
+
+  it("no draft and no reply alert, but one notice alert with no draft link", async () => {
+    const s = setup({ mail_messages: [tb()] });
+    const out = await s.run();
+    expect(out).toEqual({ drafts: 0, alerts: 1, cleared: 0, errors: 0 });
+    expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
+    expect(s.msg("t1")).toMatchObject({ draft_state: "none" });
+    const a = alertArg(s);
+    expect(a.title).toBe("Touchbase: Showing confirmation - Jo Agent, Sample Realty");
+    expect(a.what).toBe("A Touchbase notice came in. Open Outlook to see it.");
+    expect(a.draftText).toBeUndefined();
+    expect(a.draftWebLink).toBeUndefined();
+    expect(a.at.toISOString()).toBe(new Date(Date.parse(NOW) + 5 * MIN).toISOString());
+    expect(s.alerts()).toEqual([expect.objectContaining({ kind: "notice", source_id: "t1", status: "sent" })]);
+
+    // Once only, and never an unanswered alert later.
+    s.setNow("2026-12-17T16:00:00.000Z");
+    await s.run();
+    expect(s.graph.createAlert).toHaveBeenCalledTimes(1);
+    expect(s.graph.createReplyDraft).not.toHaveBeenCalled();
+  });
+
+  it("a notice that owes no reply (as understood now), or isn't understood yet, still gets its alert", async () => {
+    const s = setup({ mail_messages: [
+      tb({ understanding: u({ senderRole: "co_op_agent", replyOwed: false, draftReply: null }) }),
+      tb({ id: "t2", graph_id: "gt2", subject: "Notice on property - MLS: NB000001, 10 Example Court Saint John", understanding: null, applied_at: null, status: "pending", received_at: "2026-12-14T13:30:00.000Z" }),
+    ] });
+    const out = await s.run();
+    expect(out.alerts).toBe(2);
+    expect(s.graph.createAlert.mock.calls.map((c) => (c[1] as AlertArg).title)).toEqual([
+      "Touchbase: Showing confirmation - Jo Agent, Sample Realty",
+      "Touchbase: Notice on property - MLS: NB000001, 10 Example Court Saint John",
+    ]);
+  });
+
+  it("no alert for a notice skipped at intake, sent mail, mail from before the inbox sync or over 14 days old", async () => {
+    const s = setup({ mail_messages: [
+      tb({ status: "skipped" }),
+      tb({ id: "t2", graph_id: "gt2", folder: "sent" }),
+      tb({ id: "t3", graph_id: "gt3", received_at: "2026-11-30T12:00:00.000Z" }),
+    ] });
+    expect((await s.run()).alerts).toBe(0);
+    const late = setup({ mail_messages: [tb({ received_at: "2026-12-02T12:00:00.000Z" })] }, "2026-12-17T14:00:00.000Z");
+    expect((await late.run()).alerts).toBe(0);
+  });
+
+  it("waits past the daily cap, and a 429 is not a counted try", async () => {
+    const today = Array.from({ length: 30 }, (_, i) => ({
+      id: `old-${i}`, user_id: USER, kind: "flag", source_id: `f-${i}`, event_id: `e-${i}`, status: "sent", attempts: 1,
+      alert_at: "2026-12-14T12:00:00.000Z", created_at: "2026-12-14T12:00:00.000Z", updated_at: "2026-12-14T12:00:00.000Z",
+    }));
+    const s = setup({ mail_messages: [tb()], assistant_alerts: today });
+    await s.run();
+    expect(s.graph.createAlert).not.toHaveBeenCalled();
+
+    const t = setup({ mail_messages: [tb()] });
+    t.graph.createAlert.mockRejectedValueOnce(Object.assign(new Error("throttled"), { status: 429 }));
+    await t.run();
+    expect(t.alerts()).toEqual([expect.objectContaining({ kind: "notice", status: "pending", attempts: 0 })]);
+    t.advance(5 * MIN);
+    await t.run();
+    expect(t.alerts()).toEqual([expect.objectContaining({ kind: "notice", status: "sent" })]);
+  });
+
+  it("other mail is drafted and alerted as before alongside a notice", async () => {
+    const s = setup({ mail_messages: [mail(), tb()] });
+    const out = await s.run();
+    expect(out).toEqual({ drafts: 1, alerts: 2, cleared: 0, errors: 0 });
+    expect(s.graph.createReplyDraft.mock.calls.map((c) => c[1])).toEqual(["g1"]);
+    expect(s.alerts().map((a) => a.kind).sort()).toEqual(["notice", "reply"]);
+  });
+});
+
 describe("runDraftsAndAlerts: safety", () => {
   it("never sends: no network call, and only the four draft and alert calls are used", async () => {
     const s = setup({

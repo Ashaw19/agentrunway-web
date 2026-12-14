@@ -15,12 +15,16 @@ import {
 function u(over: Partial<MailUnderstanding> = {}): MailUnderstanding {
   return { senderRole: "client", replyOwed: true, draftReply: "Thanks, I will call you.", ...over } as MailUnderstanding;
 }
-const base = { folder: "inbox", applied_at: "2026-12-01T12:00:00Z", draft_state: "none" as const, understanding: u() };
+const base = { folder: "inbox", from_address: "pat@example.test" as string | null, applied_at: "2026-12-01T12:00:00Z", draft_state: "none" as const, understanding: u() };
 
 describe("needsDraft", () => {
   it("is true for a client inbox email", () => expect(needsDraft(base)).toBe(true));
   it.each(["personal", "receipt_or_bill", "e_signature_service"] as const)("is false for %s", (r) => {
     expect(needsDraft({ ...base, understanding: u({ senderRole: r }) })).toBe(false);
+  });
+  it("is false for a notice-only sender (Touchbase) even when the stored understanding owes a reply", () => {
+    expect(needsDraft({ ...base, from_address: "touchbase@telmatik.com", understanding: u({ senderRole: "co_op_agent" }) })).toBe(false);
+    expect(needsDraft({ ...base, from_address: " TOUCHBASE@telmatik.com " })).toBe(false);
   });
   it("is false for sent, unapplied, drafted, no reply owed, empty draft, no understanding", () => {
     expect(needsDraft({ ...base, folder: "sent" })).toBe(false);

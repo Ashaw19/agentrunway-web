@@ -567,3 +567,38 @@ describe("leads", () => {
     expect(system).not.toMatch(/[–—]/);
   });
 });
+
+describe("notice-only senders (Touchbase)", () => {
+  const body = "Request for showing feedback. Thanks for showing 10 Example Court on Dec 12. Jo Agent wants to know more.";
+  const raw = (): MailUnderstandingRaw => ({
+    ...base({ senderRole: "co_op_agent", replyOwed: true, draftReply: "Hi Jo, thanks. Andrew" }),
+    lead: { name: "Jo Agent", email: null, phone: null, property: "10 Example Court", message: null, side: "buyer", source: null },
+  });
+
+  it("owes no reply, has no draft and names no lead, whatever the model said", () => {
+    const out = validateUnderstanding(raw(), body, candidates, [], "Touchbase@Telmatik.com");
+    expect(out.replyOwed).toBe(false);
+    expect(out.draftReply).toBeNull();
+    expect(out.lead).toBeNull();
+    // The rest is kept as for any email.
+    expect(out.senderRole).toBe("co_op_agent");
+  });
+
+  it("any other sender keeps the reply and lead", () => {
+    const out = validateUnderstanding(raw(), body, candidates, [], "jo@agent.example.test");
+    expect(out.replyOwed).toBe(true);
+    expect(out.draftReply).toBe("Hi Jo, thanks. Andrew");
+    expect(out.lead).toMatchObject({ name: "Jo Agent" });
+  });
+
+  it("understandMessage passes the sender, so a Touchbase email is understood with no reply owed", async () => {
+    generateObjectMock.mockResolvedValueOnce({ object: raw() });
+    const { understanding } = await understandMessage(
+      { ...msg, from_address: "touchbase@telmatik.com", from_name: "Touchbase", subject: "Other message - Jo Agent", body_text: body },
+      candidates,
+      directoryNames,
+    );
+    expect(understanding.replyOwed).toBe(false);
+    expect(understanding.draftReply).toBeNull();
+  });
+});

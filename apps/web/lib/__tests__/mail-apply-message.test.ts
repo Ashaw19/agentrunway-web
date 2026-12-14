@@ -1038,3 +1038,19 @@ describe("leads from a lead source", () => {
     expect(db.calls.filter((c) => c.table === "work_contacts")).toEqual([]);
   });
 });
+
+describe("notice-only senders (Touchbase)", () => {
+  it("a Touchbase email makes no client and raises no flag, even understood as a new lead naming a person", async () => {
+    const db = fakeDb();
+    const understanding = u({
+      senderRole: "new_lead",
+      contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: { name: "Touchbase", email: "touchbase@telmatik.com", phone: null, company: null } },
+      lead: { name: "Jo Buyer", email: "jo@example.test", phone: null, property: "10 Example Court", message: null, side: "buyer", source: null },
+    });
+    const out = await applyMessage(deps(db), input(understanding, { from_address: "touchbase@telmatik.com", from_name: "Touchbase", subject: "Showing confirmation - Jo Agent" }));
+    expect(out).toEqual({ parts: [], skipped: false });
+    expect(db.rows("clients")).toEqual([]);
+    expect(db.rows("contact_tasks")).toEqual([]);
+    expect(db.rows("assistant_flags")).toEqual([]);
+  });
+});
