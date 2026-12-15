@@ -34,6 +34,12 @@
  * An alert row is inserted first (the unique key stops duplicates), then the
  * event is created. At most 30 alerts are created per user per Atlantic day
  * (sent ones, cleared ones included).
+ * Push (lib/push): with the APNs key set and a phone registered for the
+ * user, an alert is a 'push' row instead of a calendar event: sent at once
+ * in the day, at 7:30 at night, three tries two minutes apart. A push that
+ * can't be sent (no phone left, three failed tries, push switched off)
+ * becomes a pending calendar alert and goes on the Outlook calendar as before.
+ * A push already sent can't be taken back; one still waiting is cleared.
  * A Graph 429 (throttled) is not counted against a draft's or an alert's
  * three tries, and it ends that user's run: no more Graph calls until the
  * next 5-minute run. A new draft (lookup, create, set text: up to ~45 s) is
@@ -45,6 +51,10 @@ import { APP_TIME_ZONE, atlanticDayStart, atlanticISODate } from "@agent-runway/
 import type { AssistantAlertKind, AssistantAlertStatus, MailMessage } from "@agent-runway/core/types/database";
 import type { AlertInput, createAlert, deleteAlert } from "@/lib/microsoft/alert-calendar";
 import type { createReplyDraft, findDraftInConversation } from "@/lib/microsoft/mail-client";
+import { smsLink } from "@/lib/microsoft/alert-calendar";
+import type { ApnsKey, ApnsPost } from "@/lib/push/apns";
+import { activePushDevices, type PushDevice } from "@/lib/push/devices";
+import { sendPushToDevices } from "@/lib/push/deliver";
 import { isLeadSource, readTrustedForwarders } from "./lead-sources";
 import { NOTICE_ONLY_SENDERS, noticeSenderLabel } from "./notice-senders";
 import { normaliseUnderstanding } from "./review-display";
@@ -91,6 +101,11 @@ export interface DraftsAlertsDeps {
     createAlert: typeof createAlert;
     deleteAlert: typeof deleteAlert;
   };
+  /**
+   * Push to the iPhone app (lib/push). Set when the APNs key is configured;
+   * a user with a registered phone then gets alerts by push, not calendar.
+   */
+  push?: { key: ApnsKey; post?: ApnsPost } | null;
 }
 
 export interface DraftsAlertsResult {
@@ -117,8 +132,14 @@ interface AlertRow {
   status: AssistantAlertStatus;
   attempts: number;
   updated_at: string;
+  channel: "calendar" | "push";
+  alert_at: string;
+  push_title: string | null;
+  push_body: string | null;
+  push_url: string | null;
 }
-const ALERT_COLUMNS = "id, kind, source_id, event_id, status, attempts, updated_at";
+const ALERT_COLUMNS =
+  "id, kind, source_id, event_id, status, attempts, updated_at, channel, alert_at, push_title, push_body, push_url";
 
 type Lead = NonNullable<MailUnderstanding["lead"]>;
 /**
@@ -139,6 +160,8 @@ interface Ctx {
   sentToday: number;
   /** Graph answered 429: no more Graph calls for this user this run. */
   throttled: boolean;
+  /** The user's phones that take push; empty when push is off or there are none. */
+  devices: PushDevice[];
 }
 
 /** A database error as a thrown Error carrying only its code (messages can quote row values). */
@@ -184,7 +207,7 @@ export async function runDraftsAndAlerts(
     if (error) throw dbError("mail_sync_state", error);
     for (const s of (data ?? []) as Array<{ user_id: string; started_at: string }>) {
       if (deps.now().getTime() > deadlineMs) break;
-      const ctx: Ctx = { deps, userId: s.user_id, token: "", deadlineMs, out, sentToday: 0, throttled: false };
+      const ctx: Ctx = { deps, userId: s.user_id, token: "", deadlineMs, out, sentToday: 0, throttled: false, devices: [] };
       try {
         const token = await deps.tokenForUser(s.user_id);
         if (!token) continue;
@@ -212,7 +235,14 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
     .eq("user_id", ctx.userId).in("status", ["sent", "cleared"]).gte("created_at", dayStart)
     .limit(DAILY_ALERT_CAP);
   if (capError) throw dbError("assistant_alerts cap", capError);
-  ctx.sentToday = (sentRows ?? []).length;
+  // Pushes made today and waiting for their time (night) count too.
+  const { data: waitingRows, error: waitError } = await admin
+    .from("assistant_alerts").select("id")
+    .eq("user_id", ctx.userId).eq("channel", "push").eq("status", "pending").gte("created_at", dayStart)
+    .limit(DAILY_ALERT_CAP);
+  if (waitError) throw dbError("assistant_alerts cap", waitError);
+  ctx.sentToday = (sentRows ?? []).length + (waitingRows ?? []).length;
+
 
   // Only mail that owes a reply, so other mail never crowds it out of the
   // limit; newest first for the same reason, then worked oldest first.
@@ -228,6 +258,21 @@ async function runForUser(ctx: Ctx, startedAt: string): Promise<void> {
   const replied = await findReplied(ctx, inbox, cutoff);
   await clearReplied(ctx, replied);
   if (stopped(ctx)) return;
+
+  // After clearing, so a push waiting for 7:30 for mail answered since is never sent.
+  if (ctx.deps.push) {
+    try {
+      ctx.devices = await activePushDevices(admin, ctx.userId);
+    } catch (err) {
+      // Phones unknown this run: alerts go on the calendar, as before push.
+      fail(ctx, "push devices read failed", ctx.userId, err);
+    }
+  }
+  try {
+    await pushDueStep(ctx);
+  } catch (err) {
+    fail(ctx, "push sends failed", ctx.userId, err);
+  }
 
   let worthy: Worthy[] = [];
   for (const m of inbox) {
@@ -355,6 +400,8 @@ async function existingAlerts(ctx: Ctx, kinds: AssistantAlertKind[], ids: string
 /** No alert row yet, or a pending one that may be tried again now. */
 function alertWanted(ctx: Ctx, a: AlertRow | undefined): boolean {
   if (!a) return true;
+  // Push alerts are sent, retried and turned back into calendar ones by pushDueStep.
+  if (a.channel === "push") return false;
   if (a.status !== "pending" || a.attempts >= MAX_ALERT_ATTEMPTS) return false;
   return ctx.deps.now().getTime() - Date.parse(a.updated_at) >= RETRY_AFTER_MS;
 }
@@ -582,6 +629,7 @@ async function saveDraft(
  */
 async function raiseAlert(ctx: Ctx, kind: AssistantAlertKind, sourceId: string, existing: AlertRow | undefined, content: Content): Promise<void> {
   if (ctx.sentToday >= DAILY_ALERT_CAP || stopped(ctx)) return;
+  if (ctx.deps.push && ctx.devices.length) return raisePush(ctx, kind, sourceId, existing, content);
   const { admin, graph } = ctx.deps;
   const at = alertAt(ctx.deps.now());
   let row: AlertRow | undefined;
@@ -751,4 +799,135 @@ async function flagsAndReceipts(ctx: Ctx, startedAt: string): Promise<void> {
     done++;
     await raiseAlert(ctx, item.kind, item.id, prior, item.content);
   }
+}
+
+// ── Push ────────────────────────────────────────────────────────────────────
+
+const MINUTE_MS = 60 * 1000;
+const PUSH_DUE_BATCH = 50;
+
+/** Now in the day; at night, 7:30 the next morning (the calendar alerts' quiet hours). */
+export function pushAt(now: Date): Date {
+  const at = alertAt(now);
+  return at.getTime() - now.getTime() <= 5 * MINUTE_MS + 1000 ? now : at;
+}
+
+/** What a tap opens: the Outlook draft, a text to the person, Outlook for a notice, else the Assistant page. */
+function pushUrl(kind: AssistantAlertKind, content: Content): string | null {
+  if (content.draftWebLink) return content.draftWebLink;
+  if (content.textTo) {
+    const link = smsLink(content.textTo.phone, content.draftText ?? "");
+    if (link) return link;
+  }
+  if (kind === "notice") return "ms-outlook://";
+  return content.arUrl ?? null;
+}
+
+/**
+ * The push version of raiseAlert: one 'push' row with what to show and when,
+ * sent now in the day, at 7:30 by pushDueStep at night. A pending calendar
+ * row being tried again becomes a push row.
+ */
+async function raisePush(ctx: Ctx, kind: AssistantAlertKind, sourceId: string, existing: AlertRow | undefined, content: Content): Promise<void> {
+  const { admin } = ctx.deps;
+  const now = ctx.deps.now();
+  const at = pushAt(now);
+  const fields = {
+    channel: "push" as const,
+    alert_at: at.toISOString(),
+    push_title: noDashes(content.title).slice(0, 200),
+    push_body: noDashes(content.what).slice(0, 500),
+    push_url: pushUrl(kind, content),
+  };
+  let row: AlertRow | undefined;
+  try {
+    const { data, error } = existing
+      ? await admin
+          .from("assistant_alerts").update({ ...fields, attempts: 0 })
+          .eq("id", existing.id).eq("user_id", ctx.userId).eq("status", "pending").eq("attempts", existing.attempts)
+          .select(ALERT_COLUMNS)
+      : await admin
+          .from("assistant_alerts")
+          .upsert(
+            { user_id: ctx.userId, kind, source_id: sourceId, status: "pending", attempts: 0, ...fields },
+            { onConflict: "user_id,kind,source_id", ignoreDuplicates: true },
+          )
+          .select(ALERT_COLUMNS);
+    if (error) throw dbError("assistant_alerts push write", error);
+    row = (data as AlertRow[] | null)?.[0];
+  } catch (err) {
+    fail(ctx, "push row failed", sourceId, err);
+    return;
+  }
+  if (!row) return;
+  ctx.sentToday++;
+  if (at.getTime() <= now.getTime()) await sendPushRow(ctx, row);
+}
+
+/**
+ * Due push rows: sent, tried again two minutes after a failed try, or turned
+ * into calendar alerts when push is off, the user has no phone left, or three
+ * tries failed. Runs before the steps, so a row turned back is raised on the
+ * calendar by them (after the usual two-minute wait). Runs after replied
+ * mail is cleared.
+ */
+async function pushDueStep(ctx: Ctx): Promise<void> {
+  const { admin } = ctx.deps;
+  const now = ctx.deps.now();
+  const { data, error } = await admin
+    .from("assistant_alerts").select(ALERT_COLUMNS)
+    .eq("user_id", ctx.userId).eq("channel", "push").eq("status", "pending").lte("alert_at", now.toISOString())
+    .order("alert_at", { ascending: true }).limit(PUSH_DUE_BATCH);
+  if (error) throw dbError("assistant_alerts push due", error);
+  for (const row of (data ?? []) as AlertRow[]) {
+    if (stopped(ctx)) return;
+    if (!ctx.deps.push || !ctx.devices.length) {
+      await toCalendar(ctx, row);
+      continue;
+    }
+    if (row.attempts > 0 && now.getTime() - Date.parse(row.updated_at) < RETRY_AFTER_MS) continue;
+    await sendPushRow(ctx, row);
+  }
+}
+
+async function sendPushRow(ctx: Ctx, row: AlertRow): Promise<void> {
+  const { admin, push } = ctx.deps;
+  if (!push) return;
+  // Claim the try, so two runs never send the same row.
+  const { data, error } = await admin
+    .from("assistant_alerts").update({ attempts: row.attempts + 1 })
+    .eq("id", row.id).eq("user_id", ctx.userId).eq("status", "pending").eq("channel", "push").eq("attempts", row.attempts)
+    .select("id");
+  if (error) return fail(ctx, "push claim failed", row.id, dbError("assistant_alerts push claim", error));
+  if (!data?.length) return;
+
+  let outcome: Awaited<ReturnType<typeof sendPushToDevices>>;
+  try {
+    outcome = await sendPushToDevices(
+      { admin, key: push.key, post: push.post, now: ctx.deps.now },
+      ctx.devices,
+      { title: row.push_title ?? "Agent Runway", body: row.push_body ?? "", url: row.push_url ?? undefined, collapseId: row.id },
+    );
+  } catch (err) {
+    outcome = "retry";
+    fail(ctx, "push send failed", row.id, err);
+  }
+  if (outcome === "sent") {
+    const { data: done, error: doneError } = await admin
+      .from("assistant_alerts").update({ status: "sent" })
+      .eq("id", row.id).eq("user_id", ctx.userId).eq("status", "pending").select("id");
+    if (doneError) return fail(ctx, "push save failed", row.id, dbError("assistant_alerts push sent", doneError));
+    if (done?.length) ctx.out.alerts++;
+    return;
+  }
+  ctx.out.errors++;
+  if (outcome === "noDevices" || row.attempts + 1 >= MAX_ALERT_ATTEMPTS) await toCalendar(ctx, row);
+}
+
+/** Push can't take it: a pending calendar alert, raised by the steps like any other. */
+async function toCalendar(ctx: Ctx, row: AlertRow): Promise<void> {
+  const { error } = await ctx.deps.admin
+    .from("assistant_alerts").update({ channel: "calendar", attempts: 0 })
+    .eq("id", row.id).eq("user_id", ctx.userId).eq("status", "pending").eq("channel", "push");
+  if (error) fail(ctx, "push to calendar failed", row.id, dbError("assistant_alerts to calendar", error));
 }
