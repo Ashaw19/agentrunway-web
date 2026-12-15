@@ -27,7 +27,7 @@ import {
   likelyOtherAgentSide,
   workContactRoleLabel,
   workContactSearchFields,
-} from "@/lib/work-contacts";
+} from "@agent-runway/core/lib/work-contacts";
 import { EMPTY_PERSON, PersonFields, SELECT_CLASS, type PersonDraft } from "@/components/people/person-fields";
 
 export interface DealPeopleApi {

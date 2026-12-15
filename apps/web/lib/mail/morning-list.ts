@@ -21,7 +21,7 @@ import { assistantToolCallId, type AssistantWritePart } from "./assistant-writes
 import { displayName, receiptQuestionTitle } from "./reply-rules";
 import { emailLineItems, shortDay } from "./morning-list-lines";
 import { isOpenReceipt } from "./receipt-claim";
-import { TRUSTED_WORK_ROLES, workContactRoleLabel } from "@/lib/work-contacts";
+import { TRUSTED_WORK_ROLES, workContactRoleLabel } from "@agent-runway/core/lib/work-contacts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The list never reaches back further than this, however long ago Done was pressed. */

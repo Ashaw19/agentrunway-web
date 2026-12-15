@@ -2,7 +2,7 @@
 
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { WORK_CONTACT_ROLES, isClosingDateRole, isRealtorRole } from "@/lib/work-contacts";
+import { WORK_CONTACT_ROLES, isClosingDateRole, isRealtorRole } from "@agent-runway/core/lib/work-contacts";
 import type { WorkContactRole } from "@agent-runway/core/types/database";
 
 export type PersonDraft = {

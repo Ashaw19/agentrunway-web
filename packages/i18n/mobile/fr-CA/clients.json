@@ -241,5 +241,103 @@
       "text_reply": "Réponse texto",
       "web_form": "Formulaire web"
     }
+  },
+  "people": {
+    "title": "Mes collaborateurs",
+    "subtitle": "Courtiers, avocats, prêteurs et autres personnes avec qui vous travaillez. Ce ne sont pas des clients.",
+    "searchPlaceholder": "Nom, agence, courriel ou téléphone",
+    "filters": {
+      "all": "Tout le monde",
+      "realtors": "Courtiers",
+      "team": "Mon équipe",
+      "other_brokerages": "Autres agences"
+    },
+    "emptyTitle": "Personne pour l'instant",
+    "emptySubtitle": "Ajoutez les courtiers, avocats et prêteurs avec qui vous travaillez.",
+    "noMatch": "Aucun résultat.",
+    "fromAList": "Pour ajouter des courtiers à partir d'une liste, utilisez Mes collaborateurs sur agentrunway.ca.",
+    "add": "Ajouter quelqu'un",
+    "myTeam": "Mon équipe",
+    "roles": {
+      "co_op_agent": "Courtier immobilier",
+      "inspector": "Inspecteur",
+      "lender": "Prêteur",
+      "mortgage_broker": "Courtier hypothécaire",
+      "lawyer": "Avocat",
+      "brokerage_admin": "Administration de l'agence",
+      "transaction_coordinator": "Coordonnateur de transactions",
+      "appraiser": "Évaluateur",
+      "contractor": "Entrepreneur",
+      "other": "Autre"
+    },
+    "sides": {
+      "listing": "Courtier inscripteur",
+      "buyer": "Courtier de l'acheteur",
+      "notSet": "Côté non indiqué"
+    },
+    "dealSides": {
+      "buyer": "Acheteur",
+      "seller": "Vendeur",
+      "both": "Les deux côtés"
+    },
+    "statuses": {
+      "closed": "Conclue",
+      "pending": "En attente",
+      "fallen": "Annulée"
+    },
+    "fields": {
+      "name": "Nom",
+      "role": "Rôle",
+      "brokerage": "Agence",
+      "company": "Entreprise",
+      "cell": "Cellulaire",
+      "phone": "Téléphone",
+      "officePhone": "Téléphone du bureau",
+      "email": "Courriel",
+      "website": "Site Web",
+      "onMyTeam": "Dans mon équipe",
+      "onMyTeamHelp": "Dans votre équipe ou à votre agence",
+      "trusted": "Ses courriels peuvent changer les dates de clôture",
+      "notes": "Notes"
+    },
+    "actions": {
+      "call": "Appeler",
+      "text": "Texto",
+      "email": "Courriel",
+      "website": "Site Web",
+      "callOffice": "Bureau"
+    },
+    "newTitle": "Nouvelle personne",
+    "editTitle": "Modifier",
+    "edit": "Modifier",
+    "save": "Enregistrer",
+    "saving": "Enregistrement...",
+    "cancel": "Annuler",
+    "saved": "Enregistré.",
+    "deals": "Transactions",
+    "noDeals": "Sur aucune transaction pour l'instant.",
+    "yourSide": "Votre côté : {{side}}",
+    "onDeal": "Personnes sur cette transaction",
+    "nobodyOnDeal": "Personne pour l'instant.",
+    "addToDeal": "Ajouter quelqu'un",
+    "pickTitle": "Qui ajoutez-vous?",
+    "pickSearch": "Chercher parmi vos collaborateurs",
+    "newPerson": "Quelqu'un de nouveau",
+    "theirSide": "Son côté",
+    "addButton": "Ajouter à cette transaction",
+    "remove": "Retirer de cette transaction",
+    "removeConfirmTitle": "Retirer {{name}} de cette transaction?",
+    "removeConfirmBody": "La personne reste dans Mes collaborateurs.",
+    "loadDealFailed": "Impossible de charger les personnes sur cette transaction.",
+    "errors": {
+      "name": "Entrez un nom.",
+      "role": "Choisissez un rôle.",
+      "email": "Cette adresse courriel ne semble pas valide.",
+      "side": "Choisissez courtier inscripteur ou courtier de l'acheteur.",
+      "duplicate_email": "Vous avez déjà une personne avec cette adresse courriel.",
+      "already_on_deal": "Cette personne est déjà sur cette transaction.",
+      "not_found": "Personne ou transaction introuvable.",
+      "failed": "Ce n'est pas enregistré. Réessayez."
+    }
   }
 }

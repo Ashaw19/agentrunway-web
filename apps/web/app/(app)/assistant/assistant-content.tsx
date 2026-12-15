@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { MorningListCard } from "@/components/assistant/morning-list-card";
 import { APP_TIME_ZONE } from "@agent-runway/core/lib/local-date";
 import { docTypeLabel } from "@agent-runway/core/lib/deal-documents/checklist";
-import { workContactRoleLabel } from "@/lib/work-contacts";
+import { workContactRoleLabel } from "@agent-runway/core/lib/work-contacts";
 import type { ActionResult } from "@/lib/actions/deal-file-actions";
 import { dismissFlag, listMailReview, listOpenFlags } from "@/lib/actions/mail-review-actions";
 import {

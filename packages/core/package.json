@@ -23,6 +23,8 @@
     "./lib/deal-documents/checklist": "./lib/deal-documents/checklist.ts",
     "./lib/deal-documents/conditions": "./lib/deal-documents/conditions.ts",
     "./lib/deal-documents/deal-files": "./lib/deal-documents/deal-files.ts",
+    "./lib/work-contacts": "./lib/work-contacts.ts",
+    "./lib/work-contact-writers": "./lib/work-contact-writers.ts",
     "./lib/db-client": "./lib/db-client.ts",
     "./lib/capture/types": "./lib/capture/types.ts",
     "./lib/capture/dates": "./lib/capture/dates.ts",

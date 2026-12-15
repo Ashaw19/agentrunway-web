@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { WorkContact } from "@agent-runway/core/types/database";
-import { WORK_CONTACT_ROLES, findWorkContactMatch, isWorkContactRole } from "../work-contacts";
+import { WORK_CONTACT_ROLES, findWorkContactMatch, isWorkContactRole } from "@agent-runway/core/lib/work-contacts";
 
 function person(over: Partial<WorkContact>): WorkContact {
   return {

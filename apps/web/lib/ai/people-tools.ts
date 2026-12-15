@@ -25,7 +25,7 @@ import {
   isRealtorRole,
   workContactRoleLabel,
   workContactSearchFields,
-} from "@/lib/work-contacts";
+} from "@agent-runway/core/lib/work-contacts";
 
 export const PEOPLE_TOOL_NAMES = ["searchPeople", "savePerson", "addPersonToDeal"] as const;
 
