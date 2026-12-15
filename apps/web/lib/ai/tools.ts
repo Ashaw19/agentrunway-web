@@ -203,6 +203,7 @@ import {
   createStatementImportTools,
 } from "@/lib/ai/statement-import-tools";
 import { createAssistantTools, describeContactTrust } from "@/lib/ai/assistant-tools";
+import { createPeopleTools } from "@/lib/ai/people-tools";
 
 /**
  * The instants bounding the Atlantic days `first` to `last` (YYYY-MM-DD), for
@@ -462,6 +463,13 @@ export const APPROVAL_DESCRIPTIONS: Record<string, (args: Record<string, unknown
   // Never the model's words: describeApproval names the person from the database.
   answerContactTrust: (a) =>
     a.trust === true ? "Let this person update closing dates from their emails" : "Keep this person's emailed closing-date changes as notes only",
+  // People I work with (lib/ai/people-tools.ts)
+  savePerson: (a) =>
+    a.id
+      ? `Update ${a.name ?? "this person"} in People I work with`
+      : `Add ${a.name ?? "someone"} to People I work with${a.role === "co_op_agent" ? " as a realtor" : ""}${a.company ? ` (${a.company})` : ""}`,
+  addPersonToDeal: (a) =>
+    `Put this person on the deal${a.agentSide === "listing" ? " as the listing agent" : a.agentSide === "buyer" ? " as the buyer's agent" : ""}`,
   // Statement imports
   ...STATEMENT_IMPORT_APPROVAL_DESCRIPTIONS,
 };
@@ -4826,6 +4834,8 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
     ...createStatementImportTools(supabase, userId),
     // The email assistant's morning list (lib/ai/assistant-tools.ts).
     ...createAssistantTools(supabase, userId),
+    // People I work with: realtors, lawyers, lenders (lib/ai/people-tools.ts).
+    ...createPeopleTools(supabase, userId),
 
   };
 }
@@ -5014,6 +5024,10 @@ export function createPersonaAgentTools(
     // Who may update closing dates by email (the morning list's contact questions).
     getMorningList: all.getMorningList,
     answerContactTrust: all.answerContactTrust,
+    // People I work with (realtors, lawyers, lenders): find, save, put on a deal.
+    searchPeople: all.searchPeople,
+    savePerson: all.savePerson,
+    addPersonToDeal: all.addPersonToDeal,
     // Reads
     searchClients: all.searchClients,
     searchClientsByFilter: all.searchClientsByFilter,

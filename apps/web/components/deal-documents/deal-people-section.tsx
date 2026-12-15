@@ -3,7 +3,9 @@
 /**
  * "People on this deal": who is on the deal and in what role, add someone
  * already saved (search) or a new person, take someone off. Taking someone off
- * only removes the link; the person stays in People I work with.
+ * only removes the link; the person stays in People I work with. A realtor is
+ * the listing agent or the buyer's agent on the deal, guessed from Andrew's
+ * side and changeable on the row.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -11,13 +13,21 @@ import { Loader2, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import type { DealParty, WorkContact, WorkContactRole } from "@agent-runway/core/types/database";
+import type { AgentSide, DealParty, WorkContact, WorkContactRole } from "@agent-runway/core/types/database";
 import type { ActionResult } from "@/lib/actions/deal-file-actions";
 import type {
   WorkContactInput,
   WorkContactWithCount,
 } from "@/lib/actions/work-contact-actions";
-import { WORK_CONTACT_ROLES, workContactRoleLabel } from "@/lib/work-contacts";
+import {
+  AGENT_SIDES,
+  WORK_CONTACT_ROLES,
+  dealRoleLabel,
+  isRealtorRole,
+  likelyOtherAgentSide,
+  workContactRoleLabel,
+  workContactSearchFields,
+} from "@/lib/work-contacts";
 import { EMPTY_PERSON, PersonFields, SELECT_CLASS, type PersonDraft } from "@/components/people/person-fields";
 
 export interface DealPeopleApi {
@@ -30,8 +40,44 @@ export interface DealPeopleApi {
     dealFileId: string,
     workContactId: string,
     role: WorkContactRole,
+    agentSide?: AgentSide | null,
   ) => Promise<ActionResult<{ partyId: string }>>;
   removeDealParty: (id: string) => Promise<ActionResult>;
+  updateDealPartySide: (id: string, agentSide: AgentSide | null) => Promise<ActionResult>;
+}
+
+/** The side select's value: a side, or "" for not known. */
+function sideValue(side: AgentSide | null | undefined): AgentSide | "" {
+  return side ?? "";
+}
+
+function SideSelect({
+  value,
+  onChange,
+  disabled,
+  label,
+  className,
+}: {
+  value: AgentSide | "";
+  onChange: (next: AgentSide | null) => void;
+  disabled?: boolean;
+  label: string;
+  className?: string;
+}) {
+  return (
+    <select
+      aria-label={label}
+      className={cn(SELECT_CLASS, className)}
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onChange((e.target.value || null) as AgentSide | null)}
+    >
+      <option value="">Side not set</option>
+      {AGENT_SIDES.map((s) => (
+        <option key={s.id} value={s.id}>{s.label}</option>
+      ))}
+    </select>
+  );
 }
 
 type Party = DealParty & { work_contact: WorkContact | null };
@@ -40,18 +86,23 @@ export function DealPeopleSection({
   api,
   dealFileId,
   parties,
+  dealSide,
   onChanged,
 }: {
   api: DealPeopleApi;
   dealFileId: string;
   parties: Party[];
+  /** Andrew's side of the deal; the other realtor's side is guessed from it. */
+  dealSide?: "buyer" | "seller" | "both";
   onChanged: () => Promise<void>;
 }) {
+  const guessedSide = likelyOtherAgentSide(dealSide);
   const [adding, setAdding] = useState(false);
   const [mode, setMode] = useState<"existing" | "new">("existing");
   const [contacts, setContacts] = useState<WorkContactWithCount[] | null>(null);
   const [query, setQuery] = useState("");
   const [dealRole, setDealRole] = useState<WorkContactRole | "">("");
+  const [agentSide, setAgentSide] = useState<AgentSide | "">(sideValue(guessedSide));
   const [draft, setDraft] = useState<PersonDraft>(EMPTY_PERSON);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,7 +121,7 @@ export function DealPeopleSection({
   const matches = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return (contacts ?? [])
-      .filter((c) => !needle || [c.name, c.company, c.email].some((f) => (f ?? "").toLowerCase().includes(needle)))
+      .filter((c) => !needle || workContactSearchFields(c).some((f) => (f ?? "").toLowerCase().includes(needle)))
       .slice(0, 20);
   }, [contacts, query]);
 
@@ -78,12 +129,13 @@ export function DealPeopleSection({
     setAdding(false);
     setQuery("");
     setDealRole("");
+    setAgentSide(sideValue(guessedSide));
     setDraft(EMPTY_PERSON);
     setError(null);
   }
 
   async function link(contactId: string, role: WorkContactRole) {
-    const res = await api.addDealParty(dealFileId, contactId, role);
+    const res = await api.addDealParty(dealFileId, contactId, role, isRealtorRole(role) ? agentSide || null : null);
     if (!res.ok) {
       setError(res.error);
       return false;
@@ -112,6 +164,15 @@ export function DealPeopleSection({
       await onChanged();
       close();
     }
+    setBusy(false);
+  }
+
+  async function changeSide(id: string, side: AgentSide | null) {
+    setBusy(true);
+    setError(null);
+    const res = await api.updateDealPartySide(id, side);
+    if (!res.ok) setError(res.error);
+    await onChanged();
     setBusy(false);
   }
 
@@ -148,11 +209,21 @@ export function DealPeopleSection({
                   {p.work_contact?.name ?? "Unknown person"}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  {workContactRoleLabel(p.role)}
+                  {dealRoleLabel(p.role, p.agent_side)}
                   {p.work_contact?.company ? ` · ${p.work_contact.company}` : ""}
                   {p.work_contact?.email ? ` · ${p.work_contact.email}` : ""}
                   {p.work_contact?.phone ? ` · ${p.work_contact.phone}` : ""}
+                  {p.work_contact?.office_phone ? ` · Office ${p.work_contact.office_phone}` : ""}
                 </p>
+                {isRealtorRole(p.role) && (
+                  <SideSelect
+                    label={`${p.work_contact?.name ?? "Realtor"}'s side on this deal`}
+                    className="mt-1.5 h-8 w-44"
+                    value={sideValue(p.agent_side)}
+                    disabled={busy}
+                    onChange={(side) => void changeSide(p.id, side)}
+                  />
+                )}
               </div>
               <Button size="sm" variant="ghost" className="h-8 shrink-0" disabled={busy} onClick={() => remove(p.id)}>
                 Take off deal
@@ -204,6 +275,15 @@ export function DealPeopleSection({
                     ))}
                   </select>
                 </label>
+                <label className="text-xs text-muted-foreground sm:col-span-2">
+                  If they&apos;re a realtor, their side on this deal
+                  <SideSelect
+                    label="A realtor's side on this deal"
+                    className="mt-1 sm:w-56"
+                    value={agentSide}
+                    onChange={(side) => setAgentSide(side ?? "")}
+                  />
+                </label>
               </div>
               {!contacts && !error && (
                 <p className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -232,6 +312,18 @@ export function DealPeopleSection({
           ) : (
             <div className="space-y-2">
               <PersonFields value={draft} onChange={setDraft} disabled={busy} />
+              {isRealtorRole(draft.role) && (
+                <label className="block text-xs text-muted-foreground">
+                  Their side on this deal
+                  <SideSelect
+                    label="Their side on this deal"
+                    className="mt-1 sm:w-56"
+                    value={agentSide}
+                    disabled={busy}
+                    onChange={(side) => setAgentSide(side ?? "")}
+                  />
+                </label>
+              )}
               <Button size="sm" disabled={busy || !draft.name.trim()} onClick={addNew}>
                 {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
                 Save and add to deal

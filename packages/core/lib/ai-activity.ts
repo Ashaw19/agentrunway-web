@@ -687,6 +687,8 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
   getMorningList: "Read the morning list",
   answerReceiptQuestion: "Answered a receipt question",
   answerContactTrust: "Answered who may update closing dates",
+  savePerson: "Saved someone in People I work with",
+  addPersonToDeal: "Put someone on a deal",
   dismissAssistantNote: "Dismissed a morning list note",
   markMorningListDone: "Marked the morning list done",
   getFiledReceipts: "Read the receipt files",

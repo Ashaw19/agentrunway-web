@@ -80,7 +80,7 @@ export function factKindLabel(kind: string): string {
 
 const SENDER_ROLE_LABELS: Record<string, string> = {
   client: "Client",
-  co_op_agent: "Other agent",
+  co_op_agent: "Realtor",
   lawyer: "Lawyer",
   lender: "Lender",
   mortgage_broker: "Mortgage broker",

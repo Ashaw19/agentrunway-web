@@ -2,14 +2,24 @@
 // and checks only (no server or browser APIs), so it is testable and the email
 // pipeline can reuse findWorkContactMatch later.
 
-import type { WorkContact, WorkContactRole } from "@agent-runway/core/types/database";
+import type { AgentSide, WorkContact, WorkContactRole } from "@agent-runway/core/types/database";
+
+/**
+ * Other realtors. The id stays 'co_op_agent' (the email assistant, the trust
+ * rules and saved rows use it); everywhere Andrew reads it, it is "Realtor".
+ */
+export const REALTOR_ROLE: WorkContactRole = "co_op_agent";
+
+export function isRealtorRole(role: string | null | undefined): boolean {
+  return role === REALTOR_ROLE;
+}
 
 export const WORK_CONTACT_ROLES: { id: WorkContactRole; label: string }[] = [
+  { id: "co_op_agent", label: "Realtor" },
   { id: "inspector", label: "Inspector" },
   { id: "lender", label: "Lender" },
   { id: "mortgage_broker", label: "Mortgage broker" },
   { id: "lawyer", label: "Lawyer" },
-  { id: "co_op_agent", label: "Other agent" },
   { id: "brokerage_admin", label: "Brokerage admin" },
   { id: "transaction_coordinator", label: "Transaction coordinator" },
   { id: "appraiser", label: "Appraiser" },
@@ -25,6 +35,42 @@ export function isWorkContactRole(value: unknown): value is WorkContactRole {
 
 export function workContactRoleLabel(role: string): string {
   return WORK_CONTACT_ROLES.find((r) => r.id === role)?.label ?? "Other";
+}
+
+export const AGENT_SIDES: { id: AgentSide; label: string }[] = [
+  { id: "listing", label: "Listing agent" },
+  { id: "buyer", label: "Buyer's agent" },
+];
+
+export function isAgentSide(value: unknown): value is AgentSide {
+  return value === "listing" || value === "buyer";
+}
+
+/**
+ * The role a person has on one deal: "Listing agent" or "Buyer's agent" for a
+ * realtor whose side is known, otherwise their role's own label.
+ */
+export function dealRoleLabel(role: string, agentSide: string | null | undefined): string {
+  if (isRealtorRole(role) && isAgentSide(agentSide)) {
+    return AGENT_SIDES.find((s) => s.id === agentSide)!.label;
+  }
+  return workContactRoleLabel(role);
+}
+
+/**
+ * The side the other realtor is usually on, from Andrew's side of the deal:
+ * he works for the buyer, so they list it; he lists it, so they bring the
+ * buyer. Null when he is on both sides or the side is not known.
+ */
+export function likelyOtherAgentSide(dealSide: string | null | undefined): AgentSide | null {
+  if (dealSide === "buyer") return "listing";
+  if (dealSide === "seller") return "buyer";
+  return null;
+}
+
+/** The text fields a search over saved people looks in. */
+export function workContactSearchFields(c: Pick<WorkContact, "name" | "company" | "email" | "phone"> & { office_phone?: string | null }): (string | null)[] {
+  return [c.name, c.company, c.email, c.phone, c.office_phone ?? null];
 }
 
 /**

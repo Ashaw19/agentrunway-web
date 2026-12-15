@@ -2,7 +2,7 @@
 
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { WORK_CONTACT_ROLES, isClosingDateRole } from "@/lib/work-contacts";
+import { WORK_CONTACT_ROLES, isClosingDateRole, isRealtorRole } from "@/lib/work-contacts";
 import type { WorkContactRole } from "@agent-runway/core/types/database";
 
 export type PersonDraft = {
@@ -10,7 +10,12 @@ export type PersonDraft = {
   role: WorkContactRole;
   company: string;
   email: string;
+  /** A realtor's cell; anyone else's phone. */
   phone: string;
+  officePhone: string;
+  website: string;
+  /** A realtor on Andrew's own team or brokerage. */
+  onMyTeam: boolean;
   notes: string;
   /**
    * Their emails may change a closing date (work_contacts.confirmed_at).
@@ -25,9 +30,15 @@ export const EMPTY_PERSON: PersonDraft = {
   company: "",
   email: "",
   phone: "",
+  officePhone: "",
+  website: "",
+  onMyTeam: false,
   notes: "",
   trusted: true,
 };
+
+/** A blank form for a new realtor. */
+export const EMPTY_REALTOR: PersonDraft = { ...EMPTY_PERSON, role: "co_op_agent" };
 
 export const SELECT_CLASS =
   "h-9 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground";
@@ -47,6 +58,7 @@ export function PersonFields({
   trustUnanswered?: boolean;
 }) {
   const set = <K extends keyof PersonDraft>(k: K, v: PersonDraft[K]) => onChange({ ...value, [k]: v });
+  const realtor = isRealtorRole(value.role);
   return (
     <div className="grid gap-2 sm:grid-cols-2">
       <label className="text-xs text-muted-foreground">
@@ -67,7 +79,7 @@ export function PersonFields({
         </select>
       </label>
       <label className="text-xs text-muted-foreground">
-        Company
+        {realtor ? "Brokerage" : "Company"}
         <Input className="mt-1" value={value.company} disabled={disabled} maxLength={200} onChange={(e) => set("company", e.target.value)} />
       </label>
       <label className="text-xs text-muted-foreground">
@@ -75,9 +87,31 @@ export function PersonFields({
         <Input className="mt-1" type="email" value={value.email} disabled={disabled} maxLength={200} onChange={(e) => set("email", e.target.value)} />
       </label>
       <label className="text-xs text-muted-foreground">
-        Phone
+        {realtor ? "Cell" : "Phone"}
         <Input className="mt-1" type="tel" value={value.phone} disabled={disabled} maxLength={60} onChange={(e) => set("phone", e.target.value)} />
       </label>
+      {realtor && (
+        <>
+          <label className="text-xs text-muted-foreground">
+            Office phone
+            <Input className="mt-1" type="tel" value={value.officePhone} disabled={disabled} maxLength={60} onChange={(e) => set("officePhone", e.target.value)} />
+          </label>
+          <label className="text-xs text-muted-foreground">
+            Website
+            <Input className="mt-1" type="url" value={value.website} disabled={disabled} maxLength={200} placeholder="www." onChange={(e) => set("website", e.target.value)} />
+          </label>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
+            <input
+              type="checkbox"
+              className="h-4 w-4"
+              checked={value.onMyTeam}
+              disabled={disabled}
+              onChange={(e) => set("onMyTeam", e.target.checked)}
+            />
+            On my team
+          </label>
+        </>
+      )}
       {isClosingDateRole(value.role) && (
         <label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
           <input
