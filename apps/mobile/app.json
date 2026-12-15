@@ -13,6 +13,9 @@
       "infoPlist": {
         "NSCameraUsageDescription": "Agent Runway needs camera access to scan receipts for expense tracking.",
         "NSPhotoLibraryUsageDescription": "Agent Runway needs photo library access to upload receipt images."
+      },
+      "config": {
+        "usesNonExemptEncryption": false
       }
     },
     "android": {
