@@ -34,6 +34,7 @@ import {
   listWorkContacts,
   removeDealParty,
   saveWorkContact,
+  updateDealPartySide,
 } from "@/lib/actions/work-contact-actions";
 import {
   getDealFile,
@@ -151,6 +152,7 @@ const realApi: DealDocumentsApi = {
   saveWorkContact,
   addDealParty,
   removeDealParty,
+  updateDealPartySide,
 };
 
 export interface MoveTarget {
@@ -530,6 +532,7 @@ export function DealDocumentsSheet({
                 api={api}
                 dealFileId={view.file.id}
                 parties={view.parties}
+                dealSide={view.dealSide}
                 onChanged={load}
               />
 

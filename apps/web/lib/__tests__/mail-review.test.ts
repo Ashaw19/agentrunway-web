@@ -39,7 +39,7 @@ describe("kind and role labels", () => {
   it("uses plain words", () => {
     expect(factKindLabel("closing_date")).toBe("Closing date");
     expect(factKindLabel("nope")).toBe("Other");
-    expect(senderRoleLabel("co_op_agent")).toBe("Other agent");
+    expect(senderRoleLabel("co_op_agent")).toBe("Realtor");
     expect(senderRoleLabel("nope")).toBe("Other");
   });
 });

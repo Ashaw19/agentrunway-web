@@ -122,7 +122,7 @@ describe("emailLines", () => {
       "Added Ida Inspector (Inspector) to your contacts",
     ]);
     expect(emailLines(actions(w("g4:people", "deal_parties", after({ id: "p4", work_contact_id: "wc4", role: "co_op_agent" }))), none)).toEqual([
-      "Linked someone (Other agent)",
+      "Linked someone (Realtor)",
     ]);
   });
 

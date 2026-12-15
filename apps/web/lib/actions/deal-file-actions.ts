@@ -56,6 +56,8 @@ export type DealFileView = {
   file: DealFile;
   documents: DealDocument[];
   parties: (DealParty & { work_contact: WorkContact | null })[];
+  /** Andrew's side of the deal, so the other realtor's side can be guessed. */
+  dealSide: "buyer" | "seller" | "both";
   checklist: ReturnType<typeof checklistStatus>;
   /**
    * True once the conditions are in: a co-signed Agreement of Purchase and
@@ -153,6 +155,7 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
       file,
       documents,
       parties: (parties.data ?? []) as DealFileView["parties"],
+      dealSide: side,
       checklist: checklistStatus(items, docTypes, file.not_needed ?? []),
       apsRead,
       governing,

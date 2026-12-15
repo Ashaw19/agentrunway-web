@@ -19,7 +19,7 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-// Cockpit-only typography (scoped via font-[var(...)] on the cockpit shell;
+// Cockpit-only typography (scoped by a font variable on the cockpit shell;
 // customer-facing pages still default to Geist).
 const interTight = Inter_Tight({
   variable: "--font-cockpit-body",

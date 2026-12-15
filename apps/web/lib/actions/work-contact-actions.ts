@@ -12,8 +12,9 @@
 
 import { createClient } from "@/lib/supabase/server";
 import type { DealRef } from "@agent-runway/core/lib/deal-documents/deal-files";
-import type { WorkContact, WorkContactRole } from "@agent-runway/core/types/database";
-import { isWorkContactRole } from "@/lib/work-contacts";
+import type { AgentSide, WorkContact, WorkContactRole } from "@agent-runway/core/types/database";
+import { isAgentSide, isRealtorRole, isWorkContactRole, REALTOR_ROLE, workContactSearchFields } from "@/lib/work-contacts";
+import { cleanRealtorRow, MAX_IMPORT_ROWS, planRealtorImport, type RealtorRow, type SkippedRealtor } from "@/lib/realtor-import";
 import type { ActionResult } from "@/lib/actions/deal-file-actions";
 
 export type WorkContactWithCount = WorkContact & { dealCount: number };
@@ -25,6 +26,10 @@ export type WorkContactInput = {
   company?: string | null;
   email?: string | null;
   phone?: string | null;
+  officePhone?: string | null;
+  website?: string | null;
+  /** A teammate on Andrew's own team or brokerage (realtors). */
+  onMyTeam?: boolean;
   notes?: string | null;
   /**
    * Their emails may change a closing date. A new person is trusted unless
@@ -36,6 +41,7 @@ export type WorkContactInput = {
 export type WorkContactDeal = {
   partyId: string;
   role: WorkContactRole;
+  agentSide: AgentSide | null;
   address: string;
   side: "buyer" | "seller" | "both";
   /** "stage" for a pipeline deal, "status" for a transaction. */
@@ -92,7 +98,7 @@ export async function listWorkContacts(
     const contacts = ((people.data ?? []) as WorkContact[])
       .filter((c) =>
         !needle ||
-        [c.name, c.company, c.email, c.phone].some((f) => (f ?? "").toLowerCase().includes(needle)),
+        workContactSearchFields(c).some((f) => (f ?? "").toLowerCase().includes(needle)),
       )
       .map((c) => ({ ...c, dealCount: dealsByPerson.get(c.id)?.size ?? 0 }));
     return { ok: true, contacts };
@@ -119,6 +125,13 @@ export async function saveWorkContact(input: WorkContactInput): Promise<ActionRe
       email,
       phone: clean(input.phone, 60),
       notes: clean(input.notes, MAX_NOTES),
+      // A caller that leaves these out (an older form) keeps what is saved.
+      ...(input.officePhone !== undefined || !input.id ? { office_phone: clean(input.officePhone, 60) } : {}),
+      ...(input.website !== undefined || !input.id ? { website: clean(input.website, MAX_TEXT) } : {}),
+      // Only a realtor is on a team; changing someone's role to another clears it.
+      ...(input.onMyTeam !== undefined || !input.id || !isRealtorRole(input.role)
+        ? { on_my_team: isRealtorRole(input.role) ? !!input.onMyTeam : false }
+        : {}),
     };
 
     const nowIso = new Date().toISOString();
@@ -186,11 +199,14 @@ export async function addDealParty(
   dealFileId: string,
   workContactId: string,
   role: WorkContactRole,
+  agentSide?: AgentSide | null,
 ): Promise<ActionResult<{ partyId: string }>> {
   try {
     const me = await signedInClient();
     if (!me) return NOT_SIGNED_IN;
     if (!isWorkContactRole(role)) return { ok: false, error: "Choose a role." };
+    if (agentSide != null && !isAgentSide(agentSide)) return { ok: false, error: "Choose listing agent or buyer's agent." };
+    const side = isRealtorRole(role) ? (agentSide ?? null) : null;
     // Both ends must be this user's own rows.
     const [file, person] = await Promise.all([
       me.supabase.from("deal_files").select("id").eq("id", dealFileId).eq("user_id", me.userId).maybeSingle(),
@@ -199,7 +215,7 @@ export async function addDealParty(
     if (!file.data || !person.data) return FAILED("add this person to the deal");
     const { data, error } = await me.supabase
       .from("deal_parties")
-      .insert({ user_id: me.userId, deal_file_id: dealFileId, work_contact_id: workContactId, role })
+      .insert({ user_id: me.userId, deal_file_id: dealFileId, work_contact_id: workContactId, role, agent_side: side })
       .select("id")
       .maybeSingle();
     if (error?.code === "23505") return { ok: false, error: "That person is already on this deal in that role." };
@@ -207,6 +223,101 @@ export async function addDealParty(
     return { ok: true, partyId: (data as { id: string }).id };
   } catch {
     return FAILED("add this person to the deal");
+  }
+}
+
+/** Sets which side a realtor is on for this deal: listing, buyer, or null (not known). */
+export async function updateDealPartySide(id: string, agentSide: AgentSide | null): Promise<ActionResult> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    if (agentSide !== null && !isAgentSide(agentSide)) return { ok: false, error: "Choose listing agent or buyer's agent." };
+    const { data, error } = await me.supabase
+      .from("deal_parties")
+      .update({ agent_side: agentSide })
+      .eq("id", id)
+      .eq("user_id", me.userId)
+      .eq("role", REALTOR_ROLE)
+      .select("id");
+    if (error || !data?.length) return FAILED("change their side on this deal");
+    return { ok: true };
+  } catch {
+    return FAILED("change their side on this deal");
+  }
+}
+
+export type RealtorImportResult = { added: number; skipped: SkippedRealtor[] };
+
+/**
+ * Saves a list of realtors from the People page's import. Each row is checked
+ * again here; anyone already saved (same email or same name) is skipped and
+ * never changed. Imported people are not asked about on the morning list:
+ * their emailed closing-date changes stay notes unless `trusted` is true.
+ */
+export async function importRealtors(
+  rows: (Partial<RealtorRow> & { line?: number })[],
+  options: { onMyTeam?: boolean; trusted?: boolean } = {},
+): Promise<ActionResult<RealtorImportResult>> {
+  try {
+    const me = await signedInClient();
+    if (!me) return NOT_SIGNED_IN;
+    if (!Array.isArray(rows) || rows.length === 0) return { ok: false, error: "There is no one in that list." };
+    if (rows.length > MAX_IMPORT_ROWS) return { ok: false, error: `Add up to ${MAX_IMPORT_ROWS} people at a time.` };
+
+    const clean: (RealtorRow & { line: number })[] = [];
+    const skipped: SkippedRealtor[] = [];
+    rows.forEach((r, i) => {
+      const line = typeof r?.line === "number" ? r.line : i + 1;
+      const out = cleanRealtorRow(r ?? {});
+      if (!out) skipped.push({ line, name: "", reason: "No name" });
+      else clean.push({ ...out.row, line });
+    });
+
+    const { data: existing, error: readError } = await me.supabase
+      .from("work_contacts")
+      .select("name, email")
+      .eq("user_id", me.userId);
+    if (readError) return FAILED("add these people");
+    const plan = planRealtorImport(clean, (existing ?? []) as { name: string; email: string | null }[]);
+    skipped.push(...plan.skipped);
+
+    const nowIso = new Date().toISOString();
+    const trust: { confirmed_at: string | null; trust_declined_at: string | null } = options.trusted
+      ? { confirmed_at: nowIso, trust_declined_at: null }
+      : { confirmed_at: null, trust_declined_at: nowIso };
+    const toRow = (r: RealtorRow) => ({
+      user_id: me.userId,
+      role: REALTOR_ROLE,
+      name: r.name,
+      company: r.brokerage,
+      email: r.email,
+      phone: r.cell,
+      office_phone: r.officePhone,
+      website: r.website,
+      on_my_team: !!options.onMyTeam,
+      ...trust,
+    });
+
+    let added = 0;
+    const CHUNK = 200;
+    for (let i = 0; i < plan.add.length; i += CHUNK) {
+      const chunk = plan.add.slice(i, i + CHUNK);
+      const { data, error } = await me.supabase.from("work_contacts").insert(chunk.map(toRow)).select("id");
+      if (!error) {
+        added += data?.length ?? 0;
+        continue;
+      }
+      // One row clashed (someone saved the same email meanwhile): save the rest one by one.
+      for (const r of chunk) {
+        const one = await me.supabase.from("work_contacts").insert(toRow(r)).select("id");
+        if (!one.error) added += 1;
+        else skipped.push({ line: r.line, name: r.name, reason: one.error.code === "23505" ? "Already saved" : "Could not save" });
+      }
+    }
+    skipped.sort((a, b) => a.line - b.line);
+    return { ok: true, added, skipped };
+  } catch {
+    return FAILED("add these people");
   }
 }
 
@@ -236,7 +347,7 @@ export async function dealsForWorkContact(id: string): Promise<ActionResult<{ de
 
     const parties = await supabase
       .from("deal_parties")
-      .select("id, role, deal_file:deal_files(id, pipeline_deal_id, transaction_id)")
+      .select("id, role, agent_side, deal_file:deal_files(id, pipeline_deal_id, transaction_id)")
       .eq("work_contact_id", id)
       .eq("user_id", userId);
     if (parties.error) return FAILED("load this person's deals");
@@ -244,6 +355,7 @@ export async function dealsForWorkContact(id: string): Promise<ActionResult<{ de
     type Row = {
       id: string;
       role: WorkContactRole;
+      agent_side: AgentSide | null;
       deal_file: { id: string; pipeline_deal_id: string | null; transaction_id: string | null } | null;
     };
     const rows = ((parties.data ?? []) as unknown as Row[]).filter((r) => r.deal_file);
@@ -270,9 +382,9 @@ export async function dealsForWorkContact(id: string): Promise<ActionResult<{ de
       const tx = f.transaction_id ? txById.get(f.transaction_id) : undefined;
       const pl = f.pipeline_deal_id ? plById.get(f.pipeline_deal_id) : undefined;
       if (tx) {
-        deals.push({ partyId: r.id, role: r.role, address: tx.address, side: tx.side, kind: "status", state: tx.status, ref: { transactionId: tx.id } });
+        deals.push({ partyId: r.id, role: r.role, agentSide: r.agent_side ?? null, address: tx.address, side: tx.side, kind: "status", state: tx.status, ref: { transactionId: tx.id } });
       } else if (pl) {
-        deals.push({ partyId: r.id, role: r.role, address: pl.address, side: pl.side, kind: "stage", state: pl.stage, ref: { pipelineDealId: pl.id } });
+        deals.push({ partyId: r.id, role: r.role, agentSide: r.agent_side ?? null, address: pl.address, side: pl.side, kind: "stage", state: pl.stage, ref: { pipelineDealId: pl.id } });
       }
     }
     return { ok: true, deals };

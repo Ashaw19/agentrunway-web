@@ -13,6 +13,9 @@ function person(over: Partial<WorkContact>): WorkContact {
     company: null,
     email: null,
     phone: null,
+    office_phone: null,
+    website: null,
+    on_my_team: false,
     notes: null,
     confirmed_at: null,
     trust_declined_at: null,
@@ -54,7 +57,7 @@ describe("findWorkContactMatch", () => {
 describe("WORK_CONTACT_ROLES", () => {
   it("has the labels in the brief", () => {
     expect(WORK_CONTACT_ROLES.map((r) => r.label)).toEqual([
-      "Inspector", "Lender", "Mortgage broker", "Lawyer", "Other agent",
+      "Realtor", "Inspector", "Lender", "Mortgage broker", "Lawyer",
       "Brokerage admin", "Transaction coordinator", "Appraiser", "Contractor", "Other",
     ]);
   });

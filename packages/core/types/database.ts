@@ -2482,6 +2482,9 @@ export type WorkContactRole =
   | "contractor"
   | "other";
 
+/** Which side a realtor is on for one deal (deal_parties.agent_side). */
+export type AgentSide = "listing" | "buyer";
+
 export interface DealFile {
   id:                string;
   user_id:           string;
@@ -2565,7 +2568,13 @@ export interface WorkContact {
   company:     string | null;
   /** Unique per account, case-insensitive, when set. */
   email:       string | null;
+  /** For a realtor: their cell. */
   phone:       string | null;
+  /** Their brokerage or office line (00215). */
+  office_phone: string | null;
+  website:     string | null;
+  /** A teammate on Andrew's own team or brokerage (00215). */
+  on_my_team:  boolean;
   notes:       string | null;
   /** Andrew trusts this person's emails to change a closing date (00210). */
   confirmed_at:      string | null;
@@ -2581,6 +2590,8 @@ export interface DealParty {
   deal_file_id:     string;
   work_contact_id:  string;
   role:             WorkContactRole;
+  /** A realtor (co_op_agent) on this deal: the listing agent or the buyer's agent (00215). */
+  agent_side:       AgentSide | null;
   created_at:       string;
   updated_at:       string;
 }
