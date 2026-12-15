@@ -39,6 +39,7 @@ import { sendConditionAlerts } from "@/lib/deals/condition-alerts";
 import { createAlert, deleteAlert } from "@/lib/microsoft/alert-calendar";
 import { createReplyDraft, findDraftInConversation } from "@/lib/microsoft/mail-client";
 import { runDraftsAndAlerts } from "@/lib/mail/drafts-alerts";
+import { apnsKeyFromEnv } from "@/lib/push/apns";
 import { fileMissingReceipts } from "@/lib/mail/receipt-catchup";
 import { draftsAlertsAllFailed, draftsAlertsNote } from "@/lib/mail/drafts-alerts-note";
 import { mailSyncOutcome, runMailSync, supabaseMailSyncDb, type MailSyncConnection } from "@/lib/mail/sync";
@@ -159,6 +160,10 @@ export async function POST(req: NextRequest) {
           now: () => new Date(),
           tokenForUser,
           graph: { createReplyDraft, findDraftInConversation, createAlert, deleteAlert },
+          push: (() => {
+            const key = apnsKeyFromEnv();
+            return key ? { key } : null;
+          })(),
         },
         { deadlineMs },
       );

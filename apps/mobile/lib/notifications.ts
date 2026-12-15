@@ -1,15 +1,13 @@
 /**
  * Push Notification Setup — Agent Runway Mobile
  *
- * Handles permission requests, token registration with Supabase,
- * and notification channel configuration.
- * Uses Expo Notifications for native iOS/Android push.
+ * Handles permission requests and registering this iPhone with the
+ * server for push (sent straight to Apple), plus the test notification.
  */
 
 import { Platform } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as Device from "expo-device";
-import Constants from "expo-constants";
 import { supabase } from "./supabase";
 
 // ── Notification Behavior ───────────────────────────────────────────────────
@@ -24,141 +22,101 @@ Notifications.setNotificationHandler({
   }),
 });
 
-// ── Android Channel ──────────────────────────────────────────────────────────
+// ── Token Registration ──────────────────────────────────────────────────────
+//
+// The phone's own Apple push token goes to the server (/api/push/devices),
+// which sends straight to Apple. No Expo push service (that needs an Expo
+// account). The server owns the push_tokens table; the phone never writes it.
 
-async function setupAndroidChannel() {
-  if (Platform.OS === "android") {
-    await Notifications.setNotificationChannelAsync("default", {
-      name: "Agent Runway",
-      importance: Notifications.AndroidImportance.HIGH,
-      vibrationPattern: [0, 250, 250, 250],
-      lightColor: "#3B5EF6",
-      sound: "default",
-    });
+const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "https://agentrunway.ca";
 
-    await Notifications.setNotificationChannelAsync("morning-briefing", {
-      name: "Morning Briefing",
-      importance: Notifications.AndroidImportance.HIGH,
-      description: "Daily summary of your tasks, follow-ups, and pipeline",
-      sound: "default",
-    });
+async function accessToken(): Promise<string | null> {
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token ?? null;
+}
 
-    await Notifications.setNotificationChannelAsync("deal-alerts", {
-      name: "Deal Alerts",
-      importance: Notifications.AndroidImportance.MAX,
-      description: "Hot lead alerts and deal milestone notifications",
-      sound: "default",
-    });
+/** This phone's Apple push token, or null (no permission asked here). */
+async function deviceToken(): Promise<string | null> {
+  if (Platform.OS !== "ios" || !Device.isDevice) return null;
+  try {
+    const t = await Notifications.getDevicePushTokenAsync();
+    return typeof t.data === "string" ? t.data : null;
+  } catch {
+    return null;
   }
 }
 
-// ── Token Registration ──────────────────────────────────────────────────────
-
+/**
+ * Ask for permission if needed, then tell the server this phone takes push.
+ * Returns the token, or null when there is no permission, no device token, or
+ * the server didn't take it. Safe to call on every launch.
+ */
 export async function registerForPushNotifications(): Promise<string | null> {
-  // Push notifications require a physical device
-  if (!Device.isDevice) {
-    console.log("Push notifications require a physical device");
-    return null;
-  }
+  if (Platform.OS !== "ios" || !Device.isDevice) return null;
 
-  // Web doesn't use Expo push tokens
-  if (Platform.OS === "web") {
-    return null;
-  }
-
-  await setupAndroidChannel();
-
-  // Check existing permission
-  const { status: existingStatus } =
-    await Notifications.getPermissionsAsync();
+  const { status: existingStatus } = await Notifications.getPermissionsAsync();
   let finalStatus = existingStatus;
-
-  // Request if not granted
   if (existingStatus !== "granted") {
     const { status } = await Notifications.requestPermissionsAsync();
     finalStatus = status;
   }
+  if (finalStatus !== "granted") return null;
 
-  if (finalStatus !== "granted") {
-    console.log("Push notification permission not granted");
-    return null;
-  }
-
-  // Get Expo push token
+  const token = await deviceToken();
+  const auth = await accessToken();
+  if (!token || !auth) return null;
   try {
-    const projectId =
-      Constants.expoConfig?.extra?.eas?.projectId ??
-      Constants.easConfig?.projectId;
-
-    const tokenResponse = await Notifications.getExpoPushTokenAsync({
-      projectId,
+    const res = await fetch(`${API_URL}/api/push/devices`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth}` },
+      body: JSON.stringify({ token, deviceName: Device.deviceName ?? null }),
     });
-    const token = tokenResponse.data;
-
-    // Register token with Supabase
-    await saveTokenToSupabase(token);
-
-    return token;
-  } catch (error) {
-    console.error("Error getting push token:", error);
+    return res.ok ? token : null;
+  } catch {
     return null;
   }
 }
 
-// ── Save Token to Supabase ──────────────────────────────────────────────────
-
-async function saveTokenToSupabase(token: string) {
+/** Signing out: stop this phone getting the account's notifications. Never throws. */
+export async function unregisterPushToken(): Promise<void> {
   try {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) return;
-
-    // Upsert — one token per user per device
-    await supabase.from("push_tokens").upsert(
-      {
-        user_id: user.id,
-        expo_push_token: token,
-        device_name: Device.deviceName ?? `${Platform.OS} device`,
-        platform: Platform.OS,
-        updated_at: new Date().toISOString(),
-      },
-      {
-        onConflict: "user_id,expo_push_token",
-      }
-    );
-  } catch (error) {
-    console.error("Error saving push token:", error);
+    const token = await deviceToken();
+    const auth = await accessToken();
+    if (!token || !auth) return;
+    await fetch(`${API_URL}/api/push/devices`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth}` },
+      body: JSON.stringify({ token }),
+    });
+  } catch {
+    // Signed out anyway; the server switches the phone off when Apple says it's gone.
   }
 }
 
-// ── Remove Token ────────────────────────────────────────────────────────────
+export type TestPushResult = "sent" | "not_configured" | "no_phone" | "not_delivered" | "failed";
 
-export async function unregisterPushToken() {
+/** One test notification from the server to this account's phones. */
+export async function sendTestPush(): Promise<TestPushResult> {
+  const auth = await accessToken();
+  if (!auth) return "failed";
   try {
-    if (Platform.OS === "web" || !Device.isDevice) return;
-
-    const projectId =
-      Constants.expoConfig?.extra?.eas?.projectId ??
-      Constants.easConfig?.projectId;
-
-    const tokenResponse = await Notifications.getExpoPushTokenAsync({
-      projectId,
+    const res = await fetch(`${API_URL}/api/push/test`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${auth}` },
     });
-
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) return;
-
-    await supabase
-      .from("push_tokens")
-      .delete()
-      .eq("user_id", user.id)
-      .eq("expo_push_token", tokenResponse.data);
-  } catch (error) {
-    console.error("Error removing push token:", error);
+    if (res.ok) return "sent";
+    const body = (await res.json().catch(() => null)) as { reason?: string } | null;
+    const reason = body?.reason;
+    return reason === "not_configured" || reason === "no_phone" || reason === "not_delivered" ? reason : "failed";
+  } catch {
+    return "failed";
   }
+}
+
+/** The link a tapped notification carries (the server puts it in data.url). */
+export function notificationUrl(response: Notifications.NotificationResponse | null): string | null {
+  const url = response?.notification.request.content.data?.url;
+  return typeof url === "string" && url ? url : null;
 }
 
 // ── Notification Preferences ────────────────────────────────────────────────

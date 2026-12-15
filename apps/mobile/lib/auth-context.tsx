@@ -108,6 +108,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const signOut = async () => {
+    // Before the session goes: the server needs it to switch this phone off.
+    await import("./notifications").then((m) => m.unregisterPushToken()).catch(() => undefined);
     await supabase.auth.signOut();
   };
 

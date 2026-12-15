@@ -159,7 +159,7 @@ const EXPORT_TABLES: readonly ExportTable[] = [
     table: "push_tokens",
     filename: "push-tokens.csv",
     description: "Mobile push notification device tokens (redacted)",
-    redactColumns: ["expo_push_token"],
+    redactColumns: ["expo_push_token", "apns_token"],
   },
   {
     table: "receipt_upload_tokens",

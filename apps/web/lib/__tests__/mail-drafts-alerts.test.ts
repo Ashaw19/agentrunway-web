@@ -1,8 +1,11 @@
 /** Reply drafts and phone alerts for new mail. Made-up data only; an in-memory fake admin client and a fake Graph. */
+import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ALERTS_START, runDraftsAndAlerts, type DraftsAlertsDeps } from "../mail/drafts-alerts";
+import { ALERTS_START, pushAt, runDraftsAndAlerts, type DraftsAlertsDeps } from "../mail/drafts-alerts";
+import { NOTICE_ONLY_SENDERS } from "../mail/notice-senders";
+import { resetApnsTokenCache } from "../push/apns";
 import { alertAt } from "../mail/reply-rules";
 import { validateUnderstanding, type MailUnderstanding, type MailUnderstandingRaw } from "../mail/understanding";
 
@@ -134,6 +137,7 @@ function fakeDb(seed: Record<string, Row[]>, clock: () => Date) {
       },
       gte: (k: string, v: unknown) => (tests.push((r) => r[k] != null && cmp(r[k], v) >= 0), q),
       lt: (k: string, v: unknown) => (tests.push((r) => r[k] != null && cmp(r[k], v) < 0), q),
+      lte: (k: string, v: unknown) => (tests.push((r) => r[k] != null && cmp(r[k], v) <= 0), q),
       order: (k: string, o?: { ascending?: boolean }) => ((order = { k, asc: o?.ascending !== false }), q),
       limit: (k: number) => ((max = k), q),
       maybeSingle: async () => {
@@ -201,7 +205,7 @@ function sent(over: Row = {}): Row {
   return mail({ id: "s1", graph_id: "gs1", folder: "sent", from_name: "Agent", from_address: "agent@example.test", understanding: null, applied_at: null, ...over });
 }
 
-function setup(seed: Record<string, Row[]> = {}, start = NOW) {
+function setup(seed: Record<string, Row[]> = {}, start = NOW, push: DraftsAlertsDeps["push"] = null) {
   let now = new Date(start);
   const clock = () => now;
   const db = fakeDb({ mail_sync_state: [{ user_id: USER, folder: "inbox", started_at: STARTED }], mail_messages: [], ...seed }, clock);
@@ -221,6 +225,7 @@ function setup(seed: Record<string, Row[]> = {}, start = NOW) {
     now: clock,
     tokenForUser: async () => token,
     graph: graph as never,
+    push,
   };
   return {
     db,
@@ -1370,5 +1375,155 @@ describe("runDraftsAndAlerts: safety", () => {
     expect(logged).toContain("401");
     expect(logged).not.toContain("Offer on 12 Elm");
     expect(logged).not.toContain("Pat");
+  });
+});
+
+describe("runDraftsAndAlerts: push to the phone", () => {
+  const TOKEN = "a".repeat(64);
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const key = { keyId: "KEY1234567", privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString() };
+  const phone = (over: Row = {}): Row => ({
+    id: "phone-1", user_id: USER, apns_token: TOKEN, apns_environment: "production", disabled_at: null, ...over,
+  });
+
+  /** A fake Apple: answers from the queue (200 when empty), records every call. */
+  function apple(answers: Array<{ status: number; body?: string }> = []) {
+    const calls: Array<{ origin: string; path: string; headers: Record<string, string>; body: unknown }> = [];
+    const post = vi.fn(async (origin: string, path: string, headers: Record<string, string>, body: string) => {
+      calls.push({ origin, path, headers, body: JSON.parse(body) });
+      const a = answers.shift() ?? { status: 200 };
+      return { status: a.status, body: a.body ?? "" };
+    });
+    return { post, calls };
+  }
+
+  beforeEach(() => resetApnsTokenCache());
+
+  it("with a phone registered, the alert is a push, not a calendar event", async () => {
+    const a = apple();
+    const s = setup({ mail_messages: [mail()], push_tokens: [phone()] }, NOW, { key, post: a.post });
+    const out = await s.run();
+
+    expect(out).toEqual({ drafts: 1, alerts: 1, cleared: 0, errors: 0 });
+    expect(s.graph.createAlert).not.toHaveBeenCalled();
+    expect(a.calls).toHaveLength(1);
+    expect(a.calls[0]!.origin).toBe("https://api.push.apple.com");
+    expect(a.calls[0]!.path).toBe(`/3/device/${TOKEN}`);
+    expect(a.calls[0]!.headers["apns-topic"]).toBe("com.agentrunway.app");
+    expect(a.calls[0]!.body).toEqual({
+      aps: { alert: { title: "Reply drafted for Pat Example", body: "Email from Pat Example: Offer on 12 Elm" }, sound: "default" },
+      body: { url: "https://outlook.example.test/draft-1" },
+    });
+    expect(s.alerts()[0]).toMatchObject({ kind: "reply", channel: "push", status: "sent", attempts: 1, alert_at: NOW });
+  });
+
+  it("at night it waits for 7:30 the next morning, then sends", async () => {
+    // Monday 14 Dec, 22:00 Atlantic.
+    const night = "2026-12-15T02:00:00.000Z";
+    const a = apple();
+    const s = setup({ mail_messages: [mail({ received_at: "2026-12-15T01:30:00.000Z" })], push_tokens: [phone()] }, night, { key, post: a.post });
+    await s.run();
+    expect(a.calls).toHaveLength(0);
+    expect(s.alerts()[0]).toMatchObject({ channel: "push", status: "pending", alert_at: "2026-12-15T11:30:00.000Z" });
+
+    s.setNow("2026-12-15T11:31:00.000Z");
+    const out = await s.run();
+    expect(a.calls).toHaveLength(1);
+    expect(out.alerts).toBe(1);
+    expect(s.alerts()[0]).toMatchObject({ status: "sent" });
+    expect(s.graph.createAlert).not.toHaveBeenCalled();
+  });
+
+  it("an email answered before its 7:30 push is cleared and never sent", async () => {
+    const night = "2026-12-15T02:00:00.000Z";
+    const a = apple();
+    const s = setup({ mail_messages: [mail({ received_at: "2026-12-15T01:30:00.000Z" })], push_tokens: [phone()] }, night, { key, post: a.post });
+    await s.run();
+    s.db.rows("mail_messages").push(sent({ received_at: "2026-12-15T03:00:00.000Z" }));
+    s.setNow("2026-12-15T11:31:00.000Z");
+    const out = await s.run();
+    expect(out.cleared).toBe(1);
+    expect(a.calls).toHaveLength(0);
+    expect(s.alerts()[0]).toMatchObject({ status: "cleared" });
+  });
+
+  it("a phone Apple says is gone is switched off and the alert goes on the calendar", async () => {
+    const a = apple([{ status: 410, body: JSON.stringify({ reason: "Unregistered" }) }]);
+    const s = setup({ mail_messages: [mail()], push_tokens: [phone()] }, NOW, { key, post: a.post });
+    await s.run();
+    expect(s.db.rows("push_tokens")[0]).toMatchObject({ last_error: "Unregistered" });
+    expect(s.db.rows("push_tokens")[0]!.disabled_at).toBeTruthy();
+    expect(s.alerts()[0]).toMatchObject({ channel: "calendar", status: "pending", attempts: 0 });
+
+    s.advance(3 * MIN);
+    await s.run();
+    expect(s.graph.createAlert).toHaveBeenCalledTimes(1);
+    expect(s.alerts()[0]).toMatchObject({ channel: "calendar", status: "sent" });
+    expect(a.calls).toHaveLength(1);
+  });
+
+  it("three failed tries two minutes apart, then the calendar", async () => {
+    const busy = { status: 503, body: JSON.stringify({ reason: "ServiceUnavailable" }) };
+    const a = apple([busy, busy, busy]);
+    const s = setup({ mail_messages: [mail()], push_tokens: [phone()] }, NOW, { key, post: a.post });
+    await s.run();
+    expect(s.alerts()[0]).toMatchObject({ channel: "push", status: "pending", attempts: 1 });
+    s.advance(1 * MIN);
+    await s.run();
+    expect(a.calls).toHaveLength(1);
+    s.advance(2 * MIN);
+    await s.run();
+    s.advance(3 * MIN);
+    await s.run();
+    expect(a.calls).toHaveLength(3);
+    expect(s.alerts()[0]).toMatchObject({ channel: "calendar", status: "pending" });
+    expect(s.db.rows("push_tokens")[0]!.disabled_at).toBeNull();
+  });
+
+  it("a production token Apple calls bad is tried on the sandbox and remembered there", async () => {
+    const a = apple([{ status: 400, body: JSON.stringify({ reason: "BadDeviceToken" }) }, { status: 200 }]);
+    const s = setup({ mail_messages: [mail()], push_tokens: [phone()] }, NOW, { key, post: a.post });
+    await s.run();
+    expect(a.calls.map((c) => c.origin)).toEqual(["https://api.push.apple.com", "https://api.sandbox.push.apple.com"]);
+    expect(s.db.rows("push_tokens")[0]).toMatchObject({ apns_environment: "development", disabled_at: null });
+    expect(s.alerts()[0]).toMatchObject({ status: "sent" });
+  });
+
+  it("push switched off with a push waiting: it goes on the calendar instead", async () => {
+    const s = setup({
+      mail_messages: [mail({ draft_state: "created", draft_web_link: "https://outlook.example.test/d", draft_attempts: 1 })],
+      assistant_alerts: [{
+        id: "al-1", user_id: USER, kind: "reply", source_id: "m1", event_id: null, status: "pending", attempts: 0,
+        channel: "push", alert_at: "2026-12-14T11:30:00.000Z", push_title: "t", push_body: "b", push_url: null,
+        created_at: "2026-12-14T02:00:00.000Z", updated_at: "2026-12-14T02:00:00.000Z",
+      }],
+    });
+    await s.run();
+    expect(s.alerts()[0]).toMatchObject({ channel: "calendar", status: "pending" });
+    s.advance(3 * MIN);
+    await s.run();
+    expect(s.graph.createAlert).toHaveBeenCalledTimes(1);
+    expect(s.alerts()[0]).toMatchObject({ status: "sent", channel: "calendar" });
+  });
+
+  it("no phone registered: calendar as before", async () => {
+    const a = apple();
+    const s = setup({ mail_messages: [mail()], push_tokens: [phone({ disabled_at: "2026-12-01T00:00:00.000Z" })] }, NOW, { key, post: a.post });
+    await s.run();
+    expect(a.calls).toHaveLength(0);
+    expect(s.graph.createAlert).toHaveBeenCalledTimes(1);
+  });
+
+  it("a notice push opens Outlook; a receipt question opens the Assistant page", async () => {
+    expect(pushAt(new Date(NOW)).toISOString()).toBe(NOW);
+    const a = apple();
+    const s = setup({
+      mail_messages: [mail({ id: "n1", from_address: [...NOTICE_ONLY_SENDERS.keys()][0], understanding: u({ replyOwed: false }), subject: "Showing booked" })],
+      mail_receipts: [{ id: "r1", user_id: USER, vendor: "Staples", total: 12.5, decision: "ask", created_at: "2026-12-14T13:00:00.000Z" }],
+      push_tokens: [phone()],
+    }, NOW, { key, post: a.post });
+    await s.run();
+    const urls = a.calls.map((c) => (c.body as { body?: { url?: string } }).body?.url);
+    expect(urls).toEqual(["ms-outlook://", "https://agentrunway.ca/assistant"]);
   });
 });

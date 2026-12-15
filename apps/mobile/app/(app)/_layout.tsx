@@ -1,4 +1,8 @@
+import { useEffect, useRef } from "react";
+import { Linking } from "react-native";
+import * as Notifications from "expo-notifications";
 import { Stack } from "expo-router";
+import { notificationUrl, registerForPushNotifications } from "@/lib/notifications";
 import { useColors } from "@/lib/theme";
 import { useT } from "@/lib/useT";
 
@@ -10,7 +14,30 @@ export const unstable_settings = { initialRouteName: "(tabs)" };
  * Back returns to the screen you came from (Today, Clients...), not to a
  * "More" tab. `profile/index` is You: settings, opened from your initials.
  */
+/**
+ * Signed in: tell the server this phone takes push (asks for permission the
+ * first time), and open a tapped notification's link (an Outlook draft, a
+ * text, the Assistant page), also when the tap launched the app.
+ */
+function usePush() {
+  const handled = useRef<string | null>(null);
+  useEffect(() => {
+    registerForPushNotifications().catch(() => undefined);
+    const open = (response: Notifications.NotificationResponse | null) => {
+      const id = response?.notification.request.identifier ?? null;
+      const url = notificationUrl(response);
+      if (!url || !id || handled.current === id) return;
+      handled.current = id;
+      Linking.openURL(url).catch(() => undefined);
+    };
+    Notifications.getLastNotificationResponseAsync().then(open).catch(() => undefined);
+    const sub = Notifications.addNotificationResponseReceivedListener(open);
+    return () => sub.remove();
+  }, []);
+}
+
 export default function AppLayout() {
+  usePush();
   const c = useColors();
   const { t } = useT("profile");
   const { t: tClients } = useT("clients");

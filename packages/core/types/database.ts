@@ -2724,6 +2724,12 @@ export interface AssistantAlert {
   alert_at:   string;
   status:     AssistantAlertStatus;
   attempts:   number;
+  /** calendar: an Outlook event (event_id). push: sent to the phone at alert_at (00216). */
+  channel:    "calendar" | "push";
+  push_title: string | null;
+  push_body:  string | null;
+  /** Opened when the notification is tapped. */
+  push_url:   string | null;
   created_at: string;
   updated_at: string;
 }

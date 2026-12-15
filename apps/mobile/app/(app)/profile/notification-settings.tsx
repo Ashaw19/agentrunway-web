@@ -12,6 +12,7 @@ import {
   Switch,
   Platform,
   Alert,
+  Pressable,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -22,6 +23,7 @@ import {
   BarChart3,
   Moon,
   BellOff,
+  Mail,
 } from "lucide-react-native";
 import * as Haptics from "expo-haptics";
 import {
@@ -37,7 +39,17 @@ import {
   getNotificationPreferences,
   saveNotificationPreferences,
   registerForPushNotifications,
+  sendTestPush,
+  type TestPushResult,
 } from "@/lib/notifications";
+
+const TEST_RESULT: Record<TestPushResult, { title: string; message: string }> = {
+  sent: { title: "Sent", message: "A test notification is on its way to this phone." },
+  not_configured: { title: "Not set up yet", message: "Push isn't switched on for Agent Runway yet." },
+  no_phone: { title: "No phone yet", message: "Allow notifications for Agent Runway in Settings, then open this screen again." },
+  not_delivered: { title: "Didn't arrive", message: "Apple didn't take the notification. Try again in a minute." },
+  failed: { title: "Couldn't send", message: "Check your connection and try again." },
+};
 
 interface NotifType {
   key: keyof NotificationPreferences;
@@ -98,6 +110,14 @@ export default function NotificationSettingsScreen() {
   const [prefs, setPrefs] = useState<NotificationPreferences | null>(null);
   const [loading, setLoading] = useState(true);
   const [permissionGranted, setPermissionGranted] = useState(true);
+  const [testing, setTesting] = useState(false);
+
+  const handleTest = async () => {
+    setTesting(true);
+    const r = TEST_RESULT[await sendTestPush()];
+    setTesting(false);
+    Alert.alert(r.title, r.message);
+  };
 
   useEffect(() => {
     (async () => {
@@ -189,6 +209,53 @@ export default function NotificationSettingsScreen() {
                 Enable notifications in your device settings to receive alerts.
               </Text>
             </View>
+          </View>
+        )}
+
+        {/* ── Email assistant alerts (the ones that are sent today) ── */}
+        {Platform.OS === "ios" && (
+          <View
+            style={[
+              {
+                backgroundColor: c.card,
+                borderRadius: Radius.xl,
+                borderWidth: 1,
+                borderColor: c.cardBorder,
+                padding: Space.lg,
+                marginBottom: Space.xxl,
+                gap: Space.md,
+              },
+              sh.card,
+            ]}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: Space.md }}>
+              <Mail size={20} color={c.primary} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ ...Type.bodyBold, color: c.text }}>Email alerts</Text>
+                <Text style={{ ...Type.caption, color: c.textDim, marginTop: 2 }}>
+                  New leads, replies waiting and receipts to check come here instead of your Outlook calendar.
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              onPress={handleTest}
+              disabled={testing}
+              accessibilityRole="button"
+              style={{
+                alignSelf: "flex-start",
+                paddingVertical: Space.sm,
+                paddingHorizontal: Space.lg,
+                borderRadius: Radius.md,
+                borderWidth: 1,
+                borderColor: c.primaryBorder,
+                backgroundColor: c.primaryDim,
+                opacity: testing ? 0.6 : 1,
+              }}
+            >
+              <Text style={{ ...Type.bodyBold, color: c.primaryLight }}>
+                {testing ? "Sending..." : "Send a test notification"}
+              </Text>
+            </Pressable>
           </View>
         )}
 
