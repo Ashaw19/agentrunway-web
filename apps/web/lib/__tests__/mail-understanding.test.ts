@@ -17,6 +17,8 @@ import { MODEL_PRICES, models } from "../ai/provider";
 import {
   buildPrompt,
   mailUnderstandingSchema,
+  mailUnderstandingWireSchema,
+  fromWire,
   understandMessage,
   validateUnderstanding,
   type MailUnderstandingRaw,
@@ -387,12 +389,40 @@ describe("understandMessage", () => {
     expect(model).toBe("claude-sonnet-5-5");
     const args = generateObjectMock.mock.calls[0][0] as Record<string, unknown>;
     expect(args.model).toBe(models.mailUnderstand);
-    expect(args.schema).toBe(mailUnderstandingSchema);
+    expect(args.schema).toBe(mailUnderstandingWireSchema);
     for (const k of ["temperature", "topP", "topK"]) expect(args).not.toHaveProperty(k);
     expect(Object.values(args.headers as Record<string, string>)).toContain("mail-understanding");
     expect(understanding.contact.matchedClientId).toBe("client-1");
     expect(understanding.contact.matchedWorkContactId).toBeNull();
     expect(understanding.facts).toHaveLength(1);
+  });
+});
+
+describe("fromWire", () => {
+  it('turns "" text back into null and keeps real values', () => {
+    const wire = {
+      ...base(),
+      contact: { matchedClientId: null, matchedWorkContactId: null, newPerson: { name: "Sam", email: "", phone: "506 555 0100", company: " " } },
+      personalDetails: [{ detail: "Son's tournament", followUpOn: "", quote: "his tournament this weekend" }],
+      receipt: { vendor: "Irving", total: "$40.00", hst: "", businessOrPersonal: "business" as const, quote: "Total $40.00", receiptDate: "2026-12-12", categoryKey: "" },
+      lead: { name: "Sam Sample", email: "", phone: "", property: "10 Main St", message: "", side: "buyer" as const, source: "" },
+      draftReply: "",
+    };
+    expect(mailUnderstandingWireSchema.parse(wire)).toBeTruthy();
+    const raw = fromWire(wire);
+    expect(raw.contact.newPerson).toEqual({ name: "Sam", email: null, phone: "506 555 0100", company: null });
+    expect(raw.personalDetails[0].followUpOn).toBeNull();
+    expect(raw.receipt).toMatchObject({ hst: null, receiptDate: "2026-12-12", categoryKey: null });
+    expect(raw.lead).toMatchObject({ email: null, phone: null, property: "10 Main St", message: null, source: null });
+    expect(raw.draftReply).toBeNull();
+    expect(mailUnderstandingSchema.parse(raw)).toBeTruthy();
+  });
+
+  it("keeps null objects null", () => {
+    const raw = fromWire({ ...base(), receipt: null, lead: null, draftReply: "Thanks, Andrew" } as never);
+    expect(raw.receipt).toBeNull();
+    expect(raw.lead).toBeNull();
+    expect(raw.draftReply).toBe("Thanks, Andrew");
   });
 });
 
@@ -479,9 +509,9 @@ describe("stated changes, receipt date and category", () => {
     expect(run({ receipt: receipt({ categoryKey: "made_up" }) }).receipt!.categoryKey).toBeNull();
   });
 
-  it("re-review 6: the prompt says to leave receiptDate null when the date is not in the same quote", () => {
+  it("re-review 6: the prompt says to leave receiptDate empty when the date is not in the same quote", () => {
     const { system } = buildPrompt(msg, candidates, directoryNames);
-    expect(system).toContain("If the receipt's date is not beside the total and HST in one quote, set receiptDate to null.");
+    expect(system).toContain("If the receipt's date is not beside the total and HST in one quote, set receiptDate to \"\".");
   });
 
   it("the prompt explains statesChange and lists category ids, without dashes", () => {

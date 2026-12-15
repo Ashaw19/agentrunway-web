@@ -156,6 +156,101 @@ export const mailUnderstandingSchema = z.object({
 /** The object as the model returns it. */
 export type MailUnderstandingRaw = z.infer<typeof mailUnderstandingSchema>;
 
+/**
+ * Claude refuses a structured-output schema with more than 16 nullable or
+ * union-typed parameters (400 "too many parameters with union types"); the
+ * schema above has 22, so every mail failed from 2026-12-14 until this. The
+ * model fills this wire version instead: the same shape, with optional TEXT
+ * fields as plain strings where "" means none. Ids and whole objects stay
+ * nullable. `fromWire` turns "" back into null, so everything after the call
+ * sees `MailUnderstandingRaw`. Guarded by structured-output-union-limit.test.ts.
+ */
+const NONE = 'Use "" when the email doesn\'t give it.';
+const wireText = (what: string) => z.string().describe(`${what} ${NONE}`);
+
+export const mailUnderstandingWireSchema = mailUnderstandingSchema.extend({
+  contact: z.object({
+    matchedClientId: z.string().nullable(),
+    matchedWorkContactId: z.string().nullable(),
+    newPerson: z
+      .object({
+        name: z.string(),
+        email: wireText("Their email address."),
+        phone: wireText("Their phone number."),
+        company: wireText("Their company."),
+      })
+      .nullable(),
+  }),
+  personalDetails: z.array(
+    z.object({
+      detail: z.string(),
+      followUpOn: wireText("YYYY-MM-DD."),
+      quote: z.string().describe("Copied word for word from the email"),
+    }),
+  ),
+  receipt: z
+    .object({
+      vendor: z.string(),
+      total: z.string(),
+      hst: wireText("HST as printed."),
+      businessOrPersonal: z.enum(["business", "personal", "unsure"]),
+      quote: z.string().describe("Copied word for word from the email"),
+      receiptDate: wireText("Date on the receipt, YYYY-MM-DD."),
+      categoryKey: wireText("One of the expense category ids listed in the prompt; \"\" when none fits."),
+    })
+    .nullable(),
+  lead: z
+    .object({
+      name: z.string().describe("The lead's name, copied as the email shows it"),
+      email: wireText("The lead's own email address, copied exactly."),
+      phone: wireText("The lead's phone number, copied exactly."),
+      property: wireText("The home asked about, copied as the email shows it."),
+      message: wireText("The lead's own words, copied exactly."),
+      side: z.enum(["buyer", "seller", "unknown"]),
+      source: wireText("Where the email says the lead came from."),
+    })
+    .nullable()
+    .describe("One person asking to see, buy or sell a home or to work with Andrew; null for any other email"),
+  draftReply: z.string().describe('The reply when one is owed; "" when none is owed.'),
+});
+
+export type MailUnderstandingWire = z.infer<typeof mailUnderstandingWireSchema>;
+
+/** "" (or only spaces) means the model had nothing for the field. */
+const orNull = (s: string | null | undefined): string | null => (typeof s === "string" && s.trim() !== "" ? s : null);
+
+/** The wire object with every "" text field turned back into null. */
+export function fromWire(w: MailUnderstandingWire): MailUnderstandingRaw {
+  const np = w.contact.newPerson;
+  return {
+    ...w,
+    contact: {
+      ...w.contact,
+      newPerson: np ? { ...np, email: orNull(np.email), phone: orNull(np.phone), company: orNull(np.company) } : null,
+    },
+    personalDetails: w.personalDetails.map((p) => ({ ...p, followUpOn: orNull(p.followUpOn) })),
+    receipt: w.receipt
+      ? {
+          ...w.receipt,
+          hst: orNull(w.receipt.hst),
+          receiptDate: orNull(w.receipt.receiptDate),
+          categoryKey: orNull(w.receipt.categoryKey),
+        }
+      : null,
+    lead: w.lead
+      ? {
+          ...w.lead,
+          email: orNull(w.lead.email),
+          phone: orNull(w.lead.phone),
+          property: orNull(w.lead.property),
+          message: orNull(w.lead.message),
+          source: orNull(w.lead.source),
+        }
+      : null,
+    draftReply: orNull(w.draftReply),
+  };
+}
+
 /** The validated understanding, with the deal ref normalised. */
 export type MailUnderstanding = Omit<MailUnderstandingRaw, "deal"> & {
   deal: { ref: DealRef | null; evidence: string };
@@ -228,23 +323,23 @@ ${DOC_TYPE_LINES}
 
 Signing notice: fill it only when the email is an e-signature service saying a document was signed or completed.
 
-Receipt: fill it only for a receipt or bill, with the total and HST as printed. Set receiptDate to the date printed on the receipt (YYYY-MM-DD), or null. If the receipt's date is not beside the total and HST in one quote, set receiptDate to null. Set categoryKey to the best fit from these ids, or null:
+Receipt: fill it only for a receipt or bill, with the total and HST as printed. Set receiptDate to the date printed on the receipt (YYYY-MM-DD), or "". If the receipt's date is not beside the total and HST in one quote, set receiptDate to "". Set hst to "" when no HST is printed. Set categoryKey to the best fit from these ids, or "":
 ${CATEGORY_LINES}
 
 Lead:
 - Fill lead only when someone else passes on one person's request to see, buy or sell a home or to work with Andrew: a lead-assignment notice, a website or portal form, a showing request or inquiry sent by a service, or such a notice forwarded by a colleague. Otherwise lead is null.
 - A person writing to Andrew themselves about a home is not a lead: leave lead null and use newPerson for them as usual.
 - The lead is the person passed on, never the sender, the forwarder or a service.
-- Copy name, email, phone and property exactly as the email shows them. Use null for any the email doesn't give.
-- message is the person's own words copied exactly, or null.
-- source is where the email says the lead came from (for example REALTOR.ca, ReferralExchange, a website), or null.
+- Copy name, email, phone and property exactly as the email shows them. Use "" for any the email doesn't give.
+- message is the person's own words copied exactly, or "".
+- source is where the email says the lead came from (for example REALTOR.ca, ReferralExchange, a website), or "".
 - side is buyer for a showing request or a question about a listing, seller when they want to sell, otherwise unknown.
 - For a lead, senderRole is "new_lead" and replyOwed is true. draftReply is written to the lead, never to the colleague or service that passed it on: greet them by first name, thank them for reaching out about the home, and offer to help or set up a time.
 
 Reply:
 - replyOwed is true only when the sender is waiting on Andrew.
 - When a reply is owed, draftReply is a short reply in Andrew's voice: warm, plain, to the point. No em dashes. Sign it "Andrew". Do not promise dates, prices or advice the email doesn't support.
-- When no reply is owed, draftReply is null.
+- When no reply is owed, draftReply is "".
 
 Confidence: rate how sure you are of the contact and the deal choice.`;
 
@@ -562,7 +657,7 @@ export async function understandMessage(
     // Room for adaptive thinking plus the object; without it the request asks for 128K.
     maxOutputTokens: 16000,
     providerOptions: MAIL_STRUCTURED_OUTPUT,
-    schema: mailUnderstandingSchema,
+    schema: mailUnderstandingWireSchema,
     system,
     prompt,
     headers: aiCallHeaders({ userId, feature: "mail-understanding" }),
@@ -571,7 +666,7 @@ export async function understandMessage(
   // Quotes may come from the subject line as well as the body.
   const text = `${msg.subject ?? ""}\n${msg.body_text ?? ""}`;
   return {
-    understanding: validateUnderstanding(object, text, candidates, realAttachmentNames(msg), msg.from_address),
+    understanding: validateUnderstanding(fromWire(object), text, candidates, realAttachmentNames(msg), msg.from_address),
     model: (model as { modelId: string }).modelId,
   };
 }
