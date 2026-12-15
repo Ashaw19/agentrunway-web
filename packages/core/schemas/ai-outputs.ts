@@ -218,7 +218,7 @@ export const DetectedOpportunitySchema = z.object({
   client_id: z.string(),
   opportunity_type: z.string(),
   trigger_date: z.string(),
-  context: z.record(z.unknown()),
+  context: z.record(z.string(), z.unknown()),
   priority: z.enum(["high", "medium", "low"]).default("medium"),
 });
 
