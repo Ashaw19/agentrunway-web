@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_IMPORT_ROWS, cleanRealtorRow, parseRealtorList, planRealtorImport } from "@/lib/realtor-import";
-import { dealRoleLabel, likelyOtherAgentSide, workContactRoleLabel, WORK_CONTACT_ROLES } from "@/lib/work-contacts";
+import { dealRoleLabel, likelyOtherAgentSide, workContactRoleLabel, WORK_CONTACT_ROLES } from "@agent-runway/core/lib/work-contacts";
 
 describe("parseRealtorList", () => {
   it("reads a CSV with column names in any order, first and last name joined", () => {

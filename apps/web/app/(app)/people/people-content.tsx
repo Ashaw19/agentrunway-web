@@ -41,7 +41,7 @@ import {
   isRealtorRole,
   workContactRoleLabel,
   workContactSearchFields,
-} from "@/lib/work-contacts";
+} from "@agent-runway/core/lib/work-contacts";
 import { DealDocumentsSheet, type DealDocumentsApi } from "@/components/deal-documents/deal-documents-sheet";
 import { EMPTY_PERSON, EMPTY_REALTOR, PersonFields, SELECT_CLASS, type PersonDraft } from "@/components/people/person-fields";
 import { RealtorImportDialog, type ImportRealtorsFn } from "@/components/people/realtor-import-dialog";

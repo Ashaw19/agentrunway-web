@@ -11,7 +11,7 @@ import {
 } from "./deal-flags";
 import { isNoticeOnlySender } from "./notice-senders";
 import type { MailUnderstanding } from "./understanding";
-import { TRUSTED_WORK_ROLES } from "@/lib/work-contacts";
+import { TRUSTED_WORK_ROLES } from "@agent-runway/core/lib/work-contacts";
 
 export type DealSnapshot =
   | { kind: "pipeline"; id: string; expectedCloseDate: string | null; estimatedPrice: number | null }

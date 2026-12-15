@@ -206,20 +206,23 @@ export default function ClientsScreen() {
     clearParams({ add: undefined });
   }, [openAdd]);
 
-  // The Contacts tools, which lived on More: a menu by the title.
+  // The Contacts tools, which lived on More, and People I work with
+  // (realtors, lawyers, lenders: not clients): a menu by the title.
   const openContactsMenu = () => {
-    const options = [tProfile("tools.importContacts"), tProfile("tools.fillFromContacts"), tCommon("nav.cancel")];
+    const options = [t("people.title"), tProfile("tools.importContacts"), tProfile("tools.fillFromContacts"), tCommon("nav.cancel")];
     const go = (i: number) => {
-      if (i === 0) router.push(NAV.contactsImport);
-      else if (i === 1) router.push(NAV.contactsFill);
+      if (i === 0) router.push(NAV.people);
+      else if (i === 1) router.push(NAV.contactsImport);
+      else if (i === 2) router.push(NAV.contactsFill);
     };
     if (Platform.OS === "ios") {
-      ActionSheetIOS.showActionSheetWithOptions({ options, cancelButtonIndex: 2 }, go);
+      ActionSheetIOS.showActionSheetWithOptions({ options, cancelButtonIndex: 3 }, go);
     } else {
       Alert.alert(t("title"), undefined, [
         { text: options[0], onPress: () => go(0) },
         { text: options[1], onPress: () => go(1) },
-        { text: options[2], style: "cancel" },
+        { text: options[2], onPress: () => go(2) },
+        { text: options[3], style: "cancel" },
       ]);
     }
   };
@@ -482,7 +485,7 @@ export default function ClientsScreen() {
                 <Pressable
                   onPress={openContactsMenu}
                   accessibilityRole="button"
-                  accessibilityLabel={tProfile("tools.importContacts")}
+                  accessibilityLabel={`${t("people.title")}, ${tProfile("tools.importContacts")}`}
                   hitSlop={8}
                   style={({ pressed }) => ({
                     width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center",

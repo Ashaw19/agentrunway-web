@@ -241,5 +241,103 @@
       "text_reply": "Text reply",
       "web_form": "Web form"
     }
+  },
+  "people": {
+    "title": "People I work with",
+    "subtitle": "Realtors, lawyers, lenders and others you work with. They are not clients.",
+    "searchPlaceholder": "Search name, brokerage, email or phone",
+    "filters": {
+      "all": "Everyone",
+      "realtors": "Realtors",
+      "team": "My team",
+      "other_brokerages": "Other brokerages"
+    },
+    "emptyTitle": "No one saved yet",
+    "emptySubtitle": "Add the realtors, lawyers and lenders you work with.",
+    "noMatch": "No one matches that.",
+    "fromAList": "To add realtors from a list, use People I work with on agentrunway.ca.",
+    "add": "Add someone",
+    "myTeam": "My team",
+    "roles": {
+      "co_op_agent": "Realtor",
+      "inspector": "Inspector",
+      "lender": "Lender",
+      "mortgage_broker": "Mortgage broker",
+      "lawyer": "Lawyer",
+      "brokerage_admin": "Brokerage admin",
+      "transaction_coordinator": "Transaction coordinator",
+      "appraiser": "Appraiser",
+      "contractor": "Contractor",
+      "other": "Other"
+    },
+    "sides": {
+      "listing": "Listing agent",
+      "buyer": "Buyer's agent",
+      "notSet": "Side not set"
+    },
+    "dealSides": {
+      "buyer": "Buyer",
+      "seller": "Seller",
+      "both": "Both sides"
+    },
+    "statuses": {
+      "closed": "Closed",
+      "pending": "Pending",
+      "fallen": "Fell through"
+    },
+    "fields": {
+      "name": "Name",
+      "role": "Role",
+      "brokerage": "Brokerage",
+      "company": "Company",
+      "cell": "Cell",
+      "phone": "Phone",
+      "officePhone": "Office phone",
+      "email": "Email",
+      "website": "Website",
+      "onMyTeam": "On my team",
+      "onMyTeamHelp": "On your team or at your brokerage",
+      "trusted": "Let their emails update closing dates",
+      "notes": "Notes"
+    },
+    "actions": {
+      "call": "Call",
+      "text": "Text",
+      "email": "Email",
+      "website": "Website",
+      "callOffice": "Office"
+    },
+    "newTitle": "New person",
+    "editTitle": "Edit",
+    "edit": "Edit",
+    "save": "Save",
+    "saving": "Saving...",
+    "cancel": "Cancel",
+    "saved": "Saved.",
+    "deals": "Deals",
+    "noDeals": "Not on a deal yet.",
+    "yourSide": "Your side: {{side}}",
+    "onDeal": "People on this deal",
+    "nobodyOnDeal": "No one added yet.",
+    "addToDeal": "Add someone",
+    "pickTitle": "Who are you adding?",
+    "pickSearch": "Search your people",
+    "newPerson": "Someone new",
+    "theirSide": "Their side",
+    "addButton": "Add to this deal",
+    "remove": "Take off this deal",
+    "removeConfirmTitle": "Take {{name}} off this deal?",
+    "removeConfirmBody": "They stay in People I work with.",
+    "loadDealFailed": "Couldn't load the people on this deal.",
+    "errors": {
+      "name": "Enter a name.",
+      "role": "Choose a role.",
+      "email": "That email address does not look right.",
+      "side": "Choose listing agent or buyer's agent.",
+      "duplicate_email": "You already have someone saved with that email address.",
+      "already_on_deal": "That person is already on this deal.",
+      "not_found": "That person or deal wasn't found.",
+      "failed": "That didn't save. Try again."
+    }
   }
 }

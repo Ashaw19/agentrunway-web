@@ -40,6 +40,8 @@ export const NAV = {
   aiActivity: "/profile/ai-activity",
   contactsFill: "/profile/contacts-fill",
   contactsImport: "/profile/contacts-import",
+  /** People I work with: realtors, lawyers, lenders (not clients). From Clients' menu. */
+  people: "/profile/people",
   goals: "/profile/settings",
   businessIdentity: "/profile/business-identity",
   voiceQuiz: "/profile/voice-quiz",

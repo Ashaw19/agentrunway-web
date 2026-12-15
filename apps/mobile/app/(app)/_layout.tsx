@@ -13,6 +13,7 @@ export const unstable_settings = { initialRouteName: "(tabs)" };
 export default function AppLayout() {
   const c = useColors();
   const { t } = useT("profile");
+  const { t: tClients } = useT("clients");
   return (
     <Stack
       screenOptions={{
@@ -30,6 +31,7 @@ export default function AppLayout() {
       <Stack.Screen name="profile/outreach" options={{ title: "Flight Control" }} />
       <Stack.Screen name="profile/contacts-fill" options={{ title: "Fill in from Contacts" }} />
       <Stack.Screen name="profile/contacts-import" options={{ title: "Import from Contacts" }} />
+      <Stack.Screen name="profile/people" options={{ title: tClients("people.title") }} />
       <Stack.Screen name="profile/settings" options={{ title: "Goals & Settings" }} />
       <Stack.Screen name="profile/notification-settings" options={{ title: "Notifications" }} />
       <Stack.Screen name="profile/briefing" options={{ title: "Today's Briefing" }} />

@@ -52,6 +52,7 @@ import {
 import { ADD_CLEARANCE, AddButton } from "@/components/add/AddButton";
 import { Card } from "@/components/ui/Card";
 import { Sheet } from "@/components/ui/Sheet";
+import { DealPeople } from "@/components/people/DealPeople";
 import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Input } from "@/components/ui/Input";
@@ -1398,6 +1399,8 @@ function DealDetailSheet({
             </View>
           )}
 
+          <DealPeople key={deal.id} dealRef={{ pipelineDealId: deal.id }} dealSide={deal.side} />
+
           <View style={{ marginTop: Space.sm, gap: Space.sm }}>
             {/* Advance one stage; from Firm the next step is Close deal. */}
             {nextStage && (
@@ -1586,6 +1589,8 @@ function TransactionDetailSheet({
               <Text style={{ ...Type.body, color: c.text }}>{tx.notes}</Text>
             </View>
           )}
+
+          <DealPeople key={tx.id} dealRef={{ transactionId: tx.id }} dealSide={tx.side} />
 
           <View style={{ marginTop: Space.sm, gap: Space.sm }}>
             <Button label={t("transactionDetail.edit")} variant="secondary" icon="create-outline" onPress={() => setEditing(true)} />

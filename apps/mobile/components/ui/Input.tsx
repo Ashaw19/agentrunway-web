@@ -15,6 +15,8 @@ interface InputProps {
   error?: string;
   secureTextEntry?: boolean;
   multiline?: boolean;
+  /** "none" for an email address or website. */
+  autoCapitalize?: "none" | "sentences" | "words" | "characters";
 }
 
 export function Input({
@@ -26,6 +28,7 @@ export function Input({
   error,
   secureTextEntry,
   multiline,
+  autoCapitalize,
 }: InputProps) {
   const c = useColors();
   const [focused, setFocused] = useState(false);
@@ -51,6 +54,8 @@ export function Input({
         keyboardType={keyboardType}
         secureTextEntry={secureTextEntry}
         multiline={multiline}
+        autoCapitalize={autoCapitalize}
+        autoCorrect={autoCapitalize === "none" ? false : undefined}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         style={[

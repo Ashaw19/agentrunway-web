@@ -26,7 +26,7 @@
 import type { AIAction } from "@agent-runway/core/lib/ai-activity";
 import type { AiRunWrite } from "@agent-runway/core/types/database";
 import type { MorningLine, MorningLink } from "@agent-runway/core/lib/morning-list-types";
-import { workContactRoleLabel } from "@/lib/work-contacts";
+import { workContactRoleLabel } from "@agent-runway/core/lib/work-contacts";
 import { money, shortDay } from "./plain-format";
 
 export { money, shortDay };

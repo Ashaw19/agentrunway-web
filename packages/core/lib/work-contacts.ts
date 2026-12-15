@@ -2,7 +2,7 @@
 // and checks only (no server or browser APIs), so it is testable and the email
 // pipeline can reuse findWorkContactMatch later.
 
-import type { AgentSide, WorkContact, WorkContactRole } from "@agent-runway/core/types/database";
+import type { AgentSide, WorkContact, WorkContactRole } from "../types/database";
 
 /**
  * Other realtors. The id stays 'co_op_agent' (the email assistant, the trust
