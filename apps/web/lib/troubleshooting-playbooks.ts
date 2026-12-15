@@ -2426,6 +2426,11 @@ flow in the app today.
   from clients, leads and deal contacts. Personal mail, receipts and
   e-signature notices never get one. Mail the agent already answered
   doesn't either. "Reply needed: <name>" means no draft could be made.
+- **"Touchbase emails"**: Touchbase (touchbase@telmatik.com, showing
+  bookings) is a notice-only sender. Its emails are never skipped and
+  never get a reply draft, a reply alert or a "Still waiting" alert, and
+  its address never becomes a client or work contact. Each one gets one
+  phone alert, "Touchbase: <subject>", under the usual quiet hours.
 - **"No alert on my phone"**: alerts wait out 21:00 to 07:00 Atlantic and
   go at 07:30. Settings → Outlook → "Send a test alert to my phone"
   checks the path. Alerts for an email are removed once the reply shows
