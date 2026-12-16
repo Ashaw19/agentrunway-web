@@ -2412,8 +2412,10 @@ flow in the app today.
   the first sync) and acts on it inside Agent Runway: client timeline,
   new clients from leads, client notes and follow-up tasks, deal documents
   and the people on the deal, expenses from bills.
-- Saves reply drafts in Outlook Drafts and puts phone alerts on the
-  "Agent Runway" Outlook calendar. The agent reviews and sends from Outlook.
+- Saves reply drafts in Outlook Drafts and sends phone alerts: as
+  notifications from the iPhone app once the agent is signed in on it with
+  notifications allowed, otherwise on the "Agent Runway" Outlook calendar.
+  Never both. The agent reviews and sends from Outlook.
 - Lists every change on the morning list, "What I did since yesterday"
   (dashboard, /assistant, phone briefing), with one Undo per email, and in
   AI activity as "Email assistant".
@@ -2432,12 +2434,26 @@ flow in the app today.
   its address never becomes a client or work contact. Each one gets one
   phone alert, "Touchbase: <subject>", under the usual quiet hours.
 - **"No alert on my phone"**: alerts wait out 21:00 to 07:00 Atlantic and
-  go at 07:30. Settings → Outlook → "Send a test alert to my phone"
-  checks the path. Alerts for an email are removed once the reply shows
-  up in Sent.
+  go at 07:30. At most 30 go out a day. With the iPhone app signed in and
+  notifications allowed, they come as app notifications: You →
+  Notifications → "Send a test notification" checks that path. "No phone
+  yet" there means notifications are off for Agent Runway in the iPhone's
+  Settings, or the phone hasn't registered (allow them, then open that
+  screen again). Without a registered phone, or after three failed tries,
+  an alert goes on the "Agent Runway" Outlook calendar instead; Settings →
+  Outlook → "Send a test alert to my phone" on the web checks only that
+  calendar.
+- **"Alerts stopped showing on my calendar"**: expected once the iPhone app
+  takes notifications; they replace the calendar alerts. Deal condition
+  alerts (09:00 Atlantic the day before a deadline) still go on the
+  calendar.
+- **"I answered, but the alert is still there"**: once the reply shows up in
+  Sent, calendar alerts are removed and a notification still waiting to go
+  is dropped. A notification already on the phone can't be taken back.
 - **"The closing date didn't change"**: a closing date is filled when the
   deal has none, and changed only when the sender is a lawyer, lender,
-  mortgage broker, brokerage admin or co-op agent the agent trusts.
+  mortgage broker, brokerage admin, transaction coordinator or realtor the
+  agent trusts.
   Otherwise it becomes a "Needs your eye" flag. People the assistant saved
   are asked about first ("Let <name> update closing dates?"); the People
   page checkbox changes the answer. Prices are never changed by email.
