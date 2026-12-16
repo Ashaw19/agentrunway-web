@@ -837,6 +837,8 @@ const TOPIC_RULES: TopicRule[] = [
       "send outreach automatically",
       "auto send email",
       "email assistant",
+      "email alerts",
+      "send a test notification",
       "find documents in my email",
       "what i did since yesterday",
       "reply drafted",
