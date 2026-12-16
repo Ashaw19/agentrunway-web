@@ -5,10 +5,10 @@
  * today · 6-day streak"; the streak from 2 days, nothing said when it
  * breaks).
  *
- * The top-right slot is kept for the Runway Score badge: `badge`, or an
- * empty space of the badge's size so the greeting wraps the same either way.
- * `account` sits at the end of the mark's row: your initials, which open You
- * (settings), as the App Store and Music put your picture at the top.
+ * The mark's row ends with the Runway Score badge (`badge`) and then
+ * `account`, side by side: your initials, which open You (settings), as the
+ * App Store and Music put your picture at the top. They share one row so the
+ * two circles never stack in the corner, and the greeting gets the full width.
  */
 
 import type { ReactNode } from "react";
@@ -40,38 +40,38 @@ export function WelcomeHeader({ firstName, band, context, progress, streak, badg
 
   return (
     <View style={{ paddingTop: Space.md }}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 32 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: BADGE_SLOT }}>
         <View style={{ flexDirection: "row", alignItems: "center" }}>
           <Text style={{ fontSize: 10, fontWeight: "700", letterSpacing: 1.5, color: c.textMuted }}>AGENT</Text>
           <Text style={{ fontSize: 10, fontWeight: "700", letterSpacing: 1.5, color: c.primary, marginLeft: 4 }}>RUNWAY</Text>
         </View>
-        {account}
-      </View>
-      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: Space.md, marginTop: Space.xs }}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text
-            accessibilityRole="header"
-            style={{ fontSize: 26, fontWeight: "800", letterSpacing: -0.5, lineHeight: 30, color: c.text }}
-          >
-            {greetingLine(band, firstName, t)}
-          </Text>
-          <View
-            style={{
-              alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 6, marginTop: 9,
-              paddingHorizontal: 10, paddingVertical: 5, borderRadius: Radius.pill,
-              backgroundColor: clear ? c.successDim : c.primaryDim,
-            }}
-          >
-            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: clear ? c.success : c.primary }} />
-            <Text
-              style={{ fontSize: 12, fontWeight: "600", color: clear ? c.success : c.primary, flexShrink: 1 }}
-              numberOfLines={1}
-            >
-              {contextLine(context, t)}
-            </Text>
-          </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: Space.lg }}>
+          {badge}
+          {account}
         </View>
-        {badge ?? <View style={{ width: BADGE_SLOT, height: BADGE_SLOT }} />}
+      </View>
+      <View style={{ marginTop: Space.md }}>
+        <Text
+          accessibilityRole="header"
+          style={{ fontSize: 26, fontWeight: "800", letterSpacing: -0.5, lineHeight: 30, color: c.text }}
+        >
+          {greetingLine(band, firstName, t)}
+        </Text>
+        <View
+          style={{
+            alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 6, marginTop: 9,
+            paddingHorizontal: 10, paddingVertical: 5, borderRadius: Radius.pill,
+            backgroundColor: clear ? c.successDim : c.primaryDim,
+          }}
+        >
+          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: clear ? c.success : c.primary }} />
+          <Text
+            style={{ fontSize: 12, fontWeight: "600", color: clear ? c.success : c.primary, flexShrink: 1 }}
+            numberOfLines={1}
+          >
+            {contextLine(context, t)}
+          </Text>
+        </View>
       </View>
       {progressText ? (
         <Text style={{ fontSize: 12, fontWeight: "600", color: c.textMuted, marginTop: Space.sm }}>{progressText}</Text>
