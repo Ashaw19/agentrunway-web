@@ -535,7 +535,7 @@ export default function DashboardScreen() {
             progress={view.progress}
             streak={streak}
             badge={<ScoreBadge view={score} onPress={() => dispatchSheets({ type: "open_score" })} />}
-            account={<YouButton name={displayName} />}
+            account={<YouButton name={displayName} imageUrl={settings?.avatar_url} />}
           />
         </FadeIn>
 
