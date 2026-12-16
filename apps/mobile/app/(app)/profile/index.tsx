@@ -132,7 +132,7 @@ export default function YouScreen() {
       <ScrollView contentContainerStyle={{ paddingHorizontal: Space.xl, paddingBottom: Space.section }} showsVerticalScrollIndicator={false}>
         {/* ── Who's signed in ── */}
         <View style={{ flexDirection: "row", alignItems: "center", gap: Space.md, marginTop: Space.lg }}>
-          <Avatar name={displayName} size="md" />
+          <Avatar name={displayName} size="md" imageUrl={settings?.avatar_url} />
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={{ ...Type.h3, color: c.text }} numberOfLines={1}>{displayName}</Text>
             {user?.email ? (
