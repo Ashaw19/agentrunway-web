@@ -5,7 +5,8 @@
  *
  * `transactions` stores the client as `client_name` text (no client FK; the
  * CRM's per-client link runs through client_records), so picking a client
- * fills the name and nothing else.
+ * fills the name and nothing else. Where the row does hold a client's id (a
+ * potential deal, a to-do), `onPick` gives both.
  */
 
 import { useMemo, useState } from "react";
@@ -18,12 +19,14 @@ interface ClientNameFieldProps {
   label: string;
   value: string;
   onChange: (name: string) => void;
+  /** A client picked from the list. Typing calls onChange only: the name is then nobody's yet. */
+  onPick?: (client: { id: string; name: string }) => void;
   placeholder?: string;
 }
 
 const MAX_SUGGESTIONS = 5;
 
-export function ClientNameField({ label, value, onChange, placeholder }: ClientNameFieldProps) {
+export function ClientNameField({ label, value, onChange, onPick, placeholder }: ClientNameFieldProps) {
   const c = useColors();
   const clients = useDataStore((s) => s.clients);
   const [focused, setFocused] = useState(false);
@@ -32,9 +35,10 @@ export function ClientNameField({ label, value, onChange, placeholder }: ClientN
     const q = value.trim().toLowerCase();
     if (!focused || q.length < 1) return [];
     return clients
-      .filter((cl) => !cl.archived_at && cl.name.toLowerCase().includes(q) && cl.name.toLowerCase() !== q)
+      // A name typed in full still has to be picked where the id is wanted.
+      .filter((cl) => !cl.archived_at && cl.name.toLowerCase().includes(q) && (!!onPick || cl.name.toLowerCase() !== q))
       .slice(0, MAX_SUGGESTIONS);
-  }, [clients, value, focused]);
+  }, [clients, value, focused, !onPick]);
 
   return (
     <View style={{ gap: Space.xs }}>
@@ -61,7 +65,8 @@ export function ClientNameField({ label, value, onChange, placeholder }: ClientN
             <Pressable
               key={cl.id}
               onPress={() => {
-                onChange(cl.name);
+                if (onPick) onPick({ id: cl.id, name: cl.name });
+                else onChange(cl.name);
                 setFocused(false);
               }}
               style={{

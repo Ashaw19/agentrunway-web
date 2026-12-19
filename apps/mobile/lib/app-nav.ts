@@ -58,14 +58,17 @@ export function tabBadge(count: number): string {
 /**
  * The "+" sheet, in order. One place for adding anything (Things 3's Magic
  * Plus; Follow Up Boss's quick actions). `voice` records in the sheet; the
- * rest open a form or a screen. No to-do yet: the phone's Checklist can't
- * add one.
+ * rest open a form or a screen. `potential` is a potential deal (a listing
+ * appointment, a buyer or a referral); `deal` records a sale.
  */
-export const ADD_ACTIONS = ["voice", "log", "receipt", "trip", "client", "deal"] as const;
+export const ADD_ACTIONS = ["voice", "log", "receipt", "trip", "client", "todo", "potential", "deal"] as const;
 export type AddAction = (typeof ADD_ACTIONS)[number];
 
-/** Where an add action that opens a screen goes. `log` and `voice` stay in the sheet. */
-export const ADD_TARGET: Record<Exclude<AddAction, "log" | "voice">, string> = {
+/** The actions with a form of their own, opened over the screen you're on. */
+export type AddFormAction = "voice" | "log" | "todo" | "potential";
+
+/** Where the other add actions go. */
+export const ADD_TARGET: Record<Exclude<AddAction, AddFormAction>, string> = {
   receipt: NAV.scanReceipt,
   trip: NAV.mileage,
   client: `${NAV.clients}?add=1`,

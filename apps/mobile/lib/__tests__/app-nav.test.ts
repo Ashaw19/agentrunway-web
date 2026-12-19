@@ -105,11 +105,11 @@ describe("the + sheet", () => {
     const sheet = readFileSync(path.join(MOBILE, "components/add/AddButton.tsx"), "utf8");
     expect(sheet).toMatch(/<VoiceCaptureButton[\s\S]*?variant="inline"/);
     expect(sheet).toMatch(/pick\(\{ kind: "log" \}\)/);
-    for (const action of Object.keys(ADD_TARGET)) expect(sheet, action).toMatch(new RegExp(`\\{ action: "${action}"`));
+    for (const action of [...Object.keys(ADD_TARGET), "todo", "potential"]) expect(sheet, action).toMatch(new RegExp(`\\{ action: "${action}"`));
   });
 
   it("lists every way to add something, and each one that leaves the sheet has a target", () => {
-    expect(ADD_ACTIONS).toEqual(["voice", "log", "receipt", "trip", "client", "deal"]);
+    expect(ADD_ACTIONS).toEqual(["voice", "log", "receipt", "trip", "client", "todo", "potential", "deal"]);
     expect(Object.keys(ADD_TARGET).sort()).toEqual(["client", "deal", "receipt", "trip"]);
   });
 });

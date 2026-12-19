@@ -45,6 +45,8 @@
     "receipt": "Receipt",
     "trip": "Trip",
     "client": "Client",
+    "todo": "To-do",
+    "potential": "Potential deal",
     "deal": "Deal"
   },
   "money": {
@@ -68,13 +70,36 @@
     "refusedTitle": "Didn't go through",
     "tryAgain": "Try again",
     "letGo": "Discard",
+    "taskSaved": "Added to your Checklist",
+    "taskRefused": "Couldn't save the to-do:",
+    "potentialDealSaved": "Potential deal added",
+    "potentialDealRefused": "Couldn't save the potential deal:",
     "kind": {
       "addActivity": "Activity",
       "addClient": "New client",
       "addTransaction": "Deal",
       "addReceipt": "Receipt",
       "advanceStage": "Stage",
-      "captureWrite": "Voice note"
+      "captureWrite": "Voice note",
+      "addTask": "To-do",
+      "addBuyer": "Buyer",
+      "addListing": "Listing appointment",
+      "addReferral": "Referral"
+    }
+  },
+  "todo": {
+    "title": "Add a to-do",
+    "what": "What needs doing?",
+    "whatPlaceholder": "Order the sign",
+    "due": "Due",
+    "client": "Client (optional)",
+    "clientPlaceholder": "Start typing a name",
+    "clientTitle": "Pick the client",
+    "clientNotPicked": "Tap the client's name in the list, or clear the Client box.",
+    "priority": "Priority",
+    "priorities": {
+      "normal": "Normal",
+      "high": "High"
     }
   },
   "discard": {

@@ -31,8 +31,8 @@
     "pipeline": "Pipeline",
     "clients": "Clients",
     "pending": "Pending",
-    "deals_one": "{{count}} deal",
-    "deals_other": "{{count}} deals",
+    "potentialDeals_one": "{{count}} potential deal",
+    "potentialDeals_other": "{{count}} potential deals",
     "needFollowUp_one": "{{count}} needs follow-up",
     "needFollowUp_other": "{{count}} need follow-up"
   },

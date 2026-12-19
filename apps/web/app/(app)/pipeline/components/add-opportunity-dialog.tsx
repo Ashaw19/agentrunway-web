@@ -44,8 +44,33 @@ import { fmtCurrency } from "@/lib/formatters";
 import { supabaseErrorMessage } from "@/lib/crm/opportunity-form";
 import { ClientNameField, NO_CLIENT, keepEscapeForClientList } from "@/components/client-name-field";
 import type { OpportunityV, ReferralType } from "@/lib/types/database";
+import {
+  blankPotentialDeal,
+  NEW_POTENTIAL_DEAL,
+  POTENTIAL_DEAL_TABLE,
+  potentialDealFields,
+  type PotentialDealForm,
+  type PotentialDealProblem,
+} from "@agent-runway/core/lib/potential-deal";
 
 type Tab = "listing_appointment" | "buyer_prospect" | "referral";
+
+/** What each problem reads as here. The rules themselves are core's, shared with the phone. */
+const PROBLEM_TEXT: Record<PotentialDealProblem, string> = {
+  address_missing: "Property address is required.",
+  buyer_missing: "A client is required for a buyer prospect.",
+  client_not_picked: "Pick the client from the list.",
+  referred_name_missing: "Referred person name is required.",
+  price: "Enter a price between $0 and $100,000,000.",
+  commission: "Commission must be between 0% and 25%.",
+  odds: "Close odds must be between 0 and 100.",
+};
+
+const SAVED_TEXT: Record<Tab, string> = {
+  listing_appointment: "Listing appointment",
+  buyer_prospect: "Buyer prospect",
+  referral: "Referral",
+};
 
 function todayLocal(): string {
   const d = new Date();
@@ -233,17 +258,10 @@ export function AddOpportunityDialog({
     };
   }, [open, editing, onOpenChange]);
 
-  function oddsFraction(v: string): number | null {
-    const n = num(v);
-    if (n == null) return null;
-    if (n < 0 || n > 100) return null;
-    return n / 100;
-  }
-
   function commissionFraction(v: string): number | null {
     const n = num(v);
     if (n == null) return null;
-    if (n < 0 || n > 50) return null;
+    if (n < 0 || n > 25) return null;
     return n / 100;
   }
 
@@ -256,107 +274,55 @@ export function AddOpportunityDialog({
       } = await supabase.auth.getUser();
       if (!user) throw new Error("Not authenticated");
 
-      if (tab === "listing_appointment") {
-        if (!la.property_address.trim()) {
-          toast.error("Property address is required.");
-          return;
-        }
-        const odds = oddsFraction(la.close_odds_pct);
-        if (la.close_odds_pct.trim() !== "" && odds == null) {
-          toast.error("Close odds must be between 0 and 100.");
-          return;
-        }
-        const comm = commissionFraction(la.estimated_commission_pct);
-        if (la.estimated_commission_pct.trim() !== "" && comm == null) {
-          toast.error("Commission must be between 0% and 50%.");
-          return;
-        }
-        if (la.client.name.trim() && !la.client.id) {
-          toast.error("Pick the client from the list, or clear the Client box.");
-          return;
-        }
-        const fields = {
-          client_id: la.client.id,
-          property_address: la.property_address.trim(),
-          appointment_date: la.appointment_date || todayLocal(),
-          estimated_list_price: num(la.estimated_list_price),
-          estimated_commission_pct: comm ?? 0.025,
-          close_odds_pct: odds,
-          expected_close_date: la.expected_close_date || null,
-          notes: la.notes.trim() || null,
-        };
-        const { error } = editing
-          ? await supabase.from("listing_appointments").update(fields).eq("id", editing.id).eq("user_id", user.id)
-          : await supabase.from("listing_appointments").insert({ ...fields, user_id: user.id, status: "scheduled" });
-        if (error) throw error;
-        toast.success(editing ? "Listing appointment updated." : "Listing appointment logged.");
-      } else if (tab === "buyer_prospect") {
-        if (!bp.client.name.trim()) {
-          toast.error("A client is required for a buyer prospect.");
-          return;
-        }
-        if (!bp.client.id) {
-          toast.error("Pick the client from the list.");
-          return;
-        }
-        const odds = oddsFraction(bp.close_odds_pct);
-        if (bp.close_odds_pct.trim() !== "" && odds == null) {
-          toast.error("Close odds must be between 0 and 100.");
-          return;
-        }
-        const comm = commissionFraction(bp.estimated_commission_pct);
-        if (bp.estimated_commission_pct.trim() !== "" && comm == null) {
-          toast.error("Commission must be between 0% and 50%.");
-          return;
-        }
-        const fields = {
-          client_id: bp.client.id,
-          address: bp.address.trim() || "",
-          client_name: bp.client.name.trim(),
-          estimated_price: num(bp.estimated_price) ?? 0,
-          estimated_commission_pct: comm ?? 0.025,
-          probability_override: odds,
-          expected_close_date: bp.expected_close_date || null,
-          notes: bp.notes.trim() || "",
-        };
-        const { error } = editing
-          ? await supabase.from("pipeline_deals").update(fields).eq("id", editing.id).eq("user_id", user.id)
-          : await supabase.from("pipeline_deals").insert({ ...fields, user_id: user.id, side: "buyer", stage: "lead" });
-        if (error) throw error;
-        toast.success(editing ? "Buyer prospect updated." : "Buyer prospect logged.");
-      } else {
-        if (!rf.referred_person_name.trim()) {
-          toast.error("Referred person name is required.");
-          return;
-        }
-        const odds = oddsFraction(rf.close_odds_pct);
-        if (rf.close_odds_pct.trim() !== "" && odds == null) {
-          toast.error("Close odds must be between 0 and 100.");
-          return;
-        }
-        const comm = commissionFraction(rf.estimated_commission_pct);
-        if (rf.estimated_commission_pct.trim() !== "" && comm == null) {
-          toast.error("Commission must be between 0% and 50%.");
-          return;
-        }
-        const fields = {
-          referred_person_name: rf.referred_person_name.trim(),
-          referrer_name: rf.referrer.name.trim() || null,
-          referrer_client_id: rf.referrer.id,
-          referral_type: rf.referral_type,
-          referral_date: rf.referral_date || todayLocal(),
-          estimated_price: num(rf.estimated_price),
-          estimated_commission_pct: comm ?? 0.025,
-          close_odds_pct: odds ?? 0.2,
-          expected_close_date: rf.expected_close_date || null,
-          notes: rf.notes.trim() || null,
-        };
-        const { error } = editing
-          ? await supabase.from("referral_opportunities").update(fields).eq("id", editing.id).eq("user_id", user.id)
-          : await supabase.from("referral_opportunities").insert({ ...fields, user_id: user.id, status: "open" });
-        if (error) throw error;
-        toast.success(editing ? "Referral updated." : "Referral logged.");
+      const today = todayLocal();
+      const typed: Partial<PotentialDealForm> =
+        tab === "listing_appointment"
+          ? {
+              client: la.client,
+              address: la.property_address,
+              date: la.appointment_date,
+              price: la.estimated_list_price,
+              commission: la.estimated_commission_pct,
+              odds: la.close_odds_pct,
+              expectedClose: la.expected_close_date,
+              notes: la.notes,
+            }
+          : tab === "buyer_prospect"
+            ? {
+                client: bp.client,
+                address: bp.address,
+                price: bp.estimated_price,
+                commission: bp.estimated_commission_pct,
+                odds: bp.close_odds_pct,
+                expectedClose: bp.expected_close_date,
+                notes: bp.notes,
+              }
+            : {
+                referredName: rf.referred_person_name,
+                referrer: rf.referrer,
+                referralType: rf.referral_type,
+                date: rf.referral_date,
+                price: rf.estimated_price,
+                commission: rf.estimated_commission_pct,
+                odds: rf.close_odds_pct,
+                expectedClose: rf.expected_close_date,
+                notes: rf.notes,
+              };
+      const checked = potentialDealFields(tab, { ...blankPotentialDeal(tab, today), ...typed }, today);
+      if (!checked.ok) {
+        toast.error(
+          tab === "listing_appointment" && checked.problem === "client_not_picked"
+            ? "Pick the client from the list, or clear the Client box."
+            : PROBLEM_TEXT[checked.problem],
+        );
+        return;
       }
+      const table = supabase.from(POTENTIAL_DEAL_TABLE[tab]);
+      const { error } = editing
+        ? await table.update(checked.fields).eq("id", editing.id).eq("user_id", user.id)
+        : await table.insert({ ...checked.fields, ...NEW_POTENTIAL_DEAL[tab], user_id: user.id });
+      if (error) throw error;
+      toast.success(`${SAVED_TEXT[tab]} ${editing ? "updated" : "logged"}.`);
 
       resetForms();
       onOpenChange(false);

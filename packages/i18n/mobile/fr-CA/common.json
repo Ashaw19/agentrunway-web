@@ -45,6 +45,8 @@
     "receipt": "Reçu",
     "trip": "Trajet",
     "client": "Client",
+    "todo": "Tâche",
+    "potential": "Transaction potentielle",
     "deal": "Transaction"
   },
   "money": {
@@ -70,13 +72,36 @@
     "refusedTitle": "Non enregistré",
     "tryAgain": "Réessayer",
     "letGo": "Supprimer",
+    "taskSaved": "Ajouté à votre liste de tâches",
+    "taskRefused": "Impossible d'enregistrer la tâche :",
+    "potentialDealSaved": "Transaction potentielle ajoutée",
+    "potentialDealRefused": "Impossible d'enregistrer la transaction potentielle :",
     "kind": {
       "addActivity": "Activité",
       "addClient": "Nouveau client",
       "addTransaction": "Transaction",
       "addReceipt": "Reçu",
       "advanceStage": "Étape",
-      "captureWrite": "Note vocale"
+      "captureWrite": "Note vocale",
+      "addTask": "Tâche",
+      "addBuyer": "Acheteur",
+      "addListing": "Rendez-vous d'inscription",
+      "addReferral": "Recommandation"
+    }
+  },
+  "todo": {
+    "title": "Ajouter une tâche",
+    "what": "Qu'y a-t-il à faire?",
+    "whatPlaceholder": "Commander la pancarte",
+    "due": "Échéance",
+    "client": "Client (facultatif)",
+    "clientPlaceholder": "Commencez à taper un nom",
+    "clientTitle": "Choisissez le client",
+    "clientNotPicked": "Touchez le nom du client dans la liste, ou videz la case Client.",
+    "priority": "Priorité",
+    "priorities": {
+      "normal": "Normale",
+      "high": "Élevée"
     }
   },
   "discard": {

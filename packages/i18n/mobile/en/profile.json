@@ -350,7 +350,7 @@
     "justDoneTitle": "Just done",
     "undo": "Undo",
     "emptyTitle": "All clear",
-    "emptySubtitle": "Nothing on your checklist. Add items on the web or ask Flight Crew.",
+    "emptySubtitle": "There's nothing on your Checklist.",
     "thisClient": "this client",
     "howDidItGo": "How did it go with {{name}}?",
     "methodLabel": "How you reached them, or tried to",

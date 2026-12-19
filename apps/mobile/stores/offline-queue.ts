@@ -15,16 +15,30 @@ import { supabase } from "../lib/supabase";
 import { useToastStore } from "./toast-store";
 import { whoIsWriting } from "../lib/signed-in-user";
 import { tCommon } from "../lib/say";
-import { activityRow, clientRow, transactionRow } from "@agent-runway/core/lib/write-rows";
+import { activityRow, clientRow, contactTaskRow, pipelineDealRow, transactionRow } from "@agent-runway/core/lib/write-rows";
 import { applyCaptureWrite, insertOnce, isOfflineError, newRecordId, type CaptureWriteCall } from "@agent-runway/core/lib/record-writers";
 import { localISODate } from "@agent-runway/core/lib/local-date";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
+/** The saves that add one row, and the table each goes in. */
+export const ADD_TABLE = {
+  addClient: "clients",
+  addTransaction: "transactions",
+  addActivity: "contact_activities",
+  addReceipt: "receipt_expenses",
+  addTask: "contact_tasks",
+  // A potential deal is one of three kinds (core lib/potential-deal).
+  addBuyer: "pipeline_deals",
+  addListing: "listing_appointments",
+  addReferral: "referral_opportunities",
+} as const;
+export type QueuedAdd = keyof typeof ADD_TABLE;
+
 export interface QueuedMutation {
   id: string;
   /** captureWrite: one confirmed voice-capture write ({ tool, args, id? }), replayed by its Flight Crew writer. */
-  type: "addClient" | "addTransaction" | "addActivity" | "addReceipt" | "advanceStage" | "captureWrite";
+  type: QueuedAdd | "advanceStage" | "captureWrite";
   payload: any;
   /** Who saved it: never sent as someone else who signs in on this phone. */
   userId?: string | null;
@@ -52,7 +66,7 @@ interface OfflineQueueStore {
   processQueue: () => Promise<number>;
   /** A client added on this phone that hasn't reached the database yet. */
   isClientWaiting: (clientId: string) => boolean;
-  /** A client, deal, receipt or activity added on this phone that isn't in the database yet (waiting, or refused). */
+  /** Anything added on this phone that isn't in the database yet (waiting, or refused). */
   isRowWaiting: (rowId: string) => boolean;
   /** Lets a potential deal's waiting stage moves go: it was moved, closed or lost since. */
   dropStageMoves: (dealId: string) => void;
@@ -163,6 +177,19 @@ async function executeMutation(mutation: QueuedMutation, userId: string): Promis
       const { error } = await insertOnce(supabase, "receipt_expenses", { ...mutation.payload, user_id: userId }, userId);
       return result(error);
     }
+    case "addTask": {
+      const { error } = await insertOnce(supabase, ADD_TABLE.addTask, contactTaskRow({ ...mutation.payload, user_id: userId }), userId);
+      return result(error);
+    }
+    case "addBuyer": {
+      const { error } = await insertOnce(supabase, ADD_TABLE.addBuyer, pipelineDealRow({ ...mutation.payload, user_id: userId }), userId);
+      return result(error);
+    }
+    case "addListing":
+    case "addReferral": {
+      const { error } = await insertOnce(supabase, ADD_TABLE[mutation.type], { ...mutation.payload, user_id: userId }, userId);
+      return result(error);
+    }
     case "captureWrite": {
       // The same writer the confirm card used (core record-writers), with
       // the row id the card gave it: if the database saved it before the
@@ -209,14 +236,19 @@ async function send(mutation: QueuedMutation, userId: string): Promise<ExecResul
 }
 
 /** Saves that add a row need an id to be sent safely twice; ones queued before 2026-12-19 have none. */
-const ADDS = new Set<QueuedMutation["type"]>(["addClient", "addTransaction", "addActivity", "addReceipt"]);
+const ADDS = new Set<string>(Object.keys(ADD_TABLE));
 const withRowId = (m: QueuedMutation): QueuedMutation =>
   ADDS.has(m.type) && !m.payload?.id ? { ...m, payload: { ...m.payload, id: newRecordId() } } : m;
 
 /** A save waiting for client `from`, moved to client `to`. */
 function moveToClient(m: QueuedMutation, from: string, to: { id: string; name: string }): QueuedMutation {
-  if (m.type === "addActivity") {
-    return m.payload?.client_id === from ? { ...m, payload: { ...m.payload, client_id: to.id } } : m;
+  if (m.type !== "addClient" && ADDS.has(m.type)) {
+    const p = m.payload ?? {};
+    const moved = {
+      ...(p.client_id === from ? { client_id: to.id, ...("client_name" in p ? { client_name: to.name } : {}) } : {}),
+      ...(p.referrer_client_id === from ? { referrer_client_id: to.id, referrer_name: to.name } : {}),
+    };
+    return Object.keys(moved).length > 0 ? { ...m, payload: { ...p, ...moved } } : m;
   }
   const call = m.payload as CaptureWriteCall | undefined;
   if (m.type !== "captureWrite" || !call || (call.tool !== "logContactActivity" && call.tool !== "createContactTask")) return m;
@@ -232,6 +264,10 @@ export function describeSave(m: QueuedMutation): string {
     : m.type === "addClient" ? p.name
     : m.type === "addTransaction" ? p.address || p.client_name
     : m.type === "addReceipt" ? p.vendor
+    : m.type === "addTask" ? p.title
+    : m.type === "addBuyer" ? p.client_name
+    : m.type === "addListing" ? p.property_address
+    : m.type === "addReferral" ? p.referred_person_name
     : m.type === "captureWrite" ? p.args?.description || p.args?.title || p.args?.name || p.args?.vendor || p.args?.address
     : p.newStage;
   const kind = tCommon(`saves.kind.${m.type}`);

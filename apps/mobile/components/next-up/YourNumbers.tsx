@@ -24,7 +24,7 @@ export function YourNumbers({ onOpen }: { onOpen: (href: string) => void }) {
   const g = gradients(mode);
   const sh = shadows(mode);
   const { t } = useTranslation("home");
-  const { settings, transactions, pipeline, ytdGci, ytdDealCount, pipelineValue } = useDataStore();
+  const { settings, transactions, ytdGci, ytdDealCount, pipelineValue, pipelineCount } = useDataStore();
 
   const gci = ytdGci();
   const deals = ytdDealCount();
@@ -91,7 +91,7 @@ export function YourNumbers({ onOpen }: { onOpen: (href: string) => void }) {
         <MetricCard
           label={t("metrics.pipelineValue")}
           value={fmtCompact(pipVal)}
-          subtitle={t("metrics.deals", { count: pipeline.length })}
+          subtitle={t("metrics.potentialDeals", { count: pipelineCount() })}
           icon={<Briefcase size={16} color={c.primaryLight} />}
           color={c.primaryLight}
           c={c} sh={sh}

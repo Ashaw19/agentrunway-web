@@ -9,6 +9,8 @@ import { fakeDb, type Row } from "../../../../packages/core/lib/__tests__/helper
 import { rememberSignedInUser, whoIsWriting, SESSION_WAIT_MS } from "../signed-in-user";
 import { describeSave, useOfflineQueueStore } from "../../stores/offline-queue";
 import { useDataStore } from "../../stores/data-store";
+import { blankPotentialDeal, potentialDealFields, type PotentialDealForm } from "@agent-runway/core/lib/potential-deal";
+import type { OpportunityType } from "@agent-runway/core/types/database";
 import { withWaitingClients, withWaitingRows, withWaitingStages, type WaitingSave } from "../waiting-saves";
 import { useToastStore } from "../../stores/toast-store";
 
@@ -45,7 +47,7 @@ vi.mock("../supabase", () => ({
 
 const SAM = "00000000-0000-4000-8000-000000000001";
 const DANA = "00000000-0000-4000-8000-0000000000d4";
-const ALL = ["clients", "contact_activities", "receipt_expenses", "transactions", "pipeline_deals", "client_memory_profiles"];
+const ALL = ["clients", "contact_activities", "receipt_expenses", "transactions", "pipeline_deals", "client_memory_profiles", "contact_tasks", "listing_appointments", "referral_opportunities"];
 const seed = (): Record<string, Row[]> => ({
   clients: [{ id: SAM, user_id: USER, name: "Sam Lee", name_search: "sam lee", status: "boarding", archived_at: null }],
 });
@@ -58,6 +60,12 @@ const queue = () => useOfflineQueueStore.getState();
 const call = (extra: Record<string, unknown> = {}) => ({
   client_id: SAM, type: "call" as const, description: "Asked about the roof", activity_date: "2026-12-19T13:00:00.000Z", ...extra,
 });
+const potential = (kind: OpportunityType, form: Partial<PotentialDealForm>) => {
+  const out = potentialDealFields(kind, { ...blankPotentialDeal(kind, "2026-12-19"), ...form }, "2026-12-19");
+  if (!out.ok) throw new Error(out.problem);
+  return out.fields;
+};
+const todo = (extra: Record<string, unknown> = {}) => ({ title: "Order the sign", due_date: "2026-12-20", client_id: null, priority: "normal" as const, ...extra });
 const newClient = (name: string) => ({ name, status: "boarding", tags: [] });
 const receipt = {
   id: "00000000-0000-4000-8000-0000000000e1", vendor: "Irving", expense_date: "2026-12-19", total_amount: 64.4, tax_amount: 8.4,
@@ -75,7 +83,7 @@ beforeEach(() => {
   useToastStore.setState({ message: null } as never);
   useDataStore.setState({
     fetchAll: vi.fn(async () => {}), fetchReceipts: vi.fn(async () => {}),
-    clients: [], transactions: [], receipts: [], recentActivityDates: [], clientActivities: {}, _clientActivitiesFetchedAt: {},
+    clients: [], transactions: [], receipts: [], pipeline: [], listings: [], referrals: [], tasks: [], nextTask: null, schedule: [], recentActivityDates: [], clientActivities: {}, _clientActivitiesFetchedAt: {},
   });
 });
 afterEach(() => { vi.useRealTimers(); });
@@ -131,6 +139,60 @@ describe("with no connection", () => {
     expect(tables.clients.map((c) => c.name)).toEqual(["Sam Lee", "Dana Whitfield"]);
     expect(tables.transactions).toHaveLength(1);
     expect(tables.receipt_expenses).toMatchObject([{ id: receipt.id, user_id: USER, total_amount: 64.4 }]);
+  });
+
+  it("each kind of potential deal and a to-do are kept, shown, counted, and saved once when it's back", async () => {
+    const { db, tables, options } = fakeDb(seed(), { offline: ALL });
+    net.db = db;
+    const sam = { id: SAM, name: "Sam Lee" };
+    await expect(store().addPotentialDeal("listing_appointment", potential("listing_appointment", { address: "1 Elm St", price: "400,000" }))).resolves.toBe(true);
+    await expect(store().addPotentialDeal("buyer_prospect", potential("buyer_prospect", { client: sam, price: "300,000" }))).resolves.toBe(true);
+    await expect(store().addPotentialDeal("referral", potential("referral", { referredName: "Pat Roy", referrer: sam }))).resolves.toBe(true);
+    await expect(store().addTask(todo())).resolves.toBe(true);
+    expect(queue().queue.map((m) => describeSave(m).includes("undefined"))).toEqual([false, false, false, false]);
+    expect(store().listings).toMatchObject([{ property_address: "1 Elm St" }]);
+    expect(store().pipeline).toMatchObject([{ client_name: "Sam Lee", stage: "lead" }]);
+    expect(store().referrals).toMatchObject([{ referred_person_name: "Pat Roy" }]);
+    expect([store().pipelineCount(), store().pipelineValue()]).toEqual([3, 700000]);
+    expect(store().nextTask).toMatchObject({ title: "Order the sign", completed_at: null });
+
+    options.offline = [];
+    await expect(queue().processQueue()).resolves.toBe(4);
+    expect(tables.listing_appointments).toMatchObject([{ id: store().listings[0].id, user_id: USER, status: "scheduled", close_odds_pct: 0.4 }]);
+    expect(tables.pipeline_deals).toMatchObject([{ id: store().pipeline[0].id, user_id: USER, side: "buyer", stage: "lead", client_id: SAM, address: "" }]);
+    expect(tables.referral_opportunities).toMatchObject([{ id: store().referrals[0].id, user_id: USER, status: "open", referrer_client_id: SAM }]);
+    expect(tables.contact_tasks).toMatchObject([{ id: store().tasks[0].id, user_id: USER, due_date: "2026-12-20" }]);
+  });
+
+  it("what was added for a client added offline follows them to the one already on file", async () => {
+    const { db, tables, options } = fakeDb(seed(), { offline: ALL, unique: { clients: ["user_id", "name_search"] } });
+    net.db = db;
+    await store().addClient(newClient("Dana Whitfield") as never);
+    const dana = { id: store().clients[0].id, name: "Dana Whitfield" };
+    await store().addPotentialDeal("buyer_prospect", potential("buyer_prospect", { client: dana }));
+    await store().addPotentialDeal("referral", potential("referral", { referredName: "Pat Roy", referrer: dana }));
+    await store().addTask(todo({ client_id: dana.id }));
+    tables.clients.push({ id: DANA, user_id: USER, name: "Dana Whitfield-Roy", name_search: "dana whitfield", archived_at: null });
+
+    options.offline = [];
+    await queue().processQueue();
+    expect(queue().queue).toEqual([]);
+    expect(tables.pipeline_deals).toMatchObject([{ client_id: DANA, client_name: "Dana Whitfield-Roy" }]);
+    expect(tables.referral_opportunities).toMatchObject([{ referrer_client_id: DANA, referrer_name: "Dana Whitfield-Roy" }]);
+    expect(tables.contact_tasks).toMatchObject([{ client_id: DANA }]);
+    expect(tables.contact_tasks[0]).not.toHaveProperty("client_name");
+  });
+
+  it("a potential deal or to-do still waiting can't be changed until it is sent", async () => {
+    const { db } = fakeDb(seed(), { offline: ALL });
+    net.db = db;
+    await store().addPotentialDeal("buyer_prospect", potential("buyer_prospect", { client: { id: SAM, name: "Sam Lee" } }));
+    await store().addTask(todo());
+    await expect(store().advancePipelineStage(store().pipeline[0].id, "showing")).resolves.toBe(false);
+    await expect(store().markPipelineDealLost(store().pipeline[0].id, "other" as never, "x")).resolves.toBe(false);
+    await expect(store().markTaskDone(store().tasks[0])).resolves.toBe(false);
+    expect(store().tasks).toHaveLength(1);
+    expect(useToastStore.getState().message).toBe("saves.notSentYet");
   });
 
   it("trying again and again never uses up a save's tries", async () => {
@@ -197,6 +259,30 @@ describe("a save the database took, with the reply lost", () => {
     await vi.advanceTimersByTimeAsync(8_000);
     await expect(saving).resolves.toBe(true);
     expect(queue().queue).toHaveLength(1);
+  });
+});
+
+describe("a new potential deal or to-do", () => {
+  it("is not saved twice when the reply is lost", async () => {
+    const { db, tables, options } = fakeDb(seed(), { lostReplies: ["listing_appointments", "contact_tasks"] });
+    net.db = db;
+    await store().addPotentialDeal("listing_appointment", potential("listing_appointment", { address: "1 Elm St" }));
+    await store().addTask(todo());
+    options.lostReplies = [];
+    await queue().processQueue();
+    expect(queue().queue).toEqual([]);
+    expect(queue().failed).toEqual([]);
+    expect(tables.listing_appointments).toHaveLength(1);
+    expect(tables.contact_tasks).toHaveLength(1);
+  });
+
+  it("comes off the list when the database refuses it, and the form stays open", async () => {
+    const refused = { code: "23514", message: "check" };
+    net.db = fakeDb(seed(), { fail: { listing_appointments: refused, contact_tasks: refused } }).db;
+    await expect(store().addPotentialDeal("listing_appointment", potential("listing_appointment", { address: "1 Elm St" }))).resolves.toBe(false);
+    await expect(store().addTask(todo())).resolves.toBe(false);
+    expect([store().listings, store().tasks, queue().queue]).toEqual([[], [], []]);
+    expect(store().nextTask).toBeNull();
   });
 });
 
@@ -337,6 +423,19 @@ describe("an open profile", () => {
     // Not marked as read, so it is asked for once there is a connection.
     expect(store()._clientActivitiesFetchedAt[SAM] || 0).toBe(0);
     expect(net.getUser).not.toHaveBeenCalled();
+  });
+});
+
+describe("an open profile on a bad connection", () => {
+  it("shows what was just logged without waiting for the read to give up", async () => {
+    net.db = fakeDb(seed(), { offline: ALL }).db;
+    await store().addActivity(call());
+    useDataStore.setState({ clientActivities: {} });
+    // A read that never answers.
+    const never: Record<string, unknown> = new Proxy({}, { get: (_t, k) => (k === "then" ? () => {} : () => never) });
+    net.db = { from: () => never };
+    void store().fetchClientActivities(SAM);
+    await vi.waitFor(() => expect(store().clientActivities[SAM]).toMatchObject([{ description: "Asked about the roof" }]));
   });
 });
 
