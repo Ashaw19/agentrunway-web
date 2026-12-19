@@ -47,7 +47,7 @@ function average(values: number[]): number {
 function insightLines(
   own: TeamPerformanceRow,
   ownTouchpoints: number,
-  team: { gci: number; deals: number; pipelineCount: number; pipelineValue: number; touchpoints: number; members: number },
+  team: { gci: number; deals: number; pipelineCount: number; pipelineValue: number; touchpoints: number; members: number; othersRounded?: boolean },
   leaderName: string,
   input: TeamContextInput,
 ): string {
@@ -70,6 +70,7 @@ function insightLines(
         avg_expense_ratio: null,
         avg_ytd_touchpoints: team.touchpoints,
         member_count: team.members,
+        others_rounded: team.othersRounded,
       },
       leaderFirstName: leaderName,
       teamName: input.teamName,
@@ -111,6 +112,7 @@ IMPORTANT: This agent can see only their own figures and these anonymous average
         pipelineValue: Number(averages.avg_pipeline_value ?? 0),
         touchpoints: 0,
         members: averages.member_count,
+        othersRounded: true,
       },
       "your team leader",
       input,

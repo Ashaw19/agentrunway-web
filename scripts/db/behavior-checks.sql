@@ -882,7 +882,7 @@ BEGIN
   -- A throwaway database: give the signed-in role the table grants prod has.
   -- UPDATE on organizations is left alone; 00217 sets it column by column.
   GRANT SELECT, INSERT, UPDATE, DELETE ON organization_members, organization_invitations TO authenticated;
-  GRANT SELECT, INSERT ON security_audit_log TO authenticated;
+  GRANT SELECT ON security_audit_log TO authenticated; -- INSERT was revoked by 00219
   GRANT SELECT ON org_agent_performance TO authenticated;
 
   -- ── Figures: one closed deal, and it belongs to agent2 ──
@@ -900,6 +900,11 @@ BEGIN
     IF v_n < 1 THEN RAISE EXCEPTION 'behaviour check: leader % cannot read the audit log', v_uid; END IF;
     INSERT INTO organization_invitations (org_id, email, role, invited_by)
     VALUES (v_org, v_uid || '-invitee@example.test', 'agent', v_uid);
+    BEGIN
+      INSERT INTO security_audit_log (org_id, actor_id, action) VALUES (v_org, v_uid, 'member_removed');
+      RAISE EXCEPTION 'behaviour check: leader % could write to the audit log directly', v_uid;
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
     UPDATE organizations SET name = 'CI Team' WHERE id = v_org;
     GET DIAGNOSTICS v_n = ROW_COUNT;
     IF v_n <> 1 THEN RAISE EXCEPTION 'behaviour check: leader % cannot edit the team''s settings', v_uid; END IF;
@@ -941,6 +946,16 @@ BEGIN
     GET DIAGNOSTICS v_n = ROW_COUNT;
     IF v_n <> 0 THEN RAISE EXCEPTION 'behaviour check: an agent could edit the team''s settings'; END IF;
     BEGIN
+      INSERT INTO security_audit_log (org_id, actor_id, action) VALUES (v_org, v_uid, 'settings_changed');
+      RAISE EXCEPTION 'behaviour check: an agent could write to the audit log';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+      INSERT INTO organizations (name, slug, type, owner_id, is_beta) VALUES ('CI Free', 'ci-free-219', 'team', v_uid, true);
+      RAISE EXCEPTION 'behaviour check: a signed-in user could create a beta organization directly';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
       UPDATE organization_members SET role = 'team_leader' WHERE org_id = v_org AND user_id = v_uid;
       RAISE EXCEPTION 'behaviour check: an agent could promote themselves';
     EXCEPTION WHEN raise_exception THEN
@@ -963,6 +978,24 @@ BEGIN
     END;
     RESET ROLE;
   END LOOP;
+
+  -- GCI by month adds up (00219): agent2, on tier2, closes two more deals.
+  -- January 10,000 + 5,000, and 2,000 in December. Put back afterwards, because
+  -- the averages below count on one deal each.
+  INSERT INTO transactions (user_id, date, sale_price, commission_pct, status) VALUES
+    (v_agent2, date_trunc('year', now())::date + 5,                      200000, 0.025, 'closed'),
+    (v_agent2, (date_trunc('year', now()) + interval '11 months')::date,  80000, 0.025, 'closed');
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_owner, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_owner::text, true);
+  SET LOCAL ROLE authenticated;
+  SELECT ytd_gci, deal_count, monthly_gci INTO v_avg FROM org_agent_performance WHERE org_id = v_org AND user_id = v_agent2;
+  RESET ROLE;
+  IF (v_avg.monthly_gci ->> '1')::numeric IS DISTINCT FROM 15000 OR (v_avg.monthly_gci ->> '12')::numeric IS DISTINCT FROM 2000
+     OR v_avg.ytd_gci IS DISTINCT FROM 17000 OR v_avg.deal_count IS DISTINCT FROM 3 THEN
+    RAISE EXCEPTION 'behaviour check: GCI by month is % (year %, % deals), expected 15000 in January, 2000 in December, 17000 and 3',
+      v_avg.monthly_gci, v_avg.ytd_gci, v_avg.deal_count;
+  END IF;
+  DELETE FROM transactions WHERE user_id = v_agent2 AND sale_price IN (200000, 80000);
 
   -- With three more producers (admin, leader, agent) the average appears for
   -- everyone who has 3 OTHER producers. For the agent: 10,000 × 3 over the 4
@@ -1127,8 +1160,10 @@ BEGIN
   IF has_table_privilege('anon', 'public.org_agent_performance', 'SELECT')
      OR has_function_privilege('anon', 'public.fn_org_team_averages(uuid)', 'EXECUTE')
      OR has_column_privilege('authenticated', 'public.organizations', 'owner_id', 'UPDATE')
-     OR has_column_privilege('authenticated', 'public.organizations', 'subscription_status', 'UPDATE') THEN
-    RAISE EXCEPTION 'behaviour check: a grant 00217 removes is still there';
+     OR has_column_privilege('authenticated', 'public.organizations', 'subscription_status', 'UPDATE')
+     OR has_table_privilege('authenticated', 'public.security_audit_log', 'INSERT')
+     OR has_table_privilege('authenticated', 'public.organizations', 'INSERT') THEN
+    RAISE EXCEPTION 'behaviour check: a grant 00217 or 00219 removes is still there';
   END IF;
 
   RAISE NOTICE 'behaviour checks (00217 team privacy): all passed';
