@@ -19,7 +19,7 @@ import { useDataStore } from "@/stores/data-store";
 import type { ContactTask } from "@/stores/data-store";
 import { useNextUpStore, type PendingCall } from "@/stores/next-up-store";
 import { useToastStore } from "@/stores/toast-store";
-import { useOfflineQueueStore } from "@/stores/offline-queue";
+import { describeSave, useOfflineQueueStore } from "@/stores/offline-queue";
 import {
   useColors,
   useTheme,
@@ -60,7 +60,7 @@ import { handledToast } from "@/lib/next-up-copy";
 import { scoreView } from "@/lib/score-view";
 import { SCORE_SHEETS_CLOSED, scoreSheets } from "@/lib/score-sheets";
 import { localISODate } from "@agent-runway/core/lib/local-date";
-import { afterCallReturn, telUrl } from "@/lib/post-call";
+import { CALL_START_MS, afterCallReturn, telUrl } from "@/lib/post-call";
 import { sendQueuedText } from "@/lib/send-queued-text";
 import { queuedTextDeps } from "@/lib/queued-text-deps";
 import { WelcomeHeader } from "@/components/next-up/WelcomeHeader";
@@ -189,7 +189,13 @@ export default function DashboardScreen() {
     if (!call || sheetOpen.current) return;
     const next = afterCallReturn(call, Date.now());
     if (next === "ask") setNoteSheet({ kind: "call", call });
-    else if (next === "clear") useNextUpStore.getState().clearPendingCall();
+    else if (next === "clear") {
+      // The app can be in front for a moment between "Call" and the call.
+      setTimeout(() => {
+        const still = useNextUpStore.getState().pendingCall;
+        if (still?.at === call.at && afterCallReturn(still, Date.now()) === "clear") useNextUpStore.getState().clearPendingCall();
+      }, CALL_START_MS);
+    }
   }, []);
 
   useEffect(() => { fetchAll(); fetchOutreach(); fetchReceipts(); setStarted(true); }, []);
@@ -276,7 +282,16 @@ export default function DashboardScreen() {
   const streak = contactStreak();
   const checklistOverdue = checklistRowHasOverdue(view, tasks, clock.today);
 
-  const { pendingCount: offlinePending, isOnline } = useOfflineQueueStore();
+  const { pendingCount: offlinePending, isOnline, failed: refusedSaves, retryAllFailed, dismissAllFailed } = useOfflineQueueStore();
+
+  // Saves the database refused: what each was, and try again or let them go.
+  const showRefused = () => {
+    Alert.alert(tCommon("saves.refusedTitle"), refusedSaves.map(describeSave).join("\n"), [
+      { text: tCommon("nav.close"), style: "cancel" },
+      { text: tCommon("saves.letGo"), style: "destructive", onPress: dismissAllFailed },
+      { text: tCommon("saves.tryAgain"), onPress: () => { void retryAllFailed().then((saved) => { if (saved > 0) void fetchAll(); }); } },
+    ]);
+  };
 
   // The skeleton only covers a first open with nothing cached at all, until
   // that first refresh ends (an empty "all caught up" would be wrong there).
@@ -558,6 +573,14 @@ export default function DashboardScreen() {
                   ? tCommon(formatLastSyncedKey(lastFetched).key, { count: formatLastSyncedKey(lastFetched).count })
                   : ""}
         </Text>
+
+        {refusedSaves.length > 0 && (
+          <Pressable onPress={showRefused} accessibilityRole="button" style={{ marginTop: -Space.md, marginBottom: Space.xl }}>
+            <Text style={{ ...Type.caption, fontWeight: "600", color: c.danger }}>
+              {tCommon("saves.refusedLine", { count: refusedSaves.length })}
+            </Text>
+          </Pressable>
+        )}
 
         {/* ── 3. Next up, or (with nothing on it) all clear and what's next, in its place ── */}
         {view.stack.length > 0 ? (

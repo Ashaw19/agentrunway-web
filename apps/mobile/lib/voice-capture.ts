@@ -30,6 +30,7 @@ import {
   type RecordingOptions,
 } from "expo-audio";
 import { supabase } from "./supabase";
+import { signedInUserId } from "./signed-in-user";
 import { localISODate } from "@agent-runway/core/lib/local-date";
 import { applyCaptureWrites, type SaveResult } from "@agent-runway/core/lib/capture/proposals";
 import type { CaptureContext, CaptureProposal, ProposedWrite } from "@agent-runway/core/lib/capture/types";
@@ -226,13 +227,7 @@ export async function saveCapture(writes: ProposedWrite[], options: SaveCaptureO
   // Not auth.getUser(): that asks the server, so with no connection every
   // item failed as "sign in again" and nothing was queued.
   let userId = options.userId ?? null;
-  if (!userId) {
-    try {
-      userId = (await supabase.auth.getSession()).data.session?.user.id ?? null;
-    } catch {
-      userId = null;
-    }
-  }
+  if (!userId) userId = await signedInUserId();
   if (!userId) {
     return writes.map((w) => ({ writeId: w.id, tool: w.tool, status: "failed" as const, message: "Sign in again to save." }));
   }
@@ -241,7 +236,7 @@ export async function saveCapture(writes: ProposedWrite[], options: SaveCaptureO
     today: options.today || localISODate(),
     rowIds: options.rowIds,
     queue: (call) => {
-      queue.enqueue("captureWrite", call);
+      queue.enqueue("captureWrite", call, userId);
       return true;
     },
   });

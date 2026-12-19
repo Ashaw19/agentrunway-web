@@ -1,7 +1,7 @@
 /**
  * Log a call, text, showing, meeting or note against a client: the "+"
- * sheet's first action (components/add/AddSheet.tsx). Moved from the
- * dashboard on 2026-10-20, unchanged.
+ * sheet's first action (components/add/AddButton.tsx). It starts on Call,
+ * which counts as contact, and only a Note needs words.
  */
 import { useMemo, useRef, useState } from "react";
 import { View, Text, Pressable, TextInput, type TextInputInstance } from "react-native";
@@ -76,7 +76,7 @@ export function QuickCaptureSheet({
   const { clients, addActivity } = useDataStore();
   const [clientQuery, setClientQuery] = useState("");
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
-  const [activityType, setActivityType] = useState<ActivityType>("note");
+  const [activityType, setActivityType] = useState<ActivityType>("call");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const notesRef = useRef<TextInputInstance>(null);
@@ -95,38 +95,40 @@ export function QuickCaptureSheet({
     setTimeout(() => notesRef.current?.focus(), 100);
   };
 
+  const reset = () => {
+    setClientQuery("");
+    setSelectedClient(null);
+    setActivityType("call");
+    setNotes("");
+  };
+
+  const canSave = !!selectedClient && (activityType !== "note" || notes.trim().length > 0) && !saving;
+
   const handleSave = async () => {
-    if (!selectedClient || !notes.trim()) return;
+    if (!selectedClient || !canSave) return;
     setSaving(true);
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch {}
-    await addActivity({
+    const ok = await addActivity({
       client_id: selectedClient.id,
       type: activityType,
       description: notes.trim(),
       activity_date: new Date().toISOString(),
     });
     setSaving(false);
-    setClientQuery("");
-    setSelectedClient(null);
-    setActivityType("note");
-    setNotes("");
+    if (!ok) return; // a toast says why; what was typed stays
+    reset();
     onClose();
   };
 
   const handleClose = () => {
-    setClientQuery("");
-    setSelectedClient(null);
-    setActivityType("note");
-    setNotes("");
+    reset();
     onClose();
   };
 
-  const canSave = selectedClient && notes.trim().length > 0 && !saving;
-
   return (
-    <Sheet visible={visible} onClose={handleClose} title={t("quickCapture.title")}>
+    <Sheet visible={visible} onClose={handleClose} title={t("quickCapture.title")} dirty={clientQuery.trim() !== "" || notes.trim() !== ""}>
       <View style={{ gap: Space.lg, paddingBottom: Space.lg }}>
         <View>
           <Text style={{ ...Type.label, color: c.textMuted, marginBottom: Space.sm }}>{t("quickCapture.clientLabel")}</Text>
@@ -205,7 +207,7 @@ export function QuickCaptureSheet({
         </View>
 
         <View>
-          <Text style={{ ...Type.label, color: c.textMuted, marginBottom: Space.sm }}>{t("quickCapture.notesLabel")}</Text>
+          <Text style={{ ...Type.label, color: c.textMuted, marginBottom: Space.sm }}>{t(activityType === "note" ? "quickCapture.notesLabel" : "quickCapture.notesOptional")}</Text>
           <TextInput
             ref={notesRef}
             value={notes}

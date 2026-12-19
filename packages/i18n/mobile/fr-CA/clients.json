@@ -29,14 +29,18 @@
     "noPhone": "Aucun numéro de téléphone",
     "noPhoneBody": "Ajoutez un numéro de téléphone pour ce client d'abord.",
     "noEmail": "Aucun courriel",
-    "noEmailBody": "Ajoutez un courriel pour ce client d'abord."
+    "noEmailBody": "Ajoutez un courriel pour ce client d'abord.",
+    "phoneDidNotOpen": "L'application Téléphone ne s'est pas ouverte. Son numéro est le {{value}}.",
+    "messagesDidNotOpen": "L'application Messages ne s'est pas ouverte. Son numéro est le {{value}}.",
+    "mailDidNotOpen": "L'application Mail ne s'est pas ouverte. Son courriel est {{value}}."
   },
   "activity": {
     "call": "Appel",
     "text": "Texto",
     "meeting": "Rencontre",
     "showing": "Visite",
-    "note": "Note"
+    "note": "Note",
+    "email": "Courriel"
   },
   "detail": {
     "lastContact": "Dernier contact",
@@ -47,6 +51,7 @@
     "flightStatus": "STATUT DE VOL",
     "recentActivity": "ACTIVITÉ RÉCENTE",
     "noActivity": "Aucune activité enregistrée",
+    "activityNotLoaded": "Impossible de charger l'activité passée. Rouvrez cette fiche une fois en ligne.",
     "notes": "NOTES",
     "deals": "TRANSACTIONS",
     "noLinkedDeals": "Aucune transaction liée",

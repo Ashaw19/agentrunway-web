@@ -75,7 +75,7 @@ export function CompleteTaskSheet({
   };
 
   return (
-    <Sheet visible={!!task} onClose={() => !busy && onClose()} title={task.title} maxHeight="90%">
+    <Sheet visible={!!task} onClose={() => !busy && onClose()} title={task.title} maxHeight="90%" dirty={note.trim() !== ""}>
       <View style={{ gap: Space.lg, paddingBottom: Space.lg }}>
         <Text style={[Type.body, { color: c.textMuted }]}>{t("checklist.howDidItGo", { name })}</Text>
 

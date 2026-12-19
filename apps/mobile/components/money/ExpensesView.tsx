@@ -36,7 +36,10 @@ import { useMileageStore } from "@/stores/mileage-store";
 import { atlanticISODate } from "@agent-runway/core/lib/local-date";
 import { supabase } from "@/lib/supabase";
 import { FiledReceiptsSection } from "@/components/money/FiledReceiptsSection";
-import { validateExpenseAmount } from "@agent-runway/core/validation/input-guards";
+import { parseDollar, validateExpenseAmount } from "@agent-runway/core/validation/input-guards";
+import { newRecordId } from "@agent-runway/core/lib/record-writers";
+import { confirmDiscard } from "@/lib/confirm-discard";
+import { tCommon } from "@/lib/say";
 import { expenseTaxContext, receiptTotalsToDate } from "@agent-runway/core/engines/expense-totals-engine";
 import { receiptSections, toFilingFrequency, type ReceiptSection } from "@agent-runway/core/lib/receipt-sections";
 import type { FilingFrequency } from "@agent-runway/core/types/database";
@@ -145,6 +148,34 @@ function categoryColor(key: string | null): string {
 
 // ── Component ──────────────────────────────────────────────────────────────────
 
+interface ScanExtras {
+  receiptPath: string | null;
+  currency: string;
+  raw: unknown;
+}
+const NO_SCAN: ScanExtras = { receiptPath: null, currency: "CAD", raw: null };
+
+/** Longest a scan may take (the server allows itself 30 seconds, plus the upload). */
+const SCAN_TIMEOUT_MS = 60_000;
+
+/** The photo of a receipt that won't be saved. Best effort: a leftover photo is in no total. */
+function removePhoto(path: string | null | undefined): void {
+  if (!path) return;
+  supabase.storage.from("receipts").remove([path]).then(
+    ({ error }) => { if (error) console.warn("receipt photo not removed:", error.message); },
+    () => {},
+  );
+}
+
+/** A real calendar day, as the Date box takes it (2026-12-19). */
+function isISODay(text: string): boolean {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!parts) return false;
+  const [year, month, day] = parts.slice(1).map(Number);
+  const date = new Date(year, month - 1, day, 12);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+}
+
 /**
  * Expenses, the first view of the Money tab (app/(app)/(tabs)/money.tsx).
  * `autoScan` opens the receipt camera once on arrival (the "+" sheet's
@@ -157,7 +188,7 @@ export default function ExpensesView({
   onAutoScanHandled,
   keyboardOffset = 0,
 }: { autoScan?: boolean; onAutoScanHandled?: () => void; keyboardOffset?: number } = {}) {
-  const { receipts, fetchReceipts, settings } = useDataStore();
+  const { receipts, fetchReceipts, addReceipt, settings } = useDataStore();
   const [state, setState] = useState<ScreenState>("idle");
   const [refreshing, setRefreshing] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
@@ -179,7 +210,14 @@ export default function ExpensesView({
   const [notes, setNotes] = useState("");
   const [ocrConfidence, setOcrConfidence] = useState(0);
   const [showCategories, setShowCategories] = useState(false);
-  const [uploadedReceiptId, setUploadedReceiptId] = useState<string | null>(null);
+  // What the scan sent back besides the fields on screen. Nothing is in the
+  // books until Save (the scan is a draft).
+  const [scan, setScan] = useState<ScanExtras>(NO_SCAN);
+  // The id the expense is saved under: a second try can't add it twice.
+  const receiptId = useRef(newRecordId());
+  // The scan on screen. A cancelled or retaken one answers to an old number.
+  const scanNumber = useRef(0);
+  const [saving, setSaving] = useState(false);
 
   // ── Expense Summary Metrics ──────────────────────────────────────────────
 
@@ -296,7 +334,7 @@ export default function ExpensesView({
     if (state === "idle") void openCamera();
   }, [autoScan, onAutoScanHandled, openCamera, state]);
 
-  const capturePhoto = useCallback(async () => {
+  const capturePhoto = async () => {
     if (!cameraRef.current) return;
     try {
       const photo = await cameraRef.current.takePictureAsync({
@@ -313,9 +351,9 @@ export default function ExpensesView({
       console.error("Capture failed:", err);
       Alert.alert("Capture Failed", "Please try again.");
     }
-  }, []);
+  };
 
-  const pickFromGallery = useCallback(async () => {
+  const pickFromGallery = async () => {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ["images"],
       quality: 0.8,
@@ -327,26 +365,28 @@ export default function ExpensesView({
       setState("review");
       uploadAndOcr(result.assets[0].uri);
     }
-  }, []);
+  };
 
   // ── Upload + OCR ──────────────────────────────────────────────────────────
 
-  const uploadAndOcr = useCallback(async (uri: string) => {
+  const uploadAndOcr = async (uri: string) => {
+    const number = ++scanNumber.current;
+    const current = () => number === scanNumber.current;
     setState("uploading");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SCAN_TIMEOUT_MS);
 
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      if (!session) {
-        Alert.alert("Not Signed In", "Please sign in to scan receipts.");
-        setState("idle");
-        return;
-      }
+      if (!session) throw new Error("no session");
 
       // Build form data
       const formData = new FormData();
       // Expo's fetch (SDK 56+) takes an expo-file-system File; React Native's
       // { uri, type, name } part is refused before the request is sent.
       formData.append("file", new File(uri) as unknown as Blob);
+      // Read it only: the expense is added on Save.
+      formData.append("draft", "1");
 
       const res = await fetch(`${API_URL}/api/mobile/receipts/scan`, {
         method: "POST",
@@ -354,6 +394,7 @@ export default function ExpensesView({
           Authorization: `Bearer ${session.access_token}`,
         },
         body: formData,
+        signal: controller.signal,
       });
 
       const json = await res.json();
@@ -364,7 +405,11 @@ export default function ExpensesView({
 
       // Populate review fields from OCR
       const receipt = json.receipt;
-      setUploadedReceiptId(receipt.id ?? null);
+      if (!current()) {
+        removePhoto(receipt.receipt_path);
+        return;
+      }
+      setScan({ receiptPath: receipt.receipt_path ?? null, currency: receipt.currency ?? "CAD", raw: receipt.ocr_raw ?? null });
       setVendor(receipt.vendor ?? "");
       setAmount(receipt.total_amount?.toString() ?? "");
       setTaxAmount(receipt.tax_amount?.toString() ?? "");
@@ -375,78 +420,75 @@ export default function ExpensesView({
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (err) {
+      if (!current()) return;
       console.error("Upload/OCR failed:", err);
       // Still show review with empty fields so user can fill manually
-      setUploadedReceiptId(null);
-      setVendor("");
-      setAmount("");
-      setTaxAmount("");
+      setScan(NO_SCAN);
       setExpenseDate(todayFormatted());
-      setCategory("");
-      setOcrConfidence(0);
       setState("review");
 
       Alert.alert(
-        "OCR Failed",
-        "We couldn't read the receipt automatically. You can fill in the details manually."
+        "The receipt didn't scan",
+        "Check your connection and scan it again, or type the details in yourself. If you type them in, the photo won't be attached.",
+        [
+          { text: "Type it in", style: "cancel" },
+          { text: "Scan again", onPress: () => { if (current()) void uploadAndOcr(uri); } },
+        ],
       );
+    } finally {
+      clearTimeout(timer);
     }
-  }, []);
+  };
 
-  // ── Save (update existing record with user edits) ─────────────────────────
+  // ── Save: this is what adds the expense ───────────────────────────────────
 
-  const saveReceipt = useCallback(async () => {
-    try {
-      const session = (await supabase.auth.getSession()).data.session;
-      if (!session) return;
+  const saveReceipt = async () => {
+    if (saving) return;
+    // "1,234.50" is $1,234.50, not $1.
+    const parsedAmount = parseDollar(amount);
+    const parsedTax = parseDollar(taxAmount);
 
-      // The server already created the record during upload.
-      // Update it with user's edits if they changed anything.
-      const parsedAmount = parseFloat(amount) || null;
-      const parsedTax = parseFloat(taxAmount) || null;
-
-      // Validate expense amount
-      const amountCheck = validateExpenseAmount(parsedAmount);
-      if (!amountCheck.valid) {
-        Alert.alert("Invalid Amount", amountCheck.errors[0]);
-        return;
-      }
-
-      if (!uploadedReceiptId) {
-        Alert.alert("Save Failed", "No receipt ID found. Please re-scan the receipt.");
-        return;
-      }
-
-      await supabase
-        .from("receipt_expenses")
-        .update({
-          vendor: vendor || null,
-          total_amount: parsedAmount,
-          tax_amount: parsedTax,
-          subtotal: parsedAmount && parsedTax
-            ? parsedAmount - parsedTax
-            : null,
-          expense_date: expenseDate || null,
-          category_key: category || null,
-          notes: notes || null,
-        })
-        .eq("id", uploadedReceiptId);
-
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      resetState();
-      await fetchReceipts();
-    } catch (err) {
-      console.error("Save failed:", err);
-      Alert.alert("Save Failed", "Please try again.");
+    const amountCheck = validateExpenseAmount(parsedAmount);
+    if (!amountCheck.valid) {
+      Alert.alert("Invalid Amount", amountCheck.errors[0]);
+      return;
     }
-  }, [vendor, amount, taxAmount, expenseDate, category, notes, fetchReceipts, uploadedReceiptId]);
+    const date = expenseDate.trim();
+    if (date && !isISODay(date)) {
+      Alert.alert("Check the Date", `Type the date like this: ${todayFormatted()}`);
+      return;
+    }
+
+    setSaving(true);
+    const ok = await addReceipt({
+      id: receiptId.current,
+      vendor: vendor.trim() || null,
+      total_amount: parsedAmount,
+      tax_amount: parsedTax,
+      subtotal: parsedAmount && parsedTax ? Math.round((parsedAmount - parsedTax) * 100) / 100 : null,
+      currency: scan.currency,
+      expense_date: date || null,
+      category_key: category || null,
+      notes: notes.trim() || null,
+      receipt_path: scan.receiptPath,
+      ocr_confidence: scan.receiptPath ? ocrConfidence : null,
+      ocr_raw: scan.raw,
+    });
+    setSaving(false);
+    if (!ok) return; // a toast says why; what was typed stays
+
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    resetState();
+  };
 
   // ── Reset ─────────────────────────────────────────────────────────────────
 
   const resetState = useCallback(() => {
+    scanNumber.current += 1;
+    receiptId.current = newRecordId();
     setState("idle");
     setImageUri(null);
-    setUploadedReceiptId(null);
+    setScan(NO_SCAN);
     setVendor("");
     setAmount("");
     setTaxAmount("");
@@ -456,6 +498,27 @@ export default function ExpensesView({
     setOcrConfidence(0);
     setShowCategories(false);
   }, []);
+
+  /** X on a receipt that isn't saved: ask, then let it and its photo go. */
+  const discardReceipt = () => {
+    if (saving) return;
+    const asked = receiptId.current;
+    confirmDiscard(() => {
+      if (receiptId.current !== asked) return; // that one is done with
+      removePhoto(scan.receiptPath);
+      resetState();
+    }, tCommon("discard.receipt"));
+  };
+
+  /** Retake: the first photo goes; a note already typed stays. */
+  const retake = () => {
+    if (saving) return;
+    const note = notes;
+    removePhoto(scan.receiptPath);
+    resetState();
+    setNotes(note);
+    void openCamera();
+  };
 
   // ── Camera View ───────────────────────────────────────────────────────────
   // Full screen over the tabs: the view sits under the Money header, the
@@ -590,7 +653,10 @@ export default function ExpensesView({
                 {isUploading ? "Processing..." : "Review Receipt"}
               </Text>
               <Pressable
-                onPress={resetState}
+                onPress={discardReceipt}
+                disabled={saving}
+                accessibilityRole="button"
+                accessibilityLabel={tCommon("nav.close")}
                 hitSlop={Space.sm}
                 style={({ pressed }) => ({
                   width: 44,
@@ -747,10 +813,8 @@ export default function ExpensesView({
                 {/* Action buttons */}
                 <View style={{ flexDirection: "row", gap: Space.md, marginTop: Space.sm }}>
                   <Pressable
-                    onPress={() => {
-                      resetState();
-                      openCamera();
-                    }}
+                    onPress={retake}
+                    disabled={saving}
                     style={({ pressed }) => ({
                       flex: 1,
                       flexDirection: "row",
@@ -775,6 +839,7 @@ export default function ExpensesView({
 
                   <Pressable
                     onPress={saveReceipt}
+                    disabled={saving}
                     style={({ pressed }) => ({
                       flex: 1,
                       flexDirection: "row",
@@ -791,7 +856,7 @@ export default function ExpensesView({
                   >
                     <Check size={18} color="#FFF" />
                     <Text style={{ ...Type.bodyBold, color: "#FFF" }}>
-                      Save
+                      {saving ? "Saving..." : "Save"}
                     </Text>
                   </Pressable>
                 </View>

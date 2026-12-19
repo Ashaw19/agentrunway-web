@@ -473,10 +473,10 @@ describe("a logged activity", () => {
     expect(store().recentActivityDates).toEqual([at(2026, 10, 18, 9)]);
   });
 
-  it("stays on the dates when it is only waiting to sync (no connection)", async () => {
+  it("counts as logged when it is only waiting to sync (no connection)", async () => {
     net.override.contact_activities = async () => ({ data: null, error: { message: "TypeError: Network request failed" } });
 
-    await expect(store().addActivity(activity)).resolves.toBe(false);
+    await expect(store().addActivity(activity)).resolves.toBe(true);
 
     expect(store().recentActivityDates).toEqual([activity.activity_date]);
     expect(useOfflineQueueStore.getState().queue).toHaveLength(1);

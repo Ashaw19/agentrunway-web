@@ -9,6 +9,7 @@ import { Platform } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as Device from "expo-device";
 import { supabase } from "./supabase";
+import { signedInUserId } from "./signed-in-user";
 
 // ── Notification Behavior ───────────────────────────────────────────────────
 
@@ -174,14 +175,12 @@ export async function saveNotificationPreferences(
   prefs: Partial<NotificationPreferences>
 ): Promise<boolean> {
   try {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) return false;
+    const userId = await signedInUserId();
+    if (!userId) return false;
 
     const { error } = await supabase.from("notification_preferences").upsert(
       {
-        user_id: user.id,
+        user_id: userId,
         ...prefs,
         updated_at: new Date().toISOString(),
       },

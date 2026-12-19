@@ -15,6 +15,9 @@
 /** How long after dialling the dashboard still asks how the call went. */
 export const POST_CALL_WINDOW_MS = 2 * 60 * 60 * 1000;
 
+/** How long the app may be in front between iOS's "Call" and the call taking the phone. */
+export const CALL_START_MS = 2_000;
+
 /** A pending call, as the store keeps it: when it was placed, and when the app then went to the background. */
 export interface CallTimes {
   at: number;

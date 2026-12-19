@@ -37,6 +37,7 @@ import {
 } from "@agent-runway/core/lib/capture/types";
 import { localISODate } from "@agent-runway/core/lib/local-date";
 import { Button } from "@/components/ui/Button";
+import { useSheetDirty } from "@/components/ui/Sheet";
 import { Input } from "@/components/ui/Input";
 import { DateField } from "@/components/ui/DateField";
 import { EXPENSE_CATEGORY_LABELS, isExpenseCategoryKey } from "@/lib/expense-categories";
@@ -91,6 +92,9 @@ export function VoiceCaptureCard({ proposal, onClose, onSaved }: Props) {
   );
   const blocked = pending.filter((w) => problems[w.id].length > 0).length;
   const allDone = Object.keys(results).length > 0 && pending.length === 0;
+
+  // Not saved yet: closing the sheet would lose the note.
+  useSheetDirty(writes.length > 0 && !allDone);
 
   const update = (next: ProposedWrite) => setWrites((ws) => ws.map((w) => (w.id === next.id ? next : w)));
 

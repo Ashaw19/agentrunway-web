@@ -32,6 +32,10 @@ import type { ChecklistContactMethod } from "@agent-runway/core/lib/checklist";
 import { markMemoryStale } from "@agent-runway/core/lib/client-memory-stale";
 import type { OpportunityLossReason } from "@agent-runway/core/lib/opportunity-loss-reasons";
 import { activityRow, clientRow, pipelineDealRow, transactionRow } from "@agent-runway/core/lib/write-rows";
+import { insertOnce, newRecordId } from "@agent-runway/core/lib/record-writers";
+import { whoIsWriting } from "../lib/signed-in-user";
+import { tCommon } from "../lib/say";
+import { withWaitingClients, withWaitingRows, withWaitingStages } from "../lib/waiting-saves";
 import type { ImportCandidate } from "@agent-runway/core/lib/contact-match";
 import type { MorningEmailEntry, MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
 import { runUndoSequence, undoSequence } from "@agent-runway/core/lib/morning-list-undo";
@@ -309,6 +313,9 @@ export interface ReceiptExpense {
   created_at: string;
 }
 
+/** A reviewed receipt on its way to receipt_expenses, under an id made on the phone. */
+export type NewReceiptInput = Omit<ReceiptExpense, "created_at"> & { ocr_raw?: unknown };
+
 export interface OutreachItem {
   id: string;
   client_id: string;
@@ -413,6 +420,8 @@ export interface SmartListCounts {
   overdueFollowups: number;
   hotPipeline: number;
   uncontactedLeads: number;
+  /** Clients on either list above, each once (a new lead is on both). */
+  needFollowUp: number;
 }
 
 // ── Store ────────────────────────────────────────────────────────────────────
@@ -543,7 +552,10 @@ interface DataStore {
     candidates: ImportCandidate[],
     onProgress?: (done: number) => void,
   ) => Promise<{ added: number; skipped: number; failed: number }>;
+  /** True when logged, or kept on the phone to send later; false when it wasn't (a toast says why). */
   addActivity: (activity: Omit<ContactActivity, "id" | "created_at">) => Promise<boolean>;
+  /** A reviewed receipt. Nothing is in the books until this: true when saved, or kept to send later. */
+  addReceipt: (receipt: NewReceiptInput) => Promise<boolean>;
   /**
    * Updates any subset of the canonical Client fields. Web counterpart:
    * `apps/web/app/(app)/crm/clients-content.tsx` `handleSaveProfileEdit`
@@ -571,7 +583,8 @@ interface DataStore {
   markTexted: (id: string, body: string) => Promise<boolean>;
 
   // Client detail methods
-  fetchClientActivities: (clientId: string) => Promise<void>;
+  /** False when their past activity has never been read on this run of the app: the list is only what this phone saved. */
+  fetchClientActivities: (clientId: string) => Promise<boolean>;
   getClientDeals: (clientName: string) => { pipeline: PipelineDeal[]; transactions: Transaction[] };
 
   // Search
@@ -797,6 +810,78 @@ function writeErrorDetail(error: { code?: string }): string {
   if (error.code === "23514") return "a value is out of the allowed range";
   if (error.code === "23505") return "it is already in your list";
   return "something went wrong";
+}
+
+/**
+ * The signed-in user for a write that needs a connection. Null, with the
+ * reason on screen, when there is none: these are never kept for later.
+ */
+async function userForWrite(): Promise<{ id: string } | null> {
+  const { userId, offline } = await whoIsWriting();
+  if (userId && !offline) return { id: userId };
+  useToastStore.getState().show(tCommon(userId ? "saves.offline" : "saves.signIn"), "error");
+  return null;
+}
+
+/**
+ * Before a client or deal is changed or removed: one added on this phone and
+ * still waiting is sent first. False, with the reason on screen, when it
+ * still isn't in the database: changing it there would change nothing.
+ */
+async function inDatabase(table: "clients" | "transactions", id: string, userId: string): Promise<boolean> {
+  const queue = useOfflineQueueStore.getState();
+  if (!queue.isRowWaiting(id)) return true;
+  await queue.processQueue();
+  if (useOfflineQueueStore.getState().isRowWaiting(id)) {
+    useToastStore.getState().show(tCommon("saves.notSentYet"), "error");
+    return false;
+  }
+  // Sent, but a client who was already on file keeps the row they had.
+  const { data, error } = await supabase.from(table).select("id").eq("id", id).eq("user_id", userId).maybeSingle();
+  if (error) useToastStore.getState().show(tCommon("saves.offline"), "error");
+  else if (!data) void useDataStore.getState().fetchAll();
+  return !!data;
+}
+
+/** Longest a save waits for an answer before it is kept on the phone and sent later. */
+const WRITE_TIMEOUT_MS = 8_000;
+
+/**
+ * Adds one row, or keeps it on the phone when there is no connection (a weak
+ * one counts after WRITE_TIMEOUT_MS). The row carries its id, so if the
+ * database did get it before the connection dropped, sending it again saves
+ * nothing twice. "waiting" is as good as saved: the form can close.
+ */
+async function addRow(
+  kind: "addClient" | "addTransaction" | "addActivity" | "addReceipt",
+  table: "clients" | "transactions" | "contact_activities" | "receipt_expenses",
+  build: (userId: string) => Record<string, unknown>,
+  { waitFor }: { waitFor?: string } = {},
+): Promise<{ status: "saved" | "waiting"; userId: string } | { status: "refused"; error: { code?: string; message?: string } } | { status: "signed_out" }> {
+  const { userId, offline } = await whoIsWriting();
+  if (!userId) {
+    useToastStore.getState().show(tCommon("saves.signIn"), "error");
+    return { status: "signed_out" };
+  }
+  const row = build(userId);
+  const queue = useOfflineQueueStore.getState();
+  const keep = () => {
+    queue.enqueue(kind, row, userId);
+    useToastStore.getState().show(tCommon("saves.waiting"), "info");
+    return { status: "waiting" as const, userId };
+  };
+  // About a client who is still waiting to be sent: it goes after them.
+  if (offline || (waitFor && queue.isClientWaiting(waitFor))) return keep();
+  let error: { code?: string; message?: string } | null;
+  try {
+    ({ error } = await withTimeout(insertOnce(supabase, table, row, userId), WRITE_TIMEOUT_MS));
+  } catch (err) {
+    error = { message: err instanceof Error ? err.message : String(err) };
+  }
+  if (!error) return { status: "saved", userId };
+  if (isNetworkError(error)) return keep();
+  console.error(`${kind} error:`, error.code ?? "", error.message);
+  return { status: "refused", error };
 }
 
 /** Lists come back 1,000 rows at a time (PostgREST's row cap); read pages until all are in. */
@@ -1128,13 +1213,11 @@ export const useDataStore = create<DataStore>((set, get) => {
    */
   const afterClientContact = async (clientId: string) => {
     noteActivity(new Date().toISOString());
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) return;
-    void markMemoryStale(supabase, user.id, clientId);
+    const { userId, offline } = await whoIsWriting();
+    if (!userId || offline) return;
+    void markMemoryStale(supabase, userId, clientId);
     set({ _clientActivitiesFetchedAt: { ...get()._clientActivitiesFetchedAt, [clientId]: 0 } });
-    await rereadClient(clientId, user.id);
+    await rereadClient(clientId, userId);
   };
 
   /** One client's row, read again (the trigger moved last_contact_at, or it was archived). */
@@ -1146,9 +1229,63 @@ export const useDataStore = create<DataStore>((set, get) => {
       .eq("user_id", userId)
       .maybeSingle();
     if (data) {
-      set({ clients: get().clients.map((c) => (c.id === clientId ? (data as Client) : c)) });
+      const [row] = withWaitingClients([data as Client], useOfflineQueueStore.getState().queue.filter((m) => m.type === "addActivity"), userId);
+      set({ clients: get().clients.map((c) => (c.id === clientId ? row : c)) });
       saveCache(get());
     }
+  };
+
+  /**
+   * One activity on a client: saved, or kept on the phone until there is a
+   * connection. True either way. False is a write the database refused (or
+   * nobody signed in), with the reason on screen: the form stays open.
+   */
+  const logActivity = async (activity: Omit<ContactActivity, "id" | "created_at">, failure: string): Promise<boolean> => {
+    const toast = useToastStore.getState();
+    const id = newRecordId();
+
+    // On the streak and the day's count at once; taken back if refused.
+    const undoNote = noteActivity(activity.activity_date);
+
+    // A blank description goes as '' (NOT NULL column).
+    const out = await addRow(
+      "addActivity",
+      "contact_activities",
+      (userId) => activityRow({ ...activity, id, user_id: userId }),
+      { waitFor: activity.client_id },
+    );
+    if (out.status === "signed_out" || out.status === "refused") {
+      undoNote();
+      if (out.status === "refused") toast.show(`${failure}: ${writeErrorDetail(out.error)}`, "error");
+      return false;
+    }
+    // On their profile now, which may be open; the next read replaces it.
+    const shown = get().clientActivities[activity.client_id] ?? [];
+    set({
+      clientActivities: {
+        ...get().clientActivities,
+        [activity.client_id]: [{ ...activity, id, created_at: new Date().toISOString() }, ...shown],
+      },
+      // Their last contact on the lists, as the database will have it: a note isn't contact.
+      ...(activity.type === "note" ? {} : {
+        clients: get().clients.map((c) =>
+          c.id === activity.client_id && !(Date.parse(c.last_contact_at ?? "") >= Date.parse(activity.activity_date))
+            ? { ...c, last_contact_at: activity.activity_date }
+            : c),
+      }),
+    });
+    saveCache(get());
+    if (out.status === "waiting") return true;
+
+    // What Flight Crew remembers about the client is now out of date.
+    void markMemoryStale(supabase, out.userId, activity.client_id);
+
+    // Invalidate activity cache for this client
+    set({ _clientActivitiesFetchedAt: { ...get()._clientActivitiesFetchedAt, [activity.client_id]: 0 } });
+
+    // Logging contact never changes the client's stage (00189).
+    toast.show("Activity logged \u2713", "success");
+    return true;
   };
 
   // A Next up card logged a contact ("already talked", the after-call sheet)
@@ -1293,6 +1430,11 @@ export const useDataStore = create<DataStore>((set, get) => {
         // yet: that is "no settings", not a failed read.
         if (settingsRes.error && settingsRes.error.code !== "PGRST116") failed.push("user_settings");
         else loaded.settings = (settingsRes.data as UserSettings) ?? null;
+        // What is still waiting on this phone stays on screen.
+        const { queue } = useOfflineQueueStore.getState();
+        if (loaded.transactions) loaded.transactions = withWaitingRows(loaded.transactions, queue, user.id, "addTransaction");
+        if (loaded.pipeline) loaded.pipeline = withWaitingStages(loaded.pipeline, queue, user.id);
+        if (loaded.clients) loaded.clients = withWaitingClients(loaded.clients, queue, user.id);
         return { loaded, failed };
       };
 
@@ -1584,7 +1726,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       ]);
 
       const next: Partial<DataStore> = {};
-      if (clientRes.data) next.clients = clientRes.data;
+      if (clientRes.data) next.clients = withWaitingClients(clientRes.data, useOfflineQueueStore.getState().queue, user.id);
       if (recordRes.data) next.clientRecords = recordRes.data;
       if (next.clients || next.clientRecords) {
         set(next);
@@ -1637,7 +1779,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         .limit(10000);
 
       if (data) {
-        set({ receipts: data as ReceiptExpense[] });
+        set({ receipts: withWaitingRows(data as ReceiptExpense[], useOfflineQueueStore.getState().queue, user.id, "addReceipt") });
         const current = get();
         saveCache(current);
       }
@@ -1645,42 +1787,26 @@ export const useDataStore = create<DataStore>((set, get) => {
 
     addTransaction: (tx) => withMutationGuard("addTransaction", async () => {
       const toast = useToastStore.getState();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) return false;
+      const id = newRecordId();
 
-      // address, client_name and notes are NOT NULL: a blank one goes as ''.
-      const row = transactionRow({ ...tx }, { insert: true });
-
-      // Optimistic insert
-      const tempId = `temp_${Date.now()}`;
+      // Optimistic insert, under the id the row is saved with
       const tempTx: Transaction = {
         ...tx,
         pipeline_deal_id: null,
-        id: tempId,
+        id,
         created_at: new Date().toISOString(),
       };
-      const prevTransactions = get().transactions;
-      set({ transactions: [tempTx, ...prevTransactions] });
+      set({ transactions: [tempTx, ...get().transactions] });
       saveCache(get());
 
-      const { error } = await supabase
-        .from("transactions")
-        .insert({ ...row, user_id: user.id });
-
-      if (error) {
-        console.error("addTransaction error:", error.code ?? "", error.message);
-        if (isNetworkError(error)) {
-          // Keep optimistic data — enqueue for retry when online
-          useOfflineQueueStore.getState().enqueue("addTransaction", row);
-          toast.show("Saved locally \u2014 will sync when online", "info");
-          return true; // saved on the phone; the queue syncs it
-        }
-        // The database refused it: a retry would fail the same way.
-        set({ transactions: prevTransactions });
+      // address, client_name and notes are NOT NULL: a blank one goes as ''.
+      const out = await addRow("addTransaction", "transactions", (userId) =>
+        transactionRow({ ...tx, id, user_id: userId }, { insert: true }));
+      if (out.status === "waiting") return true; // on the phone; the queue sends it
+      if (out.status !== "saved") {
+        set({ transactions: get().transactions.filter((t) => t.id !== id) });
         saveCache(get());
-        toast.show(`Couldn't save the deal: ${writeErrorDetail(error)}`, "error");
+        if (out.status === "refused") toast.show(`Couldn't save the deal: ${writeErrorDetail(out.error)}`, "error");
         return false;
       }
 
@@ -1692,10 +1818,9 @@ export const useDataStore = create<DataStore>((set, get) => {
 
     updateTransaction: (id, tx) => withMutationGuard(`updateTransaction_${id}`, async () => {
       const toast = useToastStore.getState();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await userForWrite();
       if (!user) return false;
+      if (!(await inDatabase("transactions", id, user.id))) return false;
 
       const prevTransactions = get().transactions;
       set({
@@ -1731,10 +1856,9 @@ export const useDataStore = create<DataStore>((set, get) => {
 
     deleteTransaction: (id) => withMutationGuard(`deleteTransaction_${id}`, async () => {
       const toast = useToastStore.getState();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await userForWrite();
       if (!user) return false;
+      if (!(await inDatabase("transactions", id, user.id))) return false;
 
       const { error } = await supabase
         .from("transactions")
@@ -1759,13 +1883,12 @@ export const useDataStore = create<DataStore>((set, get) => {
       // Closing records the sale (a linked transaction): closePipelineDeal.
       // A bare stage write to 'closed' left GCI without the deal.
       if (newStage === "closed") return false;
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await userForWrite();
       if (!user) return false;
 
       // Optimistic update
       const prevPipeline = get().pipeline;
+      const fromStage = prevPipeline.find((d) => d.id === dealId)?.stage ?? null;
       set({
         pipeline: prevPipeline.map((d) =>
           d.id === dealId ? { ...d, stage: newStage } : d
@@ -1774,19 +1897,27 @@ export const useDataStore = create<DataStore>((set, get) => {
       saveCache(get());
 
       // Fire Supabase update in background
-      const { error } = await supabase
-        .from("pipeline_deals")
-        .update({ stage: newStage })
-        .eq("id", dealId)
-        .eq("user_id", user.id);
+      let error: { code?: string; message?: string } | null;
+      try {
+        ({ error } = await withTimeout(
+          (async () => supabase
+            .from("pipeline_deals")
+            .update({ stage: newStage })
+            .eq("id", dealId)
+            .eq("user_id", user.id))(),
+          WRITE_TIMEOUT_MS,
+        ));
+      } catch (err) {
+        error = { message: err instanceof Error ? err.message : String(err) };
+      }
 
       if (error) {
         console.error("advancePipelineStage error:", error.code ?? "", error.message);
         if (isNetworkError(error)) {
           // Keep optimistic data — enqueue for retry when online
-          useOfflineQueueStore.getState().enqueue("advanceStage", { dealId, newStage });
-          toast.show("Saved locally \u2014 will sync when online", "info");
-          return false; // Signal failure so caller knows sync is pending
+          useOfflineQueueStore.getState().enqueue("advanceStage", { dealId, newStage, fromStage }, user.id);
+          toast.show(tCommon("saves.waiting"), "info");
+          return true; // on the phone; the queue sends it
         }
         set({ pipeline: prevPipeline });
         saveCache(get());
@@ -1794,6 +1925,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         return false;
       }
 
+      useOfflineQueueStore.getState().dropStageMoves(dealId);
       toast.show("Stage updated \u2713", "success");
       return true;
     }, false),
@@ -1806,9 +1938,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         toast.show("You're offline. Close the deal when you're back online.", "error");
         return false;
       }
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await userForWrite();
       if (!user) return false;
 
       const closed = await recordPipelineDealClose(supabase, {
@@ -1836,6 +1966,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         return false;
       }
 
+      useOfflineQueueStore.getState().dropStageMoves(deal.id);
       // The row stays at 'closed' in the database; it leaves the active list.
       set({ pipeline: get().pipeline.filter((d) => d.id !== deal.id) });
       saveCache(get());
@@ -1865,6 +1996,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         );
         return false;
       }
+      useOfflineQueueStore.getState().dropStageMoves(dealId);
       set({ pipeline: get().pipeline.filter((d) => d.id !== dealId) });
       saveCache(get());
       toast.show("Marked lost", "success");
@@ -1931,9 +2063,7 @@ export const useDataStore = create<DataStore>((set, get) => {
 
     updatePipelineDeal: async (dealId, updates) => {
       const toast = useToastStore.getState();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await userForWrite();
       if (!user) return false;
 
       // Optimistic update \u2014 mirrors `updateClient` shape exactly.
@@ -1968,9 +2098,7 @@ export const useDataStore = create<DataStore>((set, get) => {
     },
 
     importClients: async (candidates, onProgress) => {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await userForWrite();
       if (!user) return { added: 0, skipped: 0, failed: candidates.length };
       const BATCH = 100;
       let added = 0;
@@ -2022,11 +2150,6 @@ export const useDataStore = create<DataStore>((set, get) => {
 
     addClient: (client) => withMutationGuard("addClient", async () => {
       const toast = useToastStore.getState();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) return false;
-
       // Apply the same defaults the web `handleAddClient` uses, so the
       // optimistic row matches what the DB will write. Anything the caller
       // passed in overrides these.
@@ -2067,38 +2190,31 @@ export const useDataStore = create<DataStore>((set, get) => {
         ...client,
       };
 
-      // Optimistic insert
-      const tempId = `temp_${Date.now()}`;
+      // Optimistic insert, under the id the row is saved with: a call logged
+      // on them before they reach the database finds them there after.
+      const id = newRecordId();
       const tempClient: Client = {
         ...merged,
-        id: tempId,
+        id,
         created_at: new Date().toISOString(),
       };
-      const prevClients = get().clients;
-      set({ clients: [tempClient, ...prevClients] });
+      set({ clients: [tempClient, ...get().clients] });
       saveCache(get());
 
       // name_search (NOT NULL, no default) follows name, as web's add does.
-      const { error } = await supabase
-        .from("clients")
-        .insert(clientRow({ ...merged, user_id: user.id }));
-
-      if (error) {
-        console.error("addClient error:", error.code ?? "", error.message);
-        if (isNetworkError(error)) {
-          // Keep optimistic data — enqueue for retry when online
-          useOfflineQueueStore.getState().enqueue("addClient", client);
-          toast.show("Saved locally \u2014 will sync when online", "info");
-          return false; // Signal failure so caller knows sync is pending
-        }
-        set({ clients: prevClients });
+      const out = await addRow("addClient", "clients", (userId) => clientRow({ ...merged, id, user_id: userId }));
+      if (out.status === "waiting") return true; // on the phone; the queue sends it
+      if (out.status !== "saved") {
+        set({ clients: get().clients.filter((c) => c.id !== id) });
         saveCache(get());
-        toast.show(
-          error.code === "23505"
-            ? `${client.name} is already in your clients`
-            : `Couldn't add the client: ${writeErrorDetail(error)}`,
-          "error",
-        );
+        if (out.status === "refused") {
+          toast.show(
+            out.error.code === "23505"
+              ? `${client.name} is already in your clients`
+              : `Couldn't add the client: ${writeErrorDetail(out.error)}`,
+            "error",
+          );
+        }
         return false;
       }
 
@@ -2108,52 +2224,30 @@ export const useDataStore = create<DataStore>((set, get) => {
       return true;
     }, false),
 
-    addActivity: (activity) => withMutationGuard("addActivity", async () => {
-      const toast = useToastStore.getState();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) return false;
+    addActivity: (activity) => withMutationGuard("addActivity", () =>
+      logActivity(activity, "Couldn't log the activity"), false),
 
-      // On the streak and the day's count at once; taken back if refused.
-      const undoNote = noteActivity(activity.activity_date);
-
-      // A blank description goes as '' (NOT NULL column).
-      const { error } = await supabase
-        .from("contact_activities")
-        .insert(activityRow({ ...activity, user_id: user.id }));
-
-      if (error) {
-        console.error("addActivity error:", error.code ?? "", error.message);
-        if (isNetworkError(error)) {
-          // Enqueue for retry when online; it stays counted.
-          useOfflineQueueStore.getState().enqueue("addActivity", activity);
-          toast.show("Saved locally \u2014 will sync when online", "info");
-          return false; // Signal failure so caller knows sync is pending
-        }
-        undoNote();
-        toast.show(`Couldn't log the activity: ${writeErrorDetail(error)}`, "error");
-        return false;
+    addReceipt: (receipt) => withMutationGuard("addReceipt", async () => {
+      const out = await addRow("addReceipt", "receipt_expenses", (userId) => ({ ...receipt, user_id: userId }));
+      if (out.status === "refused") {
+        useToastStore.getState().show(`Couldn't save the receipt: ${writeErrorDetail(out.error)}`, "error");
       }
-
-      // What Flight Crew remembers about the client is now out of date.
-      void markMemoryStale(supabase, user.id, activity.client_id);
-
-      // Invalidate activity cache for this client
-      const prev = get()._clientActivitiesFetchedAt;
-      set({ _clientActivitiesFetchedAt: { ...prev, [activity.client_id]: 0 } });
-
-      // Logging contact never changes the client's stage (00189).
-      toast.show("Activity logged \u2713", "success");
+      if (out.status !== "saved" && out.status !== "waiting") return false;
+      const { ocr_raw: _raw, ...shown } = receipt;
+      set({ receipts: [{ ...shown, created_at: new Date().toISOString() }, ...get().receipts.filter((r) => r.id !== receipt.id)] });
+      saveCache(get());
+      if (out.status === "saved") {
+        useToastStore.getState().show(tCommon("saves.receiptSaved"), "success");
+        void get().fetchReceipts();
+      }
       return true;
     }, false),
 
     updateClient: async (clientId, updates) => {
       const toast = useToastStore.getState();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await userForWrite();
       if (!user) return false;
+      if (!(await inDatabase("clients", clientId, user.id))) return false;
 
       // Optimistic update
       const prevClients = get().clients;
@@ -2188,9 +2282,7 @@ export const useDataStore = create<DataStore>((set, get) => {
     },
 
     updateOutreachDraft: async (id, subject, body) => {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await userForWrite();
       if (!user) return false;
 
       const { error } = await supabase
@@ -2204,6 +2296,7 @@ export const useDataStore = create<DataStore>((set, get) => {
 
       if (error) {
         console.error("updateOutreachDraft error:", error);
+        useToastStore.getState().show(isNetworkError(error) ? tCommon("saves.offline") : "Couldn't save the draft. Try again.", "error");
         return false;
       }
 
@@ -2265,9 +2358,7 @@ export const useDataStore = create<DataStore>((set, get) => {
     },
 
     skipOutreach: async (id) => {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await userForWrite();
       if (!user) return false;
 
       const { error } = await supabase
@@ -2294,33 +2385,47 @@ export const useDataStore = create<DataStore>((set, get) => {
     fetchClientActivities: async (clientId: string) => {
       // Simple 60-second cache — skip if fetched recently
       const lastFetchedAt = get()._clientActivitiesFetchedAt[clientId];
-      if (lastFetchedAt && Date.now() - lastFetchedAt < 60_000) return;
+      if (lastFetchedAt && Date.now() - lastFetchedAt < 60_000) return true;
 
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) return;
+      // Not auth.getUser(), which asks the server: with no signal the open
+      // profile kept its spinner and never showed the call just logged
+      // (found 2026-12-19).
+      const { userId, offline } = await whoIsWriting();
+      if (!userId) return false;
 
-      const { data } = await supabase
-        .from("contact_activities")
-        .select("*")
-        .eq("user_id", user.id)
-        .eq("client_id", clientId)
-        .order("activity_date", { ascending: false })
-        .limit(20);
-
-      if (data) {
-        set({
-          clientActivities: {
-            ...get().clientActivities,
-            [clientId]: data as ContactActivity[],
-          },
-          _clientActivitiesFetchedAt: {
-            ...get()._clientActivitiesFetchedAt,
-            [clientId]: Date.now(),
-          },
-        });
+      let read: ContactActivity[] | null = null;
+      if (!offline) {
+        try {
+          const { data } = await withTimeout(
+            Promise.resolve(
+              supabase
+                .from("contact_activities")
+                .select("*")
+                .eq("user_id", userId)
+                .eq("client_id", clientId)
+                .order("activity_date", { ascending: false })
+                .limit(20),
+            ),
+            WRITE_TIMEOUT_MS,
+          );
+          read = data as ContactActivity[] | null;
+        } catch {
+          // No answer in time: what the phone has is shown below.
+        }
       }
+
+      set({
+        clientActivities: {
+          ...get().clientActivities,
+          [clientId]: withWaitingRows(
+            read ?? get().clientActivities[clientId] ?? [],
+            useOfflineQueueStore.getState().queue, userId, "addActivity", (a) => a.client_id === clientId,
+          ),
+        },
+        // Unread, it is asked for again the next time the profile opens.
+        ...(read ? { _clientActivitiesFetchedAt: { ...get()._clientActivitiesFetchedAt, [clientId]: Date.now() } } : {}),
+      });
+      return read !== null || lastFetchedAt !== undefined;
     },
 
     getClientDeals: (clientName: string) => {
@@ -2625,32 +2730,15 @@ export const useDataStore = create<DataStore>((set, get) => {
       return items.slice(0, 7);
     },
 
+    // Counted from the lists themselves, so a count is what its list shows.
     smartListCounts: () => {
-      const state = get();
-      const now = Date.now();
-      const DAY = 86400000;
-      const activeStatuses = new Set([
-        "boarding",
-        "scheduled",
-        "in_flight",
-      ]);
-
+      const overdue = get().overdueFollowupClients();
+      const uncontacted = get().uncontactedLeadClients();
       return {
-        overdueFollowups: state.clients.filter((cl) => {
-          if (!activeStatuses.has(cl.status)) return false;
-          if (!cl.last_contact_at) return cl.status === "boarding";
-          const ms = safeDateMs(cl.last_contact_at);
-          return ms ? now - ms > 14 * DAY : false;
-        }).length,
-        hotPipeline: state.pipeline.filter(
-          (d) =>
-            d.stage === "offer" ||
-            d.stage === "conditional" ||
-            d.stage === "firm"
-        ).length,
-        uncontactedLeads: state.clients.filter(
-          (cl) => cl.status === "boarding" && !cl.last_contact_at
-        ).length,
+        overdueFollowups: overdue.length,
+        hotPipeline: get().hotPipelineDeals().length,
+        uncontactedLeads: uncontacted.length,
+        needFollowUp: new Set([...overdue, ...uncontacted].map((cl) => cl.id)).size,
       };
     },
 
@@ -2733,65 +2821,16 @@ export const useDataStore = create<DataStore>((set, get) => {
       await rereadClient(clientId, userId);
     },
 
-    quickLogActivity: async (clientId, type) => {
-      const toast = useToastStore.getState();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) return false;
-
+    quickLogActivity: (clientId, type) =>
       // contact_activities.description is NOT NULL: '' for a plain call or text.
-      const description =
-        type === "voicemail"
-          ? "Left voicemail"
-          : type === "email"
-            ? "Sent email"
-            : "";
-      const actType = type === "voicemail" ? "call" : type;
-
-      // On the streak and the day's count at once; taken back if refused.
-      const activityDate = new Date().toISOString();
-      const undoNote = noteActivity(activityDate);
-
-      const { error } = await supabase
-        .from("contact_activities")
-        .insert({
+      logActivity(
+        {
           client_id: clientId,
-          user_id: user.id,
-          type: actType,
-          description,
-          activity_date: activityDate,
-        });
-
-      if (error) {
-        console.error("quickLogActivity error:", error.code ?? "", error.message);
-        if (!isNetworkError(error)) {
-          undoNote();
-          toast.show(`Couldn't log it: ${writeErrorDetail(error)}`, "error");
-          return false;
-        }
-        useOfflineQueueStore.getState().enqueue("addActivity", {
-          client_id: clientId,
-          type: actType,
-          description,
-          activity_date: activityDate,
-        });
-        toast.show("Saved locally — will sync when online", "info");
-        return false;
-      }
-
-      // What Flight Crew remembers about the client is now out of date.
-      void markMemoryStale(supabase, user.id, clientId);
-
-      // Invalidate activity cache for this client
-      const prev = get()._clientActivitiesFetchedAt;
-      set({
-        _clientActivitiesFetchedAt: { ...prev, [clientId]: 0 },
-      });
-
-      // Logging contact never changes the client's stage (00189).
-      toast.show("Activity logged \u2713", "success");
-      return true;
-    },
+          type: type === "voicemail" ? "call" : type,
+          description: type === "voicemail" ? "Left voicemail" : type === "email" ? "Sent email" : "",
+          activity_date: new Date().toISOString(),
+        },
+        "Couldn't log it",
+      ),
   };
 });

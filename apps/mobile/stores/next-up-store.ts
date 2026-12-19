@@ -44,6 +44,7 @@ import { nextUpClock } from "../lib/next-up-clock";
 import { handledToast, type HandledCard } from "../lib/next-up-copy";
 import { useToastStore } from "./toast-store";
 import { useOfflineQueueStore } from "./offline-queue";
+import { signedInUserId } from "../lib/signed-in-user";
 import { NEXT_UP_PAYLOAD_VERSION, type HandfulItem, type NextUpPayload } from "@agent-runway/core/lib/next-up/types";
 import type { LaterChoice } from "@agent-runway/core/lib/suggestion-dismissals";
 import { localISODate } from "@agent-runway/core/lib/local-date";
@@ -254,16 +255,6 @@ const tHome = (key: string, options?: Record<string, unknown>): string =>
 
 const toast = (message: string, variant: "success" | "error" | "info" = "success", undo?: () => Promise<void>) =>
   useToastStore.getState().show(message, variant, undefined, undo ? { label: tHome("nextUpToast.undo"), onPress: undo } : undefined);
-
-/** The signed-in user's id, from the saved session (known with no connection). */
-async function signedInUserId(): Promise<string | null> {
-  try {
-    const { data } = await supabase.auth.getSession();
-    return (data.session as { user?: { id?: string } } | null)?.user?.id ?? null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Runs one write with the signed-in user's id. Not saved: says why (no

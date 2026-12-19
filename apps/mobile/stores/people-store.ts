@@ -24,13 +24,9 @@ import {
   type WorkContactInput,
 } from "@agent-runway/core/lib/work-contact-writers";
 import { supabase } from "@/lib/supabase";
+import { signedInUserId } from "@/lib/signed-in-user";
 import i18n from "@/lib/i18n";
 import { useToastStore } from "./toast-store";
-
-async function myId(): Promise<string | null> {
-  const { data } = await supabase.auth.getUser();
-  return data.user?.id ?? null;
-}
 
 function sayError(code: WorkContactError) {
   useToastStore.getState().show(i18n.t(`clients:people.errors.${code}`), "error");
@@ -59,7 +55,7 @@ export const usePeopleStore = create<PeopleState>((set, get) => ({
     if (get().loading) return;
     set({ loading: true });
     try {
-      const userId = await myId();
+      const userId = await signedInUserId();
       if (!userId) return;
       const { data, error } = await supabase
         .from("work_contacts")
@@ -77,8 +73,11 @@ export const usePeopleStore = create<PeopleState>((set, get) => ({
   },
 
   save: async (input) => {
-    const userId = await myId();
-    if (!userId) return null;
+    const userId = await signedInUserId();
+    if (!userId) {
+      sayError("failed");
+      return null;
+    }
     const res = await saveWorkContact(supabase, userId, input);
     if (!res.ok) {
       sayError(res.error);
@@ -91,7 +90,7 @@ export const usePeopleStore = create<PeopleState>((set, get) => ({
   },
 
   dealsFor: async (personId) => {
-    const userId = await myId();
+    const userId = await signedInUserId();
     if (!userId) return null;
     const res = await dealsForWorkContact(supabase, userId, personId);
     if (!res.ok) {
@@ -102,31 +101,40 @@ export const usePeopleStore = create<PeopleState>((set, get) => ({
   },
 
   onDeal: async (ref) => {
-    const userId = await myId();
+    const userId = await signedInUserId();
     if (!userId) return null;
     const res = await peopleOnDeal(supabase, userId, ref);
     return res.ok ? res.parties : null;
   },
 
   addToDeal: async (ref, personId, role, side) => {
-    const userId = await myId();
-    if (!userId) return false;
+    const userId = await signedInUserId();
+    if (!userId) {
+      sayError("failed");
+      return false;
+    }
     const res = await addPersonToDeal(supabase, userId, ref, personId, role, side);
     if (!res.ok) sayError(res.error);
     return res.ok;
   },
 
   setSide: async (partyId, side) => {
-    const userId = await myId();
-    if (!userId) return false;
+    const userId = await signedInUserId();
+    if (!userId) {
+      sayError("failed");
+      return false;
+    }
     const res = await updateDealPartySide(supabase, userId, partyId, side);
     if (!res.ok) sayError(res.error);
     return res.ok;
   },
 
   removeFromDeal: async (partyId) => {
-    const userId = await myId();
-    if (!userId) return false;
+    const userId = await signedInUserId();
+    if (!userId) {
+      sayError("failed");
+      return false;
+    }
     const res = await removeDealParty(supabase, userId, partyId);
     if (!res.ok) sayError(res.error);
     return res.ok;

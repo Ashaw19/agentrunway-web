@@ -20,6 +20,8 @@ import {
 import { useT } from "@/lib/useT";
 import { useColors, Radius, Space, Type } from "@/lib/theme";
 import { Button, Input } from "@/components/ui";
+import { useSheetDirty } from "@/components/ui/Sheet";
+import { useChangedSince } from "@/hooks/useChangedSince";
 import { usePeopleStore } from "@/stores/people-store";
 
 export function PersonForm({
@@ -52,6 +54,8 @@ export function PersonForm({
   const [trustTouched, setTrustTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState<string | undefined>();
+
+  useSheetDirty(useChangedSince(initial?.id, [name, role, company, phone, officePhone, email, website, onMyTeam, notes, trusted]));
 
   const realtor = isRealtorRole(role);
   const roles = useMemo(() => WORK_CONTACT_ROLES.map((r) => r.id), []);

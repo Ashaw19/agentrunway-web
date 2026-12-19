@@ -28,6 +28,8 @@ import {
 import * as Haptics from "expo-haptics";
 import { useDataStore, type OutreachItem } from "@/stores/data-store";
 import { supabase } from "@/lib/supabase";
+import { confirmDiscard } from "@/lib/confirm-discard";
+import Toast from "@/components/Toast";
 import { sendQueuedText, textPhone } from "@/lib/send-queued-text";
 import { queuedTextDeps } from "@/lib/queued-text-deps";
 import {
@@ -243,11 +245,18 @@ export default function OutreachScreen() {
   const saveEdit = useCallback(async () => {
     if (!editItem) return;
     const ok = await updateOutreachDraft(editItem.id, editSubject, editBody);
-    if (ok) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    }
+    if (!ok) return; // a toast says why; what was typed stays
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setEditItem(null);
   }, [editItem, editSubject, editBody, updateOutreachDraft]);
+
+  const closeEdit = () => {
+    const changed = !!editItem
+      && (editSubject !== (editItem.final_subject || editItem.ai_subject || "")
+        || editBody !== (editItem.final_body || editItem.ai_body || ""));
+    if (changed) confirmDiscard(() => setEditItem(null));
+    else setEditItem(null);
+  };
 
   // ── Render ───────────────────────────────────────────────────────────────
 
@@ -367,7 +376,7 @@ export default function OutreachScreen() {
         visible={editItem !== null}
         animationType="slide"
         presentationStyle="pageSheet"
-        onRequestClose={() => setEditItem(null)}
+        onRequestClose={closeEdit}
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === "ios" ? "padding" : "height"}
@@ -389,7 +398,7 @@ export default function OutreachScreen() {
                 <Text style={{ ...Type.h2, color: c.text }}>
                   {editItem?.channel === "sms" ? "Edit Text" : "Edit Email"}
                 </Text>
-                <Pressable onPress={() => setEditItem(null)}>
+                <Pressable onPress={closeEdit}>
                   <X size={24} color={c.textMuted} />
                 </Pressable>
               </View>
@@ -502,11 +511,12 @@ export default function OutreachScreen() {
                 <Pressable
                   onPress={async () => {
                     if (!editItem) return;
-                    await updateOutreachDraft(
+                    const ok = await updateOutreachDraft(
                       editItem.id,
                       editSubject,
                       editBody
                     );
+                    if (!ok) return; // a toast says why; what was typed stays
                     setEditItem(null);
                     if (editItem.channel === "sms") {
                       void handleSendText({ ...editItem, final_body: editBody });
@@ -541,6 +551,7 @@ export default function OutreachScreen() {
             </ScrollView>
           </SafeAreaView>
         </KeyboardAvoidingView>
+        <Toast />
       </Modal>
     </SafeAreaView>
   );

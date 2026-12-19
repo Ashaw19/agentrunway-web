@@ -19,8 +19,10 @@ import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { supabase } from "@/lib/supabase";
+import { signedInUserId } from "@/lib/signed-in-user";
 import { useColors, Space, Radius, Type } from "@/lib/theme";
 import { Badge, Button } from "@/components/ui";
+import { useSheetDirty } from "@/components/ui/Sheet";
 import { DateField } from "@/components/ui/DateField";
 import { useToastStore } from "@/stores/toast-store";
 import {
@@ -37,7 +39,11 @@ import { loadClientConsent, recordClientConsent, withdrawClientConsent } from "@
 
 type Mode = "yes" | "stop";
 
-export function ConsentCard({ clientId }: { clientId: string }) {
+export function ConsentCard({ clientId, onOpenChange }: {
+  clientId: string;
+  /** The form opened or closed: the profile keeps anything else from taking its place. */
+  onOpenChange?: (open: boolean) => void;
+}) {
   const c = useColors();
   const { t } = useTranslation("clients");
   const showToast = useToastStore((s) => s.show);
@@ -57,14 +63,21 @@ export function ConsentCard({ clientId }: { clientId: string }) {
   const [wording, setWording] = useState("");
   const [note, setNote] = useState("");
 
+  useEffect(() => {
+    onOpenChange?.(open);
+    return () => onOpenChange?.(false);
+  }, [open, onOpenChange]);
+
+  useSheetDirty(open && (wording.trim() !== "" || note.trim() !== ""));
+
   const load = useCallback(async () => {
     setLoading(true);
     setFailed(false);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) throw new Error("not signed in");
-      setUserId(user.id);
-      const data = await loadClientConsent(supabase, user.id, clientId);
+      const id = await signedInUserId();
+      if (!id) throw new Error("not signed in");
+      setUserId(id);
+      const data = await loadClientConsent(supabase, id, clientId);
       setStatus(data ? consentStatus({ ...data.inputs, today: localConsentClock().today, dayOf: localDayOf }) : null);
       if (!data) setFailed(true);
     } catch {

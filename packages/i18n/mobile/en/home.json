@@ -109,7 +109,7 @@
     "receipt": "Receipt"
   },
   "quickCapture": {
-    "title": "Quick Capture",
+    "title": "Log a call or text",
     "clientLabel": "CLIENT",
     "typeLabel": "TYPE",
     "notesLabel": "NOTES",
@@ -122,7 +122,8 @@
       "meeting": "Meeting",
       "note": "Note"
     },
-    "noteNotContact": "Notes don't count as contact. Pick Call, Text, Showing or Meeting if you spoke with them."
+    "noteNotContact": "Notes don't count as contact. Pick Call, Text, Showing or Meeting if you spoke with them.",
+    "notesOptional": "NOTES (OPTIONAL)"
   },
   "welcome": {
     "greeting": "{{greeting}}, {{name}}",

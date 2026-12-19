@@ -3,7 +3,8 @@
  *
  * Renders a small bar at the top of the screen (below safe-area inset).
  * Variants: success (green checkmark), error (red X), info (blue info).
- * Auto-dismisses success/info after 2.5 s. Error stays until tapped.
+ * Auto-dismisses success/info after 2.5 s, and taps go through to what is
+ * under it. Error stays until tapped.
  * A toast with an action (Undo) shows its button on the right and stays
  * 6 s, so there is time to tap it.
  */
@@ -90,6 +91,9 @@ export default function Toast() {
 
   return (
     <Animated.View
+      // A message that leaves by itself lets taps through: on a sheet it sits
+      // over the X, and closing took a second tap.
+      pointerEvents={variant === "error" || action ? "auto" : "none"}
       style={{
         position: "absolute",
         top: insets.top + Space.xs,
