@@ -1,9 +1,14 @@
 /**
  * Sheet — Bottom sheet modal with handle bar, title, and close button.
  * Theme-aware, keyboard-avoiding.
+ *
+ * With something typed (`dirty`, or a form inside calling useSheetDirty), the
+ * close button and a tap outside ask before throwing it away. Toasts show on
+ * the sheet too: iOS draws a sheet over the whole app, the app's own toast
+ * included, so a confirmation or an error was never seen (found 2026-12-18).
  */
 
-import React from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
@@ -19,6 +24,20 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useColors, Space, Radius, Type } from "@/lib/theme";
 import { sheetMaxHeight } from "@/lib/sheet-height";
+import { confirmDiscard } from "@/lib/confirm-discard";
+import { tCommon } from "@/lib/say";
+import Toast from "@/components/Toast";
+
+const ReportDirty = createContext<(dirty: boolean) => void>(() => {});
+
+/** For a form inside a Sheet: while `dirty`, closing the sheet asks first. */
+export function useSheetDirty(dirty: boolean): void {
+  const report = useContext(ReportDirty);
+  useEffect(() => {
+    report(dirty);
+    return () => report(false);
+  }, [dirty, report]);
+}
 
 interface SheetProps {
   visible: boolean;
@@ -30,29 +49,37 @@ interface SheetProps {
    */
   onDismiss?: () => void;
   title?: string;
+  /** Something typed here would be lost by closing: ask first. */
+  dirty?: boolean;
   maxHeight?: number | `${number}%`;
   children: React.ReactNode;
 }
 
-export function Sheet({ visible, onClose, onDismiss, title, maxHeight, children }: SheetProps) {
+export function Sheet({ visible, onClose, onDismiss, title, dirty = false, maxHeight, children }: SheetProps) {
   const c = useColors();
   const insets = useSafeAreaInsets();
   // In points, from the window: a percentage here resolved against a wrapper
   // with no height and cut short sheets off (lib/sheet-height.ts).
   const { height: windowHeight } = useWindowDimensions();
+  const formDirty = useRef(false);
+  const report = useCallback((d: boolean) => { formDirty.current = d; }, []);
+  const requestClose = () => {
+    if (dirty || formDirty.current) confirmDiscard(onClose);
+    else onClose();
+  };
 
   return (
     <Modal
       visible={visible}
       transparent
       animationType="slide"
-      onRequestClose={onClose}
+      onRequestClose={requestClose}
       onDismiss={onDismiss}
       statusBarTranslucent
     >
       <View style={[styles.backdrop, { backgroundColor: c.overlay }]}>
         {/* Tap backdrop to close */}
-        <Pressable style={styles.backdropPress} onPress={onClose} />
+        <Pressable style={styles.backdropPress} onPress={requestClose} />
 
         <KeyboardAvoidingView
           behavior={Platform.OS === "ios" ? "padding" : "height"}
@@ -89,8 +116,10 @@ export function Sheet({ visible, onClose, onDismiss, title, maxHeight, children 
                   {title}
                 </Text>
                 <Pressable
-                  onPress={onClose}
+                  onPress={requestClose}
                   hitSlop={Space.sm}
+                  accessibilityRole="button"
+                  accessibilityLabel={tCommon("nav.close")}
                   style={[
                     styles.closeBtn,
                     { backgroundColor: c.divider },
@@ -108,10 +137,11 @@ export function Sheet({ visible, onClose, onDismiss, title, maxHeight, children 
               keyboardShouldPersistTaps="handled"
               bounces={false}
             >
-              {children}
+              <ReportDirty.Provider value={report}>{children}</ReportDirty.Provider>
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
+        <Toast />
       </View>
     </Modal>
   );

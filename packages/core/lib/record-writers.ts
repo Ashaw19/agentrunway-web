@@ -169,9 +169,10 @@ function sameValue(saved: unknown, sent: unknown): boolean {
  * Insert a row that carries its id. A primary-key clash on a row of the
  * user's that is already there, with the same figures, means this write was
  * saved before: success. A row with that id and other figures, or any other
- * clash, is the database refusing it.
+ * clash, is the database refusing it. The phone's own saves and its offline
+ * queue (apps/mobile stores) insert through this too.
  */
-async function insertOnce(
+export async function insertOnce(
   db: DbClient,
   table: string,
   row: Record<string, unknown>,

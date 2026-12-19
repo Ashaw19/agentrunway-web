@@ -22,6 +22,7 @@
 
 import { create } from "zustand";
 import { supabase } from "../lib/supabase";
+import { signedInUserId } from "../lib/signed-in-user";
 import { useToastStore } from "./toast-store";
 import { atlanticYear } from "@agent-runway/core/lib/local-date";
 import {
@@ -94,15 +95,6 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 function writeFailure(what: string, error: string): string {
   if (/network|fetch|timed? ?out|offline/i.test(error)) return `Couldn't save the ${what}. Check your connection and try again.`;
   return `Couldn't save the ${what}: ${error}`;
-}
-
-async function signedInUserId(): Promise<string | null> {
-  const { data: sess } = await supabase.auth.getSession();
-  if (!sess.session) return null;
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  return user?.id ?? null;
 }
 
 const num = (v: unknown): number | null => (v == null || v === "" ? null : Number(v));

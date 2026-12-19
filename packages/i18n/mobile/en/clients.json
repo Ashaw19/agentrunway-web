@@ -29,14 +29,18 @@
     "noPhone": "No phone number",
     "noPhoneBody": "Add a phone number for this client first.",
     "noEmail": "No email",
-    "noEmailBody": "Add an email for this client first."
+    "noEmailBody": "Add an email for this client first.",
+    "phoneDidNotOpen": "The phone app didn't open. Their number is {{value}}.",
+    "messagesDidNotOpen": "Messages didn't open. Their number is {{value}}.",
+    "mailDidNotOpen": "Mail didn't open. Their address is {{value}}."
   },
   "activity": {
     "call": "Call",
     "text": "Text",
     "meeting": "Meeting",
     "showing": "Showing",
-    "note": "Note"
+    "note": "Note",
+    "email": "Email"
   },
   "detail": {
     "lastContact": "Last contact",

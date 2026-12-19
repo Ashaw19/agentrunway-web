@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
+import { isAuthOffline, rememberSignedInUser } from "./signed-in-user";
 
 interface AuthContextValue {
   session: Session | null;
@@ -44,12 +45,40 @@ export function isExpectedAuthBootstrapError(err: unknown): boolean {
   return false;
 }
 
+/**
+ * The sign-in as saved on the phone. Opening the app with no signal after the
+ * hour-long token ran out can't renew it, and that showed the login screen
+ * (found 2026-12-19), where nothing can be logged. The sign-in is still good:
+ * the app opens on it, and supabase-js renews it once there is a connection.
+ */
+async function savedSession(): Promise<Session | null> {
+  try {
+    const { storage, storageKey } = supabase.auth as unknown as {
+      storage: { getItem: (key: string) => Promise<string | null> | string | null };
+      storageKey: string;
+    };
+    const raw = await storage.getItem(storageKey);
+    const saved = raw ? (JSON.parse(raw) as Session) : null;
+    return saved?.access_token && saved.refresh_token && saved.user?.id ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Longest the launch waits to renew the sign-in before opening on the saved one. */
+const RENEW_WAIT_MS = 5_000;
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
+    /** The session on screen, and who it is for a save with no connection. */
+    const keep = (next: Session | null) => {
+      setSession(next);
+      rememberSignedInUser(next?.user?.id ?? null);
+    };
 
     // Get initial session. If a stale/invalid refresh token is stored,
     // supabase-js will reject the promise with AuthApiError("Refresh Token
@@ -57,12 +86,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // surfacing a scary toast / red box on first launch.
     (async () => {
       try {
-        const { data, error } = await supabase.auth.getSession();
+        const saved = await savedSession();
+        const late = new Promise<"late">((resolve) => setTimeout(() => resolve("late"), RENEW_WAIT_MS));
+        const answer = await (saved ? Promise.race([supabase.auth.getSession(), late]) : supabase.auth.getSession());
         if (cancelled) return;
+        if (answer === "late" || isAuthOffline(answer.error)) {
+          keep(saved);
+          return;
+        }
+        const { data, error } = answer;
         if (error && !isExpectedAuthBootstrapError(error)) {
           console.warn("[auth] getSession returned error:", error);
         }
-        setSession(data.session ?? null);
+        keep(data.session ?? null);
       } catch (err) {
         if (cancelled) return;
         if (!isExpectedAuthBootstrapError(err)) {
@@ -75,7 +111,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } catch {
           // signOut without a session also throws — swallow.
         }
-        setSession(null);
+        keep(null);
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -84,8 +120,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Listen for auth changes. Errors propagate via the SDK's own pipeline.
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      // "No session" at launch can mean it couldn't be renewed: the read
+      // above decides that. A real sign-out says SIGNED_OUT.
+      if (!session && event !== "SIGNED_OUT") return;
+      keep(session);
     });
 
     return () => {

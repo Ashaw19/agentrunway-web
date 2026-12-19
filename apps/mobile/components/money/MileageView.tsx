@@ -538,7 +538,7 @@ export default function MileageView({ keyboardOffset = 0 }: { keyboardOffset?: n
         </View>
       </ScrollView>
 
-      <Sheet visible={readingFor != null} onClose={() => setReadingFor(null)} title="Odometer reading">
+      <Sheet visible={readingFor != null} onClose={() => setReadingFor(null)} title="Odometer reading" dirty={readingKm.trim() !== ""}>
         {readingFor && (
           <View style={{ gap: Space.lg, paddingBottom: Space.lg }}>
             <View style={{ gap: Space.xs }}>

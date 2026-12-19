@@ -73,6 +73,9 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useTranslation } from "react-i18next";
 import { validateClient, FIELD_LIMITS } from "@agent-runway/core/validation/input-guards";
 import { localDaysSince } from "@agent-runway/core/lib/local-date";
+import { afterCallReturn, telUrl } from "@/lib/post-call";
+import { useSheetDirty } from "@/components/ui/Sheet";
+import { useChangedSince } from "@/hooks/useChangedSince";
 import {
   ClientFormFields,
   EMPTY_CLIENT_FORM,
@@ -92,17 +95,29 @@ import { ConsentCard } from "@/components/ConsentCard";
 type Filter = "all" | "active" | "cruising";
 
 type ContactType = "call" | "text" | "email";
-type ActivityType = "call" | "text" | "meeting" | "showing" | "note";
+type ActivityType = "call" | "text" | "email" | "meeting" | "showing" | "note";
 
 const ACTIVE_STATUSES = new Set(["boarding", "scheduled", "in_flight"]);
 
 const ACTIVITY_TYPE_ICONS: Record<ActivityType, keyof typeof Ionicons.glyphMap> = {
   call:    "call",
   text:    "chatbubble-ellipses",
+  email:   "mail",
   meeting: "people",
   showing: "home",
   note:    "document-text",
 };
+
+/** A call, text or email started from this tab, waiting to be logged on the way back. */
+interface PendingContact {
+  /** When it was started (lib/post-call.ts). */
+  at: number;
+  clientId: string;
+  clientName: string;
+  type: ContactType;
+  daysSinceContact: number | null;
+  pipelineContext: string | null;
+}
 
 // ── Clients Skeleton ────────────────────────────────────────────────────────
 
@@ -167,14 +182,10 @@ export default function ClientsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
-  const [pendingContact, setPendingContact] = useState<{
-    clientId: string;
-    clientName: string;
-    type: ContactType;
-    daysSinceContact: number | null;
-    pipelineContext: string | null;
-  } | null>(null);
+  const [pendingContact, setPendingContact] = useState<PendingContact | null>(null);
   const [showPostContact, setShowPostContact] = useState(false);
+  /** When the app last went to the background: a ref, so it holds even if iOS pauses the app before a re-render. */
+  const wentAwayAt = useRef<number | null>(null);
 
   // ── Text queue (00179): pick clients, Flight Crew drafts a text for each ──
   const [selecting, setSelecting] = useState(false);
@@ -242,16 +253,23 @@ export default function ClientsScreen() {
     }, [])
   );
 
-  // ── AppState listener: show post-contact sheet after returning from phone/sms/email ──
-
+  // ── Back from the phone, Messages or Mail: ask to log it ──────────────────
+  // Same rule as a call from Next up (lib/post-call.ts): only when the app
+  // really went to the background, and within 2 hours. A cancelled "Call …?"
+  // prompt is let go.
   useEffect(() => {
+    if (!pendingContact || showPostContact) return;
     const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active" && pendingContact) {
-        setShowPostContact(true);
+      if (state === "background") {
+        wentAwayAt.current = Date.now();
+      } else if (state === "active") {
+        const next = afterCallReturn({ at: pendingContact.at, backgroundedAt: wentAwayAt.current }, Date.now());
+        if (next === "ask") setShowPostContact(true);
+        else if (next === "clear") setPendingContact(null);
       }
     });
     return () => sub.remove();
-  }, [pendingContact]);
+  }, [pendingContact, showPostContact]);
 
   // ── Actions ───────────────────────────────────────────────────────────────
 
@@ -269,35 +287,44 @@ export default function ClientsScreen() {
     return { daysSinceContact: daysSince, pipelineContext: pipeline };
   }, [clientPipelineContext]);
 
+  /** Opens the phone, Messages or Mail. If it doesn't open there is nothing to log. */
+  const startContact = useCallback((client: Client, type: ContactType, url: string, value: string) => {
+    setShowPostContact(false);
+    wentAwayAt.current = null;
+    setPendingContact({ clientId: client.id, clientName: client.name, type, at: Date.now(), ...getContactContext(client) });
+    Linking.openURL(url).catch(() => {
+      setPendingContact(null);
+      const key = type === "call" ? "contact.phoneDidNotOpen" : type === "text" ? "contact.messagesDidNotOpen" : "contact.mailDidNotOpen";
+      Alert.alert(client.name, t(key, { value }));
+    });
+  }, [getContactContext, t]);
+
   const handleCall = useCallback((client: Client) => {
-    if (!client.phone) {
+    const url = telUrl(client.phone);
+    if (!url) {
       Alert.alert(t("contact.noPhone"), t("contact.noPhoneBody"));
       return;
     }
-    const ctx = getContactContext(client);
-    setPendingContact({ clientId: client.id, clientName: client.name, type: "call", ...ctx });
-    Linking.openURL(`tel:${client.phone}`);
-  }, [getContactContext]);
+    startContact(client, "call", url, client.phone ?? "");
+  }, [startContact, t]);
 
   const handleText = useCallback((client: Client) => {
-    if (!client.phone) {
+    const url = telUrl(client.phone)?.replace(/^tel:/, "sms:");
+    if (!url) {
       Alert.alert(t("contact.noPhone"), t("contact.noPhoneBody"));
       return;
     }
-    const ctx = getContactContext(client);
-    setPendingContact({ clientId: client.id, clientName: client.name, type: "text", ...ctx });
-    Linking.openURL(`sms:${client.phone}`);
-  }, [getContactContext]);
+    startContact(client, "text", url, client.phone ?? "");
+  }, [startContact, t]);
 
   const handleEmail = useCallback((client: Client) => {
-    if (!client.email) {
+    const address = client.email?.trim();
+    if (!address) {
       Alert.alert(t("contact.noEmail"), t("contact.noEmailBody"));
       return;
     }
-    const ctx = getContactContext(client);
-    setPendingContact({ clientId: client.id, clientName: client.name, type: "email", ...ctx });
-    Linking.openURL(`mailto:${client.email}`);
-  }, [getContactContext]);
+    startContact(client, "email", `mailto:${address}`, address);
+  }, [startContact, t]);
 
   const MAX_TEXTS = 10;
 
@@ -356,16 +383,18 @@ export default function ClientsScreen() {
 
   const handlePostContactLog = useCallback(
     async (activityType: ActivityType, notes: string) => {
-      if (!pendingContact) return;
-      await addActivity({
+      if (!pendingContact) return false;
+      const ok = await addActivity({
         client_id: pendingContact.clientId,
         type: activityType,
         description: notes.trim() || null,
         activity_date: new Date().toISOString(),
       });
+      if (!ok) return false; // a toast says why; what was typed stays
       setPendingContact(null);
       setShowPostContact(false);
       fetchClients();
+      return true;
     },
     [pendingContact, addActivity, fetchClients]
   );
@@ -374,6 +403,21 @@ export default function ClientsScreen() {
     setPendingContact(null);
     setShowPostContact(false);
   }, []);
+
+  // On an open profile the prompt shows in place: iOS won't put a second
+  // sheet over the first, so it never appeared there, and then never again
+  // until the app restarted (found 2026-12-18).
+  const logPrompt = showPostContact && pendingContact ? (
+    <PostContactForm
+      contactType={pendingContact.type}
+      clientName={pendingContact.clientName}
+      daysSinceContact={pendingContact.daysSinceContact}
+      pipelineContext={pendingContact.pipelineContext}
+      onLog={handlePostContactLog}
+      onSkip={handlePostContactSkip}
+    />
+  ) : null;
+  const logTitle = pendingContact ? t(LOG_TITLE_KEY[pendingContact.type]) : "";
 
   // ── Derived data ──────────────────────────────────────────────────────────
 
@@ -813,19 +857,17 @@ export default function ClientsScreen() {
             }
             return ok;
           }}
+          logPrompt={logPrompt}
+          logTitle={logTitle}
+          onSkipLog={handlePostContactSkip}
         />
       )}
 
-      {/* ── Post-Contact Logging Sheet ── */}
-      {showPostContact && pendingContact && (
-        <PostContactSheet
-          contactType={pendingContact.type}
-          clientName={pendingContact.clientName}
-          daysSinceContact={pendingContact.daysSinceContact}
-          pipelineContext={pendingContact.pipelineContext}
-          onLog={handlePostContactLog}
-          onSkip={handlePostContactSkip}
-        />
+      {/* ── Post-Contact Logging Sheet (no profile open) ── */}
+      {logPrompt && !selectedClient && (
+        <Sheet visible onClose={handlePostContactSkip} title={logTitle}>
+          {logPrompt}
+        </Sheet>
       )}
 
       {/* ── The "+": add anything, voice notes included (components/add) ── */}
@@ -973,9 +1015,15 @@ function ClientRow({
   );
 }
 
-// ── Post-Contact Logging Sheet ──────────────────────────────────────────────
+// ── Post-Contact Logging Form ──────────────────────────────────────────────
 
-function PostContactSheet({
+const LOG_TITLE_KEY: Record<ContactType, string> = {
+  call: "contact.logCall",
+  text: "contact.logText",
+  email: "contact.logEmail",
+};
+
+function PostContactForm({
   contactType,
   clientName,
   daysSinceContact,
@@ -987,23 +1035,18 @@ function PostContactSheet({
   clientName: string;
   daysSinceContact: number | null;
   pipelineContext: string | null;
-  onLog: (activityType: ActivityType, notes: string) => void;
+  /** False when it wasn't logged: the form stays as it is. */
+  onLog: (activityType: ActivityType, notes: string) => Promise<boolean>;
   onSkip: () => void;
 }) {
   const c = useColors();
   const { t } = useTranslation("clients");
   const [notes, setNotes] = useState("");
-  const [activityType, setActivityType] = useState<ActivityType>(
-    contactType === "email" ? "note" : contactType
-  );
+  // An email is logged as one: a note doesn't count as contact.
+  const [activityType, setActivityType] = useState<ActivityType>(contactType);
   const [saving, setSaving] = useState(false);
 
-  const contactTypeKey: Record<ContactType, string> = {
-    call: "contact.logCall",
-    text: "contact.logText",
-    email: "contact.logEmail",
-  };
-  const title = t(contactTypeKey[contactType]);
+  useSheetDirty(notes.trim() !== "");
 
   // Build context string
   const contextLine = daysSinceContact !== null
@@ -1019,17 +1062,22 @@ function PostContactSheet({
     ? `Follow-up re: ${pipelineContext}`
     : null;
 
-  const activityTypes: ActivityType[] = ["call", "text", "meeting", "showing", "note"];
+  const activityTypes: ActivityType[] = contactType === "email"
+    ? ["email", "call", "text", "meeting", "showing", "note"]
+    : ["call", "text", "meeting", "showing", "note"];
 
   const handleLog = async () => {
     setSaving(true);
-    await onLog(activityType, notes);
-    try { Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); } catch {}
+    const ok = await onLog(activityType, notes);
+    if (ok) {
+      try { Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); } catch {}
+      return; // logged: this form is gone
+    }
     setSaving(false);
   };
 
   return (
-    <Sheet visible onClose={onSkip} title={title}>
+    <View>
       {/* Client name + context */}
       <View style={styles.postContactClientRow}>
         <Ionicons name="person-circle" size={24} color={c.primary} />
@@ -1142,7 +1190,7 @@ function PostContactSheet({
           </Text>
         </Pressable>
       </View>
-    </Sheet>
+    </View>
   );
 }
 
@@ -1197,6 +1245,9 @@ function ClientDetailSheet({
   onText,
   onEmail,
   onUpdate,
+  logPrompt,
+  logTitle,
+  onSkipLog,
 }: {
   client: Client;
   onClose: () => void;
@@ -1206,6 +1257,10 @@ function ClientDetailSheet({
   onUpdate: (
     updates: Partial<Omit<Client, "id" | "created_at" | "last_contact_at">>,
   ) => Promise<boolean>;
+  /** The "log it" form after a call, text or email: shown here in place (no second sheet). */
+  logPrompt: React.ReactNode;
+  logTitle: string;
+  onSkipLog: () => void;
 }) {
   const c = useColors();
   const { t } = useTranslation("clients");
@@ -1306,8 +1361,20 @@ function ClientDetailSheet({
     { key: "cruising", label: t("status.cruising") },
   ];
 
+  const editChanged = useChangedSince(`${client.id}:${editing}`, [editForm, editStatus, editArchived, editArchiveReason]);
+
+  // Anything half done on the profile comes first; the prompt waits for it.
+  const asking = !!logPrompt && !editing && !voiceProposal;
+  if (asking) {
+    return (
+      <Sheet visible onClose={onSkipLog} title={logTitle} maxHeight="95%">
+        {logPrompt}
+      </Sheet>
+    );
+  }
+
   return (
-    <Sheet visible onClose={onClose} title={editing ? t("editClient.title") : voiceProposal ? "Review your note" : client.name} maxHeight="95%">
+    <Sheet visible onClose={onClose} title={editing ? t("editClient.title") : voiceProposal ? "Review your note" : client.name} maxHeight="95%" dirty={editing && editChanged}>
       {/* ── Edit button in header area ── */}
       {!editing && !voiceProposal && (
         <View style={{ position: "absolute", top: Space.md, right: Space.xl + 44, zIndex: 10 }}>
@@ -1917,8 +1984,19 @@ function AddClientSheet({
     }
   };
 
+  const handleClose = () => {
+    setForm(EMPTY_CLIENT_FORM);
+    onClose();
+  };
+
   return (
-    <Sheet visible={visible} onClose={onClose} title={t("addClient.title")} maxHeight="95%">
+    <Sheet
+      visible={visible}
+      onClose={handleClose}
+      title={t("addClient.title")}
+      maxHeight="95%"
+      dirty={JSON.stringify(form) !== JSON.stringify(EMPTY_CLIENT_FORM)}
+    >
       <View style={{ gap: Space.md, paddingBottom: Space.lg }}>
         <ClientFormFields state={form} setState={patch} />
         <View style={{ marginTop: Space.sm }}>

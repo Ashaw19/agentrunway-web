@@ -338,13 +338,13 @@ export default function SearchScreen() {
           client={quickNoteClient}
           onClose={() => setQuickNoteClient(null)}
           onSave={async (type, description) => {
-            await addActivity({
+            const ok = await addActivity({
               client_id: quickNoteClient.id,
               type,
               description: description.trim() || null,
               activity_date: new Date().toISOString(),
             });
-            setQuickNoteClient(null);
+            if (ok) setQuickNoteClient(null); // if not, a toast says why and the note stays
           }}
           t={t}
         />
@@ -641,7 +641,7 @@ function QuickNoteSheet({
   };
 
   return (
-    <Sheet visible onClose={onClose} title={t("search.quickNote")}>
+    <Sheet visible onClose={onClose} title={t("search.quickNote")} dirty={description.trim() !== ""}>
       {/* Client name */}
       <View style={quickNoteStyles.clientRow}>
         <Ionicons name="person-circle" size={22} color={c.primary} />

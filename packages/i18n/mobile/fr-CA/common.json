@@ -51,5 +51,37 @@
     "expenses": "Dépenses",
     "mileage": "Kilométrage",
     "forecast": "Prévisions"
+  },
+  "saves": {
+    "waiting": "Enregistré sur votre téléphone. L'envoi se fera au retour de la connexion.",
+    "synced": "Tout ce qui était enregistré sur votre téléphone a été envoyé.",
+    "offline": "Pas de connexion : rien n'a été enregistré. Réessayez une fois en ligne.",
+    "signIn": "Reconnectez-vous pour enregistrer.",
+    "receiptSaved": "Reçu enregistré",
+    "clientOnFile": "{{name}} était déjà dans vos clients, donc aucun doublon n'a été ajouté.",
+    "clientInHangar": "{{name}} est déjà dans vos clients, au Hangar, donc aucun doublon n'a été ajouté. Vous pouvez restaurer sa fiche sur le Web.",
+    "refused_one": "{{count}} élément n'a pas été enregistré. Il est sous l'onglet Aujourd'hui.",
+    "refused_many": "{{count}} d'éléments n'ont pas été enregistrés. Ils sont sous l'onglet Aujourd'hui.",
+    "refused_other": "{{count}} éléments n'ont pas été enregistrés. Ils sont sous l'onglet Aujourd'hui.",
+    "refusedLine_one": "{{count}} élément n'a pas pu être enregistré. Touchez pour le voir.",
+    "refusedLine_many": "{{count}} d'éléments n'ont pas pu être enregistrés. Touchez pour les voir.",
+    "refusedLine_other": "{{count}} éléments n'ont pas pu être enregistrés. Touchez pour les voir.",
+    "refusedTitle": "Non enregistré",
+    "tryAgain": "Réessayer",
+    "letGo": "Supprimer",
+    "kind": {
+      "addActivity": "Activité",
+      "addClient": "Nouveau client",
+      "addTransaction": "Transaction",
+      "addReceipt": "Reçu",
+      "advanceStage": "Étape",
+      "captureWrite": "Note vocale"
+    }
+  },
+  "discard": {
+    "title": "Abandonner ce que vous avez saisi ?",
+    "receipt": "Abandonner ce reçu ?",
+    "keep": "Continuer",
+    "discard": "Abandonner"
   }
 }

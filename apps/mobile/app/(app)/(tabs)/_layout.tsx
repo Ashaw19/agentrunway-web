@@ -32,7 +32,8 @@ export default function TabsLayout() {
     [transactions, counts.hotPipeline],
   );
 
-  const followUpCount = counts.overdueFollowups + counts.uncontactedLeads;
+  // Each client once: a new lead nobody has contacted is on both lists.
+  const followUpCount = counts.needFollowUp;
 
   return (
     <NativeTabs tintColor={c.primary} minimizeBehavior="onScrollDown">

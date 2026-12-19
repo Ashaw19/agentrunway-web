@@ -33,14 +33,26 @@ describe("the phone's writes go through core write-rows", () => {
     const queue = read("apps/mobile/stores/offline-queue.ts");
     expect(store).toContain('from "@agent-runway/core/lib/write-rows"');
     expect(queue).toContain('from "@agent-runway/core/lib/write-rows"');
-    expect(store).toMatch(/\.insert\(\{ \.\.\.row, user_id: user\.id \}\)/); // row = transactionRow(...)
-    expect(store).toContain("transactionRow({ ...tx }, { insert: true })");
-    expect(store).toContain("clientRow({ ...merged, user_id: user.id })");
-    expect(store).toContain("activityRow({ ...activity, user_id: user.id })");
+    // Every add carries a row id and goes through insertOnce (2026-12-19), so
+    // one sent again after a dropped connection is never saved twice.
+    expect(store).toMatch(/insertOnce\(supabase, table, row, userId\)/);
+    expect(store).toContain("transactionRow({ ...tx, id, user_id: userId }, { insert: true })");
+    expect(store).toContain("clientRow({ ...merged, id, user_id: userId })");
+    expect(store).toContain("activityRow({ ...activity, id, user_id: userId })");
     expect(store).toContain("pipelineDealRow({ ...updates })");
-    expect(queue).toContain("transactionRow({ ...mutation.payload, user_id: user.id }, { insert: true })");
-    expect(queue).toContain("clientRow({ ...mutation.payload, user_id: user.id })");
-    expect(queue).toContain("activityRow({ ...mutation.payload, user_id: user.id })");
+    expect(queue).toContain("transactionRow({ ...mutation.payload, user_id: userId }, { insert: true })");
+    expect(queue).toContain("clientRow({ ...mutation.payload, user_id: userId })");
+    expect(queue).toContain("activityRow({ ...mutation.payload, user_id: userId })");
+  });
+
+  it("no save asks the server who is signed in: with no signal that answered nobody, and the save was lost", () => {
+    const store = read("apps/mobile/stores/data-store.ts");
+    const writers = store.slice(store.indexOf("    addTransaction: (tx) =>"), store.indexOf("    fetchClientActivities: async"));
+    expect(writers.length).toBeGreaterThan(5000);
+    expect(writers).not.toContain("auth.getUser()");
+    for (const rel of ["apps/mobile/stores/offline-queue.ts", "apps/mobile/stores/mileage-store.ts", "apps/mobile/stores/people-store.ts", "apps/mobile/lib/voice-capture.ts"]) {
+      expect(read(rel).replace(/\/\/.*$/gm, ""), rel).not.toContain("auth.getUser()");
+    }
   });
 });
 
@@ -140,7 +152,7 @@ describe("the phone ticks Checklist items off the way web does", () => {
   });
 
   it("a contact logged on a client marks their memory profile outdated, as web does", () => {
-    expect(store).toMatch(/void markMemoryStale\(supabase, user\.id, clientId\)/);
-    expect(store).toMatch(/void markMemoryStale\(supabase, user\.id, activity\.client_id\)/);
+    expect(store).toMatch(/void markMemoryStale\(supabase, userId, clientId\)/);
+    expect(store).toMatch(/void markMemoryStale\(supabase, out\.userId, activity\.client_id\)/);
   });
 });

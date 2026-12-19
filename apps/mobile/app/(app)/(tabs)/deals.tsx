@@ -51,7 +51,8 @@ import {
 } from "@/lib/theme";
 import { ADD_CLEARANCE, AddButton } from "@/components/add/AddButton";
 import { Card } from "@/components/ui/Card";
-import { Sheet } from "@/components/ui/Sheet";
+import { Sheet, useSheetDirty } from "@/components/ui/Sheet";
+import { useChangedSince } from "@/hooks/useChangedSince";
 import { DealPeople } from "@/components/people/DealPeople";
 import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -491,7 +492,7 @@ export default function DealsScreen() {
           const nextStage = STAGE_ORDER[idx + 1];
           // Never a bare move to Closed: that is the Close deal form.
           if (nextStage && nextStage !== "closed") {
-            await advancePipelineStage(deal.id, nextStage);
+            if (!(await advancePipelineStage(deal.id, nextStage))) return; // a toast says why
             // Update local selected deal to reflect new stage
             setSelectedDeal((prev) =>
               prev ? { ...prev, stage: nextStage } : null
@@ -973,6 +974,12 @@ function DealDetailSheet({
     setMode("view");
   }, [deal?.id]);
 
+  // Something typed in one of the three forms that closing would lose.
+  const changed = useChangedSince(`${deal?.id}:${mode}`, [
+    editAddress, editClientName, editPrice, editCommPct, editStage, editExpectedClose, editProbOverride, editNotes,
+    closeClient, closePrice, closeCommPct, closeSide, closeDate, lostReason, lostNotes,
+  ]);
+
   if (!deal) return null;
 
   const sc = STAGE_COLORS[deal.stage] ?? c.textDim;
@@ -1076,7 +1083,7 @@ function DealDetailSheet({
     mode === "edit" ? t("edit.title") : mode === "close" ? t("close.title") : mode === "lost" ? t("lost.title") : t("detail.title");
 
   return (
-    <Sheet visible={!!deal} onClose={onClose} title={title} maxHeight="95%">
+    <Sheet visible={!!deal} onClose={onClose} title={title} maxHeight="95%" dirty={mode !== "view" && changed}>
       {/* Edit button when viewing */}
       {mode === "view" && (
         <View
@@ -1669,6 +1676,7 @@ function TransactionForm({
   useEffect(() => {
     setForm(blank());
   }, [initial?.id]);
+  useSheetDirty(JSON.stringify(form) !== JSON.stringify(blank()));
 
   const handleSubmit = async () => {
     const check = validateTransaction({

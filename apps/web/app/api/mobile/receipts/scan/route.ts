@@ -11,6 +11,11 @@
  *  4. Run Groq Vision OCR extraction
  *  5. Insert into receipt_expenses table
  *  6. Return the saved record
+ *
+ * With the form field draft=1, step 5 is left out: the fields read come back
+ * for review and the phone saves the expense itself when the agent taps Save.
+ * Without it (phone builds before 2026-12-19) a scan was an expense at once,
+ * so one that was cancelled or retaken stayed in the books.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -88,6 +93,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // ── 2. Parse multipart form data ──────────────────────────────────────
     let file: File;
+    let draft = false;
     try {
       const form = await req.formData();
       const raw = form.get("file");
@@ -98,6 +104,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         );
       }
       file = raw;
+      draft = form.get("draft") === "1";
     } catch {
       return NextResponse.json(
         { ok: false, error: "Invalid multipart form data" },
@@ -172,26 +179,28 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       };
     }
 
+    const row = {
+      vendor:         extraction.vendor,
+      expense_date:   extraction.expense_date,
+      total_amount:   extraction.total_amount,
+      tax_amount:     extraction.tax_amount,
+      subtotal:       extraction.subtotal,
+      currency:       extraction.currency,
+      // The category is the OCR model's guess: keep it only if it is an
+      // expense item key. Anything else is saved uncategorized.
+      category_key:   isReceiptCategoryKey(extraction.suggested_category)
+        ? extraction.suggested_category
+        : null,
+      receipt_path:   storagePath,
+      ocr_confidence: extraction.confidence,
+      ocr_raw:        extraction,
+    };
+    if (draft) return NextResponse.json({ ok: true, receipt: row });
+
     // ── 7. Insert into receipt_expenses ────────────────────────────────────
     const { data: saved, error: insertError } = await admin
       .from("receipt_expenses")
-      .insert({
-        user_id:        user.id,
-        vendor:         extraction.vendor,
-        expense_date:   extraction.expense_date,
-        total_amount:   extraction.total_amount,
-        tax_amount:     extraction.tax_amount,
-        subtotal:       extraction.subtotal,
-        currency:       extraction.currency,
-        // The category is the OCR model's guess: keep it only if it is an
-        // expense item key. Anything else is saved uncategorized.
-        category_key:   isReceiptCategoryKey(extraction.suggested_category)
-          ? extraction.suggested_category
-          : null,
-        receipt_path:   storagePath,
-        ocr_confidence: extraction.confidence,
-        ocr_raw:        extraction,
-      })
+      .insert({ ...row, user_id: user.id })
       .select("*")
       .single();
 

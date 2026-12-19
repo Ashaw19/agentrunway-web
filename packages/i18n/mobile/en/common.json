@@ -51,5 +51,35 @@
     "expenses": "Expenses",
     "mileage": "Mileage",
     "forecast": "Forecast"
+  },
+  "saves": {
+    "waiting": "Saved on your phone. It will send when you're back online.",
+    "synced": "Everything saved on your phone has been sent.",
+    "offline": "No connection, so nothing was saved. Try again when you're back online.",
+    "signIn": "Sign in again to save.",
+    "receiptSaved": "Receipt saved",
+    "clientOnFile": "{{name}} was already a client, so a second one wasn't added.",
+    "clientInHangar": "{{name}} is already a client in the Hangar, so a second one wasn't added. You can restore them on the web.",
+    "refused_one": "{{count}} save didn't go through. You'll find it on the Today tab.",
+    "refused_other": "{{count}} saves didn't go through. You'll find them on the Today tab.",
+    "refusedLine_one": "{{count}} save didn't go through. Tap to see it.",
+    "refusedLine_other": "{{count}} saves didn't go through. Tap to see them.",
+    "refusedTitle": "Didn't go through",
+    "tryAgain": "Try again",
+    "letGo": "Discard",
+    "kind": {
+      "addActivity": "Activity",
+      "addClient": "New client",
+      "addTransaction": "Deal",
+      "addReceipt": "Receipt",
+      "advanceStage": "Stage",
+      "captureWrite": "Voice note"
+    }
+  },
+  "discard": {
+    "title": "Discard what you entered?",
+    "receipt": "Discard this receipt?",
+    "keep": "Keep editing",
+    "discard": "Discard"
   }
 }

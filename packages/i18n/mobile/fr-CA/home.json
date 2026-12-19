@@ -115,7 +115,7 @@
     "receipt": "Reçu"
   },
   "quickCapture": {
-    "title": "Capture rapide",
+    "title": "Noter un appel ou un texto",
     "clientLabel": "CLIENT",
     "typeLabel": "TYPE",
     "notesLabel": "NOTES",
@@ -128,7 +128,8 @@
       "meeting": "Rencontre",
       "note": "Note"
     },
-    "noteNotContact": "Les notes ne comptent pas comme un contact. Choisissez Appel, Texto, Visite ou Rencontre si vous lui avez parlé."
+    "noteNotContact": "Les notes ne comptent pas comme un contact. Choisissez Appel, Texto, Visite ou Rencontre si vous lui avez parlé.",
+    "notesOptional": "NOTES (FACULTATIF)"
   },
   "welcome": {
     "greeting": "{{greeting}}, {{name}}",
