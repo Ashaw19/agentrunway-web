@@ -32,7 +32,7 @@
     "noEmailBody": "Add an email for this client first.",
     "phoneDidNotOpen": "The phone app didn't open. Their number is {{value}}.",
     "messagesDidNotOpen": "Messages didn't open. Their number is {{value}}.",
-    "mailDidNotOpen": "Mail didn't open. Their address is {{value}}."
+    "mailDidNotOpen": "Mail didn't open. Their email is {{value}}."
   },
   "activity": {
     "call": "Call",

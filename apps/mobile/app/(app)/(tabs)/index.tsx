@@ -281,7 +281,7 @@ export default function DashboardScreen() {
   // Saves the database refused: what each was, and try again or let them go.
   const showRefused = () => {
     Alert.alert(tCommon("saves.refusedTitle"), refusedSaves.map(describeSave).join("\n"), [
-      { text: tCommon("nav.cancel"), style: "cancel" },
+      { text: tCommon("nav.close"), style: "cancel" },
       { text: tCommon("saves.letGo"), style: "destructive", onPress: dismissAllFailed },
       { text: tCommon("saves.tryAgain"), onPress: () => { void retryAllFailed().then((saved) => { if (saved > 0) void fetchAll(); }); } },
     ]);

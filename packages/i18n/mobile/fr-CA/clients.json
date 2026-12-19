@@ -30,9 +30,9 @@
     "noPhoneBody": "Ajoutez un numéro de téléphone pour ce client d'abord.",
     "noEmail": "Aucun courriel",
     "noEmailBody": "Ajoutez un courriel pour ce client d'abord.",
-    "phoneDidNotOpen": "L'application Téléphone ne s'est pas ouverte. Le numéro est le {{value}}.",
-    "messagesDidNotOpen": "Messages ne s'est pas ouvert. Le numéro est le {{value}}.",
-    "mailDidNotOpen": "Mail ne s'est pas ouvert. L'adresse est {{value}}."
+    "phoneDidNotOpen": "L'application Téléphone ne s'est pas ouverte. Son numéro est le {{value}}.",
+    "messagesDidNotOpen": "L'application Messages ne s'est pas ouverte. Son numéro est le {{value}}.",
+    "mailDidNotOpen": "L'application Mail ne s'est pas ouverte. Son courriel est {{value}}."
   },
   "activity": {
     "call": "Appel",
