@@ -611,7 +611,7 @@ function PipelineCard({ deal, onPress }: { deal: PipelineDeal; onPress: () => vo
     <PotentialDealCard
       title={deal.address || deal.client_name || t("pipeline.untitledDeal")}
       subtitle={(deal.address && deal.client_name) || ""}
-      price={fmtCompact(deal.estimated_price)}
+      price={deal.estimated_price > 0 ? fmtCompact(deal.estimated_price) : ""}
       badge={deal.stage.toUpperCase()}
       color={STAGE_COLORS[deal.stage] ?? c.textDim}
       // quarter until firm; date-only column, anchor at local noon
@@ -655,7 +655,7 @@ function OpportunitySheet({ opp, onClose }: { opp: OpenOpportunity | null; onClo
           {opp.price > 0 && (
             <InfoRow label={t(opp.kind === "referral" ? "detail.estimatedPrice" : "potential.listPrice")} value={fmtCurrency(opp.price)} />
           )}
-          <InfoRow label={t("potential.odds")} value={`${Math.round(opp.odds * 100)}%`} />
+          <InfoRow label={t("potential.oddsRow")} value={`${Math.round(opp.odds * 100)}%`} />
           {opp.expectedClose && <InfoRow label={t("edit.expectedQuarterLabel")} value={expectedCloseText(opp.expectedClose, "lead", formatDateLabel) ?? ""} />}
           {!!opp.notes && <InfoRow label={t("potential.notes")} value={opp.notes} />}
           <Text style={{ ...Type.caption, color: c.textMuted }}>{t("potential.editOnWeb")}</Text>

@@ -170,6 +170,7 @@
     "referralDate": "Date referred",
     "listPrice": "Expected list price",
     "odds": "Chance it closes (%)",
+    "oddsRow": "Chance it closes",
     "notes": "Notes",
     "checkTitle": "Not saved yet",
     "problems": {

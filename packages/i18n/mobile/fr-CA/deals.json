@@ -137,6 +137,7 @@
     "referralDate": "Date de la référence",
     "listPrice": "Prix d'inscription prévu",
     "odds": "Probabilité de conclusion (%)",
+    "oddsRow": "Probabilité de conclusion",
     "notes": "Remarques",
     "checkTitle": "Pas encore enregistré",
     "problems": {
