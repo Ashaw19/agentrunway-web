@@ -1258,17 +1258,15 @@ export const useDataStore = create<DataStore>((set, get) => {
       if (out.status === "refused") toast.show(`${failure}: ${writeErrorDetail(out.error)}`, "error");
       return false;
     }
-    if (out.status === "waiting") {
-      // On their profile now; the next read replaces it with the saved row.
-      const shown = get().clientActivities[activity.client_id] ?? [];
-      set({
-        clientActivities: {
-          ...get().clientActivities,
-          [activity.client_id]: [{ ...activity, id, created_at: new Date().toISOString() }, ...shown],
-        },
-      });
-      return true;
-    }
+    // On their profile now, which may be open; the next read replaces it.
+    const shown = get().clientActivities[activity.client_id] ?? [];
+    set({
+      clientActivities: {
+        ...get().clientActivities,
+        [activity.client_id]: [{ ...activity, id, created_at: new Date().toISOString() }, ...shown],
+      },
+    });
+    if (out.status === "waiting") return true;
 
     // What Flight Crew remembers about the client is now out of date.
     void markMemoryStale(supabase, out.userId, activity.client_id);
