@@ -6,6 +6,8 @@ import {
   READING_APS_LINE,
   apsReadingLine,
   conditionCardLayout,
+  conditionEmailNotes,
+  type ConditionEmailFlag,
   conditionStatusChip,
   documentNote,
   governingHeading,
@@ -107,5 +109,78 @@ describe("deal documents sheet: governing agreement lines", () => {
     expect(noSignedApsLine(null, [unsigned, waiting])).toBeNull();
     const legacy = doc({ id: "d3", doc_type: "amendment", read_status: "failed", reading: { acceptanceDate: "2026-02-11" } });
     expect(noSignedApsLine(null, [unsigned, legacy])).toBeNull();
+  });
+});
+
+describe("deal documents sheet: an email says a condition is met", () => {
+  const flag = (over: Partial<ConditionEmailFlag>): ConditionEmailFlag => ({
+    id: "fl1", kind: "condition_fulfilled", value: "Financing condition fulfilled",
+    quote: "The buyers' mortgage has been approved.", fromName: "Pat Example", fromAddress: "pat@example.com",
+    // 02:30 UTC on the 13th is still the 12th in Atlantic time.
+    receivedAt: "2026-03-13T02:30:00Z", subject: "Re: 10 Example Court", ...over,
+  });
+  const open = conditionRows(
+    [
+      cond({}),
+      cond({ id: "c2", kind: "financing", label: "Financing", deadline: "2026-03-10" }),
+      cond({ id: "c3", kind: "septic", label: "Septic inspection", deadline: "2026-03-11" }),
+    ],
+    [],
+  );
+  const byId = (id: string) => open.find((r) => r.condition.id === id)!;
+
+  it("marks the one open condition the email is about 'Check by hand', and it stays open", () => {
+    const { byCondition, unplaced } = conditionEmailNotes(open, [flag({})]);
+    expect(unplaced).toEqual([]);
+    expect([...byCondition.keys()]).toEqual(["c2"]);
+    const [note] = byCondition.get("c2")!;
+    expect(note.lead).toBe("Email from Pat Example, 12 Mar 2026, says it is fulfilled:");
+    expect(note.quote).toBe("The buyers' mortgage has been approved.");
+    expect(note.missing).toBe("No signed Fulfillment on file yet.");
+    expect(note.subject).toBe("Re: 10 Example Court");
+    expect(conditionStatusChip(byId("c2"), true)).toBe("Check by hand");
+    expect(byId("c2").status).toBe("open");
+    expect(conditionStatusChip(byId("c1"))).toBe("Open");
+  });
+
+  it("a waiver email asks for the Waiver, and falls back to the address and the value", () => {
+    const { byCondition } = conditionEmailNotes(open, [
+      flag({ kind: "condition_waived", value: "Buyer waives the septic condition", quote: " ", fromName: null, receivedAt: null }),
+    ]);
+    const [note] = byCondition.get("c3")!;
+    expect(note.lead).toBe("Email from pat@example.com says it is waived:");
+    expect(note.quote).toBe("Buyer waives the septic condition");
+    expect(note.missing).toBe("No signed Waiver on file yet.");
+  });
+
+  it("'septic inspection' is the septic condition, not the home inspection", () => {
+    const { byCondition, unplaced } = conditionEmailNotes(open, [flag({ value: "Septic inspection condition fulfilled", quote: "The septic passed." })]);
+    expect([...byCondition.keys()]).toEqual(["c3"]);
+    expect(unplaced).toEqual([]);
+  });
+
+  it("never guesses: an email about no condition, or about two, is listed unplaced", () => {
+    const none = conditionEmailNotes(open, [flag({ value: "Conditions have been met", quote: "All conditions are now met." })]);
+    expect(none.byCondition.size).toBe(0);
+    expect(none.unplaced).toHaveLength(1);
+    const two = conditionEmailNotes(open, [flag({ value: "Financing and septic conditions fulfilled", quote: "Mortgage approved and the septic passed." })]);
+    expect(two.byCondition.size).toBe(0);
+    expect(two.unplaced).toHaveLength(1);
+  });
+
+  it("a condition already fulfilled or waived takes no note, and with none open nothing shows", () => {
+    const closed = conditionRows(
+      [cond({ id: "c2", kind: "financing", label: "Financing", status: "fulfilled", satisfied_on: "2026-03-12" })],
+      [],
+    );
+    const out = conditionEmailNotes(closed, [flag({})]);
+    expect(out.byCondition.size).toBe(0);
+    expect(out.unplaced).toEqual([]);
+    expect(conditionStatusChip(closed[0]!, true)).toBe("Fulfilled 12 Mar 2026");
+  });
+
+  it("two emails about the same condition both show on it", () => {
+    const { byCondition } = conditionEmailNotes(open, [flag({}), flag({ id: "fl2", quote: "Financing is firm." })]);
+    expect(byCondition.get("c2")!.map((n) => n.flagId)).toEqual(["fl1", "fl2"]);
   });
 });

@@ -3,8 +3,9 @@
  * as plain strings. Pure, so it is tested without a DOM.
  */
 import { docTypeLabel } from "@agent-runway/core/lib/deal-documents/checklist";
-import type { ConditionRow } from "@agent-runway/core/lib/deal-documents/conditions";
-import type { DealDocument } from "@agent-runway/core/types/database";
+import { CONDITION_KIND_LABELS, type ConditionRow } from "@agent-runway/core/lib/deal-documents/conditions";
+import { atlanticISODate } from "@agent-runway/core/lib/local-date";
+import type { DealConditionKind, DealDocument } from "@agent-runway/core/types/database";
 import { countsForAgreement, effectiveDocType, fileHeld } from "@/lib/deals/agreement-candidates";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -16,9 +17,15 @@ export function shortDate(day: string | null): string | null {
   return m && month ? `${Number(m[3])} ${month} ${m[1]}` : null;
 }
 
-/** "Open", "Fulfilled 12 Mar 2026" or "Waived 12 Mar 2026". */
-export function conditionStatusChip(row: ConditionRow): string {
-  if (row.status === "open") return "Open";
+export const CHECK_BY_HAND = "Check by hand";
+
+/**
+ * "Open", "Check by hand", "Fulfilled 12 Mar 2026" or "Waived 12 Mar 2026".
+ * An open condition reads "Check by hand" while an email says it is met and
+ * no signed form is on file: the email is not the form, so it stays open.
+ */
+export function conditionStatusChip(row: ConditionRow, emailSaysMet = false): string {
+  if (row.status === "open") return emailSaysMet ? CHECK_BY_HAND : "Open";
   const word = row.status === "fulfilled" ? "Fulfilled" : "Waived";
   const on = shortDate(row.condition.satisfied_on);
   return on ? `${word} ${on}` : word;
@@ -103,4 +110,99 @@ export function conditionCardLayout(rows: ConditionRow[], documents: DealDocumen
     for (const d of mine) claimedDocIds.add(d.id);
   }
   return { hiddenItemIds, docsByCondition, claimedDocIds };
+}
+
+/**
+ * An open "condition_email" note on a deal file: an email said a condition
+ * was fulfilled or waived while no signed form was on file (apply-plan.ts).
+ */
+export type ConditionEmailFlag = {
+  id: string;
+  /** details.kind, details.value and details.quote of the assistant flag. */
+  kind: "condition_fulfilled" | "condition_waived";
+  value: string;
+  quote: string;
+  fromName: string | null;
+  fromAddress: string | null;
+  /** When the email arrived (UTC timestamp), or null when the email row is gone. */
+  receivedAt: string | null;
+  subject: string | null;
+};
+
+export type ConditionEmailNote = {
+  flagId: string;
+  /** "Email from Jane Roy, 12 Mar 2026, says it is fulfilled:" */
+  lead: string;
+  /** The sentence from the email. */
+  quote: string;
+  /** "No signed Fulfillment on file yet." */
+  missing: string;
+  subject: string | null;
+};
+
+/** Words in an email that point at one kind of condition. Lower case. */
+const KIND_WORDS: Record<DealConditionKind, string[]> = {
+  inspection: ["home inspection", "building inspection", "property inspection"],
+  financing: ["financing", "mortgage", "finance"],
+  insurance: ["insurance"],
+  appraisal: ["apprais"],
+  water: ["water"],
+  septic: ["septic"],
+  wett: ["wett"],
+  radon: ["radon"],
+  condo_documents: ["condo", "estoppel", "townhouse"],
+  survey: ["survey"],
+  lawyer_review: ["lawyer", "solicitor"],
+  sale_of_buyer_property: ["sale of"],
+  other: [],
+};
+
+function saysAbout(text: string, row: ConditionRow): boolean {
+  const label = row.condition.label.trim().toLowerCase();
+  if (label && text.includes(label)) return true;
+  if (text.includes(CONDITION_KIND_LABELS[row.condition.kind].toLowerCase())) return true;
+  return KIND_WORDS[row.condition.kind].some((w) => text.includes(w));
+}
+
+function noteFor(f: ConditionEmailFlag): ConditionEmailNote {
+  const who = f.fromName?.trim() || f.fromAddress?.trim() || null;
+  // The day prints in Atlantic time: the database holds UTC.
+  const on = f.receivedAt && !Number.isNaN(Date.parse(f.receivedAt)) ? shortDate(atlanticISODate(new Date(f.receivedAt))) : null;
+  const word = f.kind === "condition_fulfilled" ? "fulfilled" : "waived";
+  return {
+    flagId: f.id,
+    lead: `${who ? `Email from ${who}` : "An email"}${on ? `, ${on},` : ""} says it is ${word}:`,
+    quote: f.quote.trim() || f.value.trim(),
+    missing: `No signed ${f.kind === "condition_fulfilled" ? "Fulfillment" : "Waiver"} on file yet.`,
+    subject: f.subject?.trim() || null,
+  };
+}
+
+/**
+ * Puts each email note on the open condition it is about. An email that
+ * points at exactly one open condition sits on that condition; one that
+ * points at none, or at more than one, is listed above the cards as
+ * unplaced, so no condition is marked on a guess. With no open condition
+ * left there is nothing to check, and nothing shows.
+ */
+export function conditionEmailNotes(
+  rows: ConditionRow[],
+  flags: ConditionEmailFlag[],
+): { byCondition: Map<string, ConditionEmailNote[]>; unplaced: ConditionEmailNote[] } {
+  const byCondition = new Map<string, ConditionEmailNote[]>();
+  const unplaced: ConditionEmailNote[] = [];
+  const open = rows.filter((r) => r.status === "open");
+  if (open.length === 0) return { byCondition, unplaced };
+  for (const f of flags) {
+    const text = `${f.value} ${f.quote}`.toLowerCase();
+    const about = open.filter((r) => saysAbout(text, r));
+    const note = noteFor(f);
+    if (about.length === 1) {
+      const id = about[0]!.condition.id;
+      byCondition.set(id, [...(byCondition.get(id) ?? []), note]);
+    } else {
+      unplaced.push(note);
+    }
+  }
+  return { byCondition, unplaced };
 }

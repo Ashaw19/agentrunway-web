@@ -52,8 +52,11 @@ import {
 import { ALLOWED_DEAL_DOC_MIME, MAX_DEAL_DOC_BYTES, inferDealDocMime } from "@/lib/deal-upload";
 import {
   apsReadingLine,
+  CHECK_BY_HAND,
   conditionCardLayout,
+  conditionEmailNotes,
   conditionStatusChip,
+  type ConditionEmailNote,
   documentNote,
   governingHeading,
   noSignedApsLine,
@@ -307,6 +310,48 @@ export function DealDocumentsSheet({
   const presentCount = required.filter((c) => c.status === "present").length;
   const checklistIds = new Set(checklist.map((c) => c.item.id));
   const cardLayout = view?.apsRead ? conditionCardLayout(view.conditionRows, docs) : null;
+  const emailNotes = conditionEmailNotes(view?.apsRead ? view.conditionRows : [], view?.conditionEmails ?? []);
+
+  /** Takes an email note off the deal file and the morning list. The condition is unchanged. */
+  async function dismissEmailNote(flagId: string): Promise<ActionResult> {
+    try {
+      const res = await fetch("/api/assistant/flags/dismiss", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ flagId }),
+      });
+      // 404: it was already dismissed somewhere else, so the reload clears it.
+      if (res.ok || res.status === 404) return { ok: true };
+      return { ok: false, error: "Couldn't dismiss that note. Try again." };
+    } catch {
+      return { ok: false, error: "Couldn't dismiss that note. Try again." };
+    }
+  }
+
+  const emailNote = (n: ConditionEmailNote) => (
+    <div
+      key={n.flagId}
+      data-testid="condition-email-note"
+      className="mt-2 rounded-md border border-orange-200 bg-orange-50 p-2 text-xs text-foreground"
+    >
+      <p>{n.lead}</p>
+      <p className="mt-1 whitespace-pre-wrap">&ldquo;{n.quote}&rdquo;</p>
+      {n.subject && <p className="mt-1 text-muted-foreground">Subject: {n.subject}</p>}
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        <span className="font-medium">{n.missing}</span>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ml-auto h-8"
+          disabled={busy}
+          aria-label="Dismiss this email note"
+          onClick={() => run(() => dismissEmailNote(n.flagId))}
+        >
+          Dismiss
+        </Button>
+      </div>
+    </div>
+  );
   const strays = docs.filter((d) => !checklistIds.has(d.doc_type) && !cardLayout?.claimedDocIds.has(d.id));
   const targets = (moveTargets ?? []).filter((t) => refKey(t.ref) !== key);
 
@@ -567,10 +612,19 @@ export function DealDocumentsSheet({
                         </Button>
                       </div>
                     )}
+                    {isConditions && emailNotes.unplaced.length > 0 && (
+                      <div data-testid="condition-emails-unplaced">
+                        <p className="text-sm font-medium text-foreground">
+                          {CHECK_BY_HAND}: an email says a condition is met, and it isn&apos;t clear which one.
+                        </p>
+                        {emailNotes.unplaced.map(emailNote)}
+                      </div>
+                    )}
                     {condRows.length > 0 && (
                       <ul className="space-y-2" data-testid="deal-conditions">
                         {condRows.map((row) => {
                           const support = supportingLine(row);
+                          const notes = emailNotes.byCondition.get(row.condition.id) ?? [];
                           return (
                             <li key={row.condition.id} className="rounded-lg border border-border p-3">
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -579,14 +633,16 @@ export function DealDocumentsSheet({
                                 <span
                                   className={cn(
                                     "ml-auto rounded-full px-2 py-0.5 text-[11px] font-semibold",
-                                    row.status === "open" && "bg-amber-50 text-amber-700",
+                                    row.status === "open" && notes.length === 0 && "bg-amber-50 text-amber-700",
+                                    row.status === "open" && notes.length > 0 && "bg-orange-100 text-orange-800",
                                     row.status === "fulfilled" && "bg-emerald-50 text-emerald-700",
                                     row.status === "waived" && "bg-slate-100 text-slate-600",
                                   )}
                                 >
-                                  {conditionStatusChip(row)}
+                                  {conditionStatusChip(row, notes.length > 0)}
                                 </span>
                               </div>
+                              {notes.map(emailNote)}
                               {support && (
                                 <div className="mt-2 flex flex-wrap items-center gap-2">
                                   <span className="text-xs text-muted-foreground">{support}</span>

@@ -313,3 +313,59 @@ describe("readDocumentAgain", () => {
     expect(adminDb.log).toHaveLength(0);
   });
 });
+
+describe("getDealFile email notes on conditions", () => {
+  const flagRow = (id: string, over: Row = {}): Row => ({
+    id, user_id: USER, kind: "condition_email", deal_file_id: F1, mail_message_id: "m1", status: "open",
+    title: "Email says Financing condition fulfilled. No signed Fulfillment on file yet.",
+    details: { kind: "condition_fulfilled", value: "Financing condition fulfilled", quote: "The mortgage is approved." },
+    created_at: "2026-12-04T15:00:00Z", ...over,
+  });
+  const mailRow = (id: string, over: Row = {}): Row => ({
+    id, user_id: USER, from_name: "Pat Example", from_address: "pat@example.com",
+    received_at: "2026-12-04T14:00:00Z", subject: "Re: 10 Example Court", ...over,
+  });
+
+  it("returns the open notes on this deal file with who sent the email and when", async () => {
+    tables.assistant_flags = [
+      flagRow("fl-1"),
+      flagRow("fl-dismissed", { status: "dismissed" }),
+      flagRow("fl-other-file", { deal_file_id: F2 }),
+      flagRow("fl-other-kind", { kind: "discrepancy" }),
+      flagRow("fl-other-user", { user_id: OTHER_USER }),
+      flagRow("fl-bad-details", { details: { kind: "closing_date" } }),
+    ];
+    tables.mail_messages = [mailRow("m1"), mailRow("m-other-user", { user_id: OTHER_USER })];
+    userDb = memorySupabase(tables);
+    const res = await getDealFile({ transactionId: "t1" });
+    expect(res.ok && res.conditionEmails).toEqual([
+      {
+        id: "fl-1", kind: "condition_fulfilled", value: "Financing condition fulfilled", quote: "The mortgage is approved.",
+        fromName: "Pat Example", fromAddress: "pat@example.com", receivedAt: "2026-12-04T14:00:00Z", subject: "Re: 10 Example Court",
+      },
+    ]);
+  });
+
+  it("keeps the note when the email row is gone, with no sender", async () => {
+    tables.assistant_flags = [flagRow("fl-1", { mail_message_id: null })];
+    tables.mail_messages = [];
+    userDb = memorySupabase(tables);
+    const res = await getDealFile({ transactionId: "t1" });
+    expect(res.ok && res.conditionEmails.map((f) => [f.id, f.fromName, f.receivedAt])).toEqual([["fl-1", null, null]]);
+  });
+
+  it("loads none when no condition is open, and the deal file still opens", async () => {
+    tables.assistant_flags = [flagRow("fl-1")];
+    tables.mail_messages = [mailRow("m1")];
+    tables.deal_conditions = [cond("c-fin", { kind: "financing", label: "Financing", status: "fulfilled", satisfied_on: "2026-12-05" })];
+    userDb = memorySupabase(tables);
+    const res = await getDealFile({ transactionId: "t1" });
+    expect(res.ok && res.conditionEmails).toEqual([]);
+    expect(res.ok && res.conditionRows).toHaveLength(1);
+  });
+
+  it("a deal file with no notes table rows opens with none", async () => {
+    const res = await getDealFile({ transactionId: "t1" });
+    expect(res.ok && res.conditionEmails).toEqual([]);
+  });
+});
