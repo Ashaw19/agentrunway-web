@@ -26,7 +26,7 @@
   "pipeline": {
     "empty": {
       "title": "No potential deals",
-      "subtitle": "Add your listing appointments, buyers and referrals to see what they could bring in.",
+      "subtitle": "Add your listing appointments, buyers and referrals to keep track of them here.",
       "actionLabel": "Add a potential deal"
     },
     "probability": "{{pct}}% probability",
@@ -183,7 +183,7 @@
       "odds": "The chance it closes must be between 0 and 100%."
     },
     "referredBy": "Referred by {{name}}",
-    "editOnWeb": "To edit this one or move it forward, open Pipeline on the website.",
+    "editOnWeb": "To change this potential deal or move it to the next stage, open Pipeline on the website.",
     "referrerShort": "Referred by"
   }
 }

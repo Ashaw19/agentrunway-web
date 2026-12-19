@@ -2046,6 +2046,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         return false;
       }
       toast.show(tCommon("saves.taskSaved"), "success");
+      void get().fetchAll(); // a refresh already running began before this row
       return true;
     }, false),
 

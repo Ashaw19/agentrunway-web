@@ -47,7 +47,7 @@
     "client": "Client",
     "todo": "Tâche",
     "potential": "Transaction potentielle",
-    "deal": "Transaction"
+    "deal": "Transaction conclue ou en attente"
   },
   "money": {
     "expenses": "Dépenses",
@@ -55,10 +55,10 @@
     "forecast": "Prévisions"
   },
   "saves": {
-    "notSentYet": "Cet élément attend encore d'être envoyé. Vous pourrez le modifier après l'envoi.",
-    "waiting": "Enregistré sur votre téléphone. L'envoi se fera au retour de la connexion.",
+    "notSentYet": "C'est enregistré sur votre téléphone, mais ce n'est pas encore envoyé. Vous pourrez faire des changements après l'envoi.",
+    "waiting": "Enregistré sur votre téléphone. L'envoi se fera dès que la connexion reviendra.",
     "synced": "Tout ce qui était enregistré sur votre téléphone a été envoyé.",
-    "offline": "Pas de connexion : rien n'a été enregistré. Réessayez une fois en ligne.",
+    "offline": "Pas de connexion, donc rien n'a été enregistré. Réessayez quand vous serez de nouveau en ligne.",
     "signIn": "Vous avez été déconnecté. Reconnectez-vous, puis enregistrez.",
     "receiptSaved": "Reçu enregistré",
     "clientOnFile": "{{name}} était déjà parmi vos clients, donc aucun doublon n'a été ajouté.",
@@ -84,9 +84,9 @@
       "advanceStage": "Étape",
       "captureWrite": "Note vocale",
       "addTask": "Tâche",
-      "addBuyer": "Acheteur",
+      "addBuyer": "Acheteur potentiel",
       "addListing": "Rendez-vous d'inscription",
-      "addReferral": "Recommandation"
+      "addReferral": "Référence"
     }
   },
   "todo": {
