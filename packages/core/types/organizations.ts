@@ -9,6 +9,18 @@ export type OrgType = "brokerage" | "team";
 
 export type OrgMemberRole = "owner" | "admin" | "team_leader" | "agent";
 
+/**
+ * Who leads an organization: sees every member's figures, the reports and the
+ * audit log, and manages members, invitations and settings. The database uses
+ * the same three roles (private.my_led_org_ids, migration 00217), so changing
+ * this list needs a migration too.
+ */
+export const ORG_LEADER_ROLES = ["owner", "admin", "team_leader"] as const satisfies readonly OrgMemberRole[];
+
+export function isOrgLeader(role: string | null | undefined): boolean {
+  return (ORG_LEADER_ROLES as readonly string[]).includes(role ?? "");
+}
+
 export type OrgMemberStatus = "active" | "pending" | "suspended" | "departed";
 
 export type DataSharingTier = "tier1" | "tier2";
@@ -47,8 +59,8 @@ export const ORG_MEMBER_STATUS_LABELS: Record<OrgMemberStatus, string> = {
 };
 
 export const DATA_SHARING_TIER_LABELS: Record<DataSharingTier, string> = {
-  tier1: "Basic (GCI & Deals Only)",
-  tier2: "Extended (Monthly Breakdown & Expense Ratio)",
+  tier1: "Basic",
+  tier2: "Extended (adds GCI by month)",
 };
 
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
@@ -132,6 +144,8 @@ export interface SecurityAuditEntry {
 }
 
 // ── VIEW Type (org_agent_performance) ──────────────────────────────────────
+// A leader gets one row per active member; any other member gets only their
+// own row (00217).
 
 export interface OrgAgentPerformance {
   org_id: string;
@@ -140,7 +154,7 @@ export interface OrgAgentPerformance {
   status: OrgMemberStatus;
   data_sharing_tier: DataSharingTier;
 
-  // Tier 1 — always visible
+  // Tier 1 — always visible to leaders
   ytd_gci: number;
   deal_count: number;
   pipeline_count: number;
@@ -156,6 +170,84 @@ export interface OrgAgentPerformance {
   avatar_url: string;
 }
 
+/**
+ * One row from fn_org_team_averages: anonymous, for members who can't see
+ * teammates. It averages the OTHER members only, rounded (dollars to 5,000,
+ * counts to a half), and a figure is null unless at least 3 of them contributed
+ * to it, because an average built on one person is that person's figure.
+ * member_count includes the caller (00218).
+ */
+export interface OrgTeamAverages {
+  member_count: number;
+  avg_ytd_gci: number | null;
+  avg_deal_count: number | null;
+  avg_pipeline_count: number | null;
+  avg_pipeline_value: number | null;
+}
+
+// ── What sharing means ─────────────────────────────────────────────────────
+// Every column leaders can read about a member, and the words the consent
+// page uses for it. The guard test (apps/web/lib/__tests__/
+// org-team-privacy.test.ts) reads the migrations and fails when a column is
+// shared without a line here. If you add one, raise CURRENT_CONSENT_VERSION.
+
+export interface SharingLine {
+  text: string;
+  /** "source.column" for each database column this line discloses. */
+  columns: readonly string[];
+}
+
+export const TEAM_SHARING_DISCLOSURE: {
+  basic: readonly SharingLine[];
+  extended: readonly SharingLine[];
+  never: readonly string[];
+} = {
+  basic: [
+    {
+      text: "Your name, profile photo, role and sharing level",
+      columns: ["performance.agent_name", "performance.avatar_url", "performance.role", "performance.status", "performance.data_sharing_tier"],
+    },
+    {
+      text: "This year's closed GCI and number of closed deals",
+      columns: ["performance.ytd_gci", "performance.deal_count"],
+    },
+    {
+      text: "The number of potential deals in your pipeline and their estimated commission",
+      columns: ["performance.pipeline_count", "performance.pipeline_value"],
+    },
+    {
+      text: "Your income goal and years of experience",
+      columns: ["performance.goal_gci", "performance.experience_years"],
+    },
+    {
+      text: "Pending sales (accepted but not closed): how many, their total sale price, the average commission rate and the nearest closing date",
+      columns: ["pending.pending_count", "pending.pending_value", "pending.avg_probability", "pending.nearest_close"],
+    },
+    {
+      text: "How many calls, emails, texts, meetings and showings you logged this year, the date of the latest one, and how many active clients you have",
+      columns: [
+        "activity.total_activities", "activity.calls", "activity.emails", "activity.texts", "activity.meetings",
+        "activity.showings", "activity.active_clients", "activity.last_activity_at",
+      ],
+    },
+    {
+      text: "Whether you entered expenses and uploaded receipts this quarter, and how many expense categories you use (no amounts)",
+      columns: ["expenses.has_expenses_this_quarter", "expenses.expense_category_count", "expenses.has_receipt_uploads"],
+    },
+  ],
+  extended: [
+    { text: "This year's closed GCI by month", columns: ["performance.monthly_gci"] },
+  ],
+  never: [
+    "Client names, contact details and notes",
+    "Property addresses",
+    "Tax figures",
+    "Expense amounts and expense ratios",
+    "Commission splits and cash reserves",
+    "Earnings from previous years",
+  ],
+};
+
 // ── Context (passed through layout to sidebar) ─────────────────────────────
 
 export interface OrgContext {
@@ -167,7 +259,10 @@ export interface OrgContext {
 
 // ── Consent version constant ───────────────────────────────────────────────
 // Increment when consent disclosure text changes materially.
-export const CURRENT_CONSENT_VERSION = 1;
+// 2 (2026-12-19): lists everything leaders can see, drops the expense ratio
+// that was promised at Tier 2 and never shared, and says teammates see only
+// anonymous averages.
+export const CURRENT_CONSENT_VERSION = 2;
 
 // ── Org Dashboard Types ───────────────────────────────────────────────────
 

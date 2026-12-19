@@ -195,7 +195,10 @@ export function MobileNav({
                 borderActive: "border-l-orange-400",
               },
             ]
-          : [
+          : []),
+        // Everyone but the owner shares figures with someone, leaders included.
+        ...(orgContext.membership.role !== "owner"
+          ? [
               {
                 type: "item" as const,
                 label: "My Consent",
@@ -205,7 +208,8 @@ export function MobileNav({
                 iconInactive: "text-orange-400/60",
                 borderActive: "border-l-orange-400",
               },
-            ]),
+            ]
+          : []),
       ]
     : [];
 

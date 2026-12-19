@@ -13,6 +13,7 @@ import { ORG_PUBLIC_COLUMNS } from "@/lib/org-context";
 import { computeGCI, computeWeightedGCI, activePipelineDeals } from "@/lib/types/database";
 import { fmtCurrency } from "@/lib/formatters";
 import { describeIncomeGoals, incomeGoalCurrentYear } from "@/lib/income-goals";
+import { isOrgLeader } from "@/lib/types/organizations";
 import type { OrgContext, Organization, OrganizationMember } from "@/lib/types/organizations";
 import { PolicyUpdateBanner } from "@/components/policy-update-banner";
 import {
@@ -194,7 +195,7 @@ export default async function AppLayout({
         orgContext = {
           org,
           membership,
-          isAdmin: membership.role === "owner" || membership.role === "admin",
+          isAdmin: isOrgLeader(membership.role),
           isOwner: membership.role === "owner",
         };
       }

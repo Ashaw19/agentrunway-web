@@ -648,9 +648,10 @@ export function OrgDashboardContent({
 
       {/* Data privacy notice */}
       <p className="text-[10px] text-muted-foreground/60 italic leading-relaxed">
-        This dashboard shows only Tier 1 and Tier 2 (opt-in) metrics. Individual
-        agent tax data, expense details, commission splits, and cash reserves are
-        never accessible to organization administrators.
+        Only the owner, admins and team leaders can open this dashboard. GCI by
+        month appears only for members who chose Extended Sharing. Members&apos; tax
+        figures, expense amounts, commission splits and cash reserves are not
+        shared.
       </p>
     </div>
   );

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { stripe } from "@/lib/stripe";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isOrgLeader } from "@/lib/types/organizations";
 
 /**
  * Opens the Stripe Customer Portal for the authenticated user or their org.
@@ -47,7 +48,7 @@ export async function POST(req: NextRequest) {
       .eq("status", "active")
       .maybeSingle();
 
-    if (!member || !["owner", "admin", "team_leader"].includes(member.role)) {
+    if (!member || !isOrgLeader(member.role)) {
       return NextResponse.json({ error: "Not authorized." }, { status: 403 });
     }
 

@@ -10,6 +10,7 @@ import { models, aiCallHeaders } from "@/lib/ai/provider";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { checkRateLimit, rateLimitHeaders } from "@/lib/rate-limit";
+import { isOrgLeader } from "@/lib/types/organizations";
 
 const SYSTEM_PROMPT =
   "You are part of the Flight Crew for a Canadian real estate brokerage. Given the team report data below, provide a brief 2-3 sentence insight highlighting the most actionable finding. Be specific with numbers. Focus on what the team leader should do next.";
@@ -48,7 +49,7 @@ export async function POST(req: NextRequest) {
 
   if (
     !membership ||
-    !["owner", "admin", "team_leader"].includes(membership.role)
+    !isOrgLeader(membership.role)
   ) {
     return NextResponse.json(
       { error: "Forbidden: requires org admin, owner, or team leader role" },

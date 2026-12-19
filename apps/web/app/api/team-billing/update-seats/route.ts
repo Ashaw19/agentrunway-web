@@ -11,6 +11,7 @@
 import { NextResponse } from "next/server";
 import { stripe, STRIPE_PRICES } from "@/lib/stripe";
 import { createClient } from "@/lib/supabase/server";
+import { ORG_LEADER_ROLES } from "@/lib/types/organizations";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 
 function adminClient() {
@@ -51,13 +52,14 @@ export async function POST(request: Request) {
     );
   }
 
-  // ── Verify user is org owner/admin ──────────────────────────────────────
+  // ── Verify user is an active leader of the org ─────────────────────
   const { data: membership } = await supabase
     .from("organization_members")
     .select("role")
     .eq("org_id", org_id)
     .eq("user_id", user.id)
-    .in("role", ["owner", "admin"])
+    .eq("status", "active")
+    .in("role", ORG_LEADER_ROLES)
     .maybeSingle();
 
   if (!membership) {
