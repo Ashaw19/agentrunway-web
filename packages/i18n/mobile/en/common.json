@@ -53,6 +53,7 @@
     "forecast": "Forecast"
   },
   "saves": {
+    "notSentYet": "This is still waiting to send. You can change it once it's been sent.",
     "waiting": "Saved on your phone. It will send when you're back online.",
     "synced": "Everything saved on your phone has been sent.",
     "offline": "No connection, so nothing was saved. Try again when you're back online.",

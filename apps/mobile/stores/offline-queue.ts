@@ -52,6 +52,10 @@ interface OfflineQueueStore {
   processQueue: () => Promise<number>;
   /** A client added on this phone that hasn't reached the database yet. */
   isClientWaiting: (clientId: string) => boolean;
+  /** A client, deal, receipt or activity added on this phone that isn't in the database yet (waiting, or refused). */
+  isRowWaiting: (rowId: string) => boolean;
+  /** Lets a potential deal's waiting stage moves go: it was moved, closed or lost since. */
+  dropStageMoves: (dealId: string) => void;
   /** Puts every refused save back in the queue and sends it. */
   retryAllFailed: () => Promise<number>;
   /** Lets every refused save go. */
@@ -173,12 +177,15 @@ async function executeMutation(mutation: QueuedMutation, userId: string): Promis
       return { ok: false, offline: out.offline };
     }
     case "advanceStage": {
-      const { dealId, newStage } = mutation.payload;
-      const { error } = await supabase
+      // Only from the stage it was moved from: if it has been moved, closed
+      // or lost since (here or on the web), that stands and this is let go.
+      const { dealId, newStage, fromStage } = mutation.payload;
+      const move = supabase
         .from("pipeline_deals")
         .update({ stage: newStage })
         .eq("id", dealId)
         .eq("user_id", userId);
+      const { error } = await (fromStage ? move.eq("stage", fromStage) : move);
       return result(error);
     }
     default:
@@ -288,6 +295,16 @@ export const useOfflineQueueStore = create<OfflineQueueStore>((set, get) => ({
       m.type === "addClient"
         ? m.payload?.id === clientId
         : m.type === "captureWrite" && m.payload?.tool === "createClient" && m.payload?.id === clientId),
+
+  isRowWaiting: (rowId) =>
+    [...get().queue, ...get().failed].some((m) => ADDS.has(m.type) && m.payload?.id === rowId),
+
+  dropStageMoves: (dealId) => {
+    const queue = get().queue.filter((m) => !(m.type === "advanceStage" && m.payload?.dealId === dealId));
+    if (queue.length === get().queue.length) return;
+    set({ queue, pendingCount: queue.length });
+    saveQueue(queue);
+  },
 
   processQueue: async () => {
     if (get()._processing || get().queue.length === 0) return 0;

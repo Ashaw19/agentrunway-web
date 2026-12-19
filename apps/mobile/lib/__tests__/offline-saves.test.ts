@@ -9,6 +9,7 @@ import { fakeDb, type Row } from "../../../../packages/core/lib/__tests__/helper
 import { rememberSignedInUser, whoIsWriting, SESSION_WAIT_MS } from "../signed-in-user";
 import { describeSave, useOfflineQueueStore } from "../../stores/offline-queue";
 import { useDataStore } from "../../stores/data-store";
+import { withWaitingClients, withWaitingRows, withWaitingStages, type WaitingSave } from "../waiting-saves";
 import { useToastStore } from "../../stores/toast-store";
 
 const { net, mem, USER } = vi.hoisted(() => {
@@ -253,6 +254,109 @@ describe("what is waiting", () => {
     useOfflineQueueStore.setState({ queue: [] });
     queue().hydrate();
     expect(queue().queue[0].payload.id).toBe(id);
+  });
+});
+
+describe("a list read while something waits", () => {
+  const CLOSED = { date: "2026-12-19", address: "7 Birch Lane", client_name: "Pat Roy", sale_price: 450000, commission_pct: 0.025, side: "buyer", status: "closed" };
+  const saved = (m: Partial<WaitingSave>): WaitingSave => ({ type: "addActivity", payload: {}, userId: USER, createdAt: 1, ...m });
+
+  it("keeps the waiting receipt on screen, once, and only for the one who saved it", async () => {
+    const { db, options } = fakeDb(seed(), { offline: ["receipt_expenses"] });
+    net.db = db;
+    await store().addReceipt(receipt);
+    options.offline = [];
+    const { queue: q } = queue();
+    expect(withWaitingRows([], q, USER, "addReceipt")).toMatchObject([{ id: receipt.id, vendor: "Irving" }]);
+    expect(withWaitingRows([], q, USER, "addReceipt")[0]).not.toHaveProperty("ocr_raw");
+    expect(withWaitingRows([{ id: receipt.id }], q, USER, "addReceipt")).toEqual([{ id: receipt.id }]);
+    expect(withWaitingRows([], q, "someone-else", "addReceipt")).toEqual([]);
+  });
+
+  it("counts a waiting call as the client's last contact, but not a waiting note", () => {
+    const sam = { id: SAM, last_contact_at: "2026-12-01T12:00:00.000Z" };
+    const at = "2026-12-19T13:00:00.000Z";
+    const log = (type: string) => [saved({ payload: { id: "a1", client_id: SAM, type, activity_date: at } })];
+    expect(withWaitingClients([sam], log("call"), USER)[0].last_contact_at).toBe(at);
+    expect(withWaitingClients([sam], log("note"), USER)[0]).toBe(sam);
+  });
+
+  it("shows a waiting stage move, unless the potential deal has moved on since", () => {
+    const move = (fromStage: string, newStage: string) => saved({ type: "advanceStage", payload: { dealId: "d1", fromStage, newStage } });
+    const moves = [move("lead", "offer"), move("offer", "conditional")];
+    expect(withWaitingStages([{ id: "d1", stage: "lead" }], moves, USER)[0].stage).toBe("conditional");
+    expect(withWaitingStages([{ id: "d1", stage: "firm" }], moves, USER)[0].stage).toBe("firm");
+  });
+
+  it("a waiting deal is sent before it is removed, so it can't come back", async () => {
+    const { db, tables, options } = fakeDb(seed(), { offline: ["transactions"] });
+    net.db = db;
+    await store().addTransaction(CLOSED as never);
+    const { id } = store().transactions[0];
+    await expect(store().deleteTransaction(id)).resolves.toBe(false);
+    expect(store().transactions).toHaveLength(1);
+
+    options.offline = [];
+    await expect(store().deleteTransaction(id)).resolves.toBe(true);
+    expect(tables.transactions).toEqual([]);
+    expect(queue().queue).toEqual([]);
+  });
+
+  it("a change to a waiting client reaches the saved row", async () => {
+    const { db, tables, options } = fakeDb(seed(), { offline: ["clients"] });
+    net.db = db;
+    await store().addClient(newClient("Dana Whitfield") as never);
+    const { id } = store().clients[0];
+    options.offline = [];
+    await expect(store().updateClient(id, { phone: "506-555-0143" })).resolves.toBe(true);
+    expect(tables.clients.find((c) => c.id === id)).toMatchObject({ name: "Dana Whitfield", phone: "506-555-0143" });
+  });
+});
+
+describe("a waiting stage move", () => {
+  const deal = { id: "d1", user_id: USER, stage: "lead" };
+
+  it("is sent when the connection is back", async () => {
+    const { db, tables, options } = fakeDb({ pipeline_deals: [deal] }, { offline: ["pipeline_deals"] });
+    net.db = db;
+    useDataStore.setState({ pipeline: [deal] as never });
+    await expect(store().advancePipelineStage("d1", "offer")).resolves.toBe(true);
+    options.offline = [];
+    await queue().processQueue();
+    expect(tables.pipeline_deals[0].stage).toBe("offer");
+  });
+
+  it("never undoes a later one, made here or on the web", async () => {
+    const { db, tables, options } = fakeDb({ pipeline_deals: [deal] }, { offline: ["pipeline_deals"] });
+    net.db = db;
+    useDataStore.setState({ pipeline: [deal] as never });
+    await store().advancePipelineStage("d1", "offer");
+    tables.pipeline_deals[0].stage = "closed";
+    options.offline = [];
+    await queue().processQueue();
+    expect(tables.pipeline_deals[0].stage).toBe("closed");
+
+    // Moved on, then back to where it started: the old move must not fire.
+    tables.pipeline_deals[0].stage = "lead";
+    useDataStore.setState({ pipeline: [deal] as never });
+    options.offline = ["pipeline_deals"];
+    await store().advancePipelineStage("d1", "offer");
+    options.offline = [];
+    await store().advancePipelineStage("d1", "lead");
+    expect(queue().queue).toEqual([]);
+    expect(tables.pipeline_deals[0].stage).toBe("lead");
+  });
+
+  it("that hangs is kept after 8 seconds", async () => {
+    vi.useFakeTimers();
+    const hang: Record<string, unknown> = { then: () => {} };
+    hang.eq = () => hang;
+    net.db = { from: () => ({ update: () => hang }) };
+    useDataStore.setState({ pipeline: [deal] as never });
+    const moving = store().advancePipelineStage("d1", "offer");
+    await vi.advanceTimersByTimeAsync(8_000);
+    await expect(moving).resolves.toBe(true);
+    expect(queue().queue).toMatchObject([{ type: "advanceStage", payload: { fromStage: "lead", newStage: "offer" } }]);
   });
 });
 

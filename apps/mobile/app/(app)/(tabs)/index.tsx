@@ -60,7 +60,7 @@ import { handledToast } from "@/lib/next-up-copy";
 import { scoreView } from "@/lib/score-view";
 import { SCORE_SHEETS_CLOSED, scoreSheets } from "@/lib/score-sheets";
 import { localISODate } from "@agent-runway/core/lib/local-date";
-import { afterCallReturn, telUrl } from "@/lib/post-call";
+import { CALL_START_MS, afterCallReturn, telUrl } from "@/lib/post-call";
 import { sendQueuedText } from "@/lib/send-queued-text";
 import { queuedTextDeps } from "@/lib/queued-text-deps";
 import { WelcomeHeader } from "@/components/next-up/WelcomeHeader";
@@ -189,7 +189,13 @@ export default function DashboardScreen() {
     if (!call || sheetOpen.current) return;
     const next = afterCallReturn(call, Date.now());
     if (next === "ask") setNoteSheet({ kind: "call", call });
-    else if (next === "clear") useNextUpStore.getState().clearPendingCall();
+    else if (next === "clear") {
+      // The app can be in front for a moment between "Call" and the call.
+      setTimeout(() => {
+        const still = useNextUpStore.getState().pendingCall;
+        if (still?.at === call.at && afterCallReturn(still, Date.now()) === "clear") useNextUpStore.getState().clearPendingCall();
+      }, CALL_START_MS);
+    }
   }, []);
 
   useEffect(() => { fetchAll(); fetchOutreach(); fetchReceipts(); setStarted(true); }, []);

@@ -35,6 +35,7 @@ import { activityRow, clientRow, pipelineDealRow, transactionRow } from "@agent-
 import { insertOnce, newRecordId } from "@agent-runway/core/lib/record-writers";
 import { whoIsWriting } from "../lib/signed-in-user";
 import { tCommon } from "../lib/say";
+import { withWaitingClients, withWaitingRows, withWaitingStages } from "../lib/waiting-saves";
 import type { ImportCandidate } from "@agent-runway/core/lib/contact-match";
 import type { MorningEmailEntry, MorningList, MorningQuestion } from "@agent-runway/core/lib/morning-list-types";
 import { runUndoSequence, undoSequence } from "@agent-runway/core/lib/morning-list-undo";
@@ -821,6 +822,26 @@ async function userForWrite(): Promise<{ id: string } | null> {
   return null;
 }
 
+/**
+ * Before a client or deal is changed or removed: one added on this phone and
+ * still waiting is sent first. False, with the reason on screen, when it
+ * still isn't in the database: changing it there would change nothing.
+ */
+async function inDatabase(table: "clients" | "transactions", id: string, userId: string): Promise<boolean> {
+  const queue = useOfflineQueueStore.getState();
+  if (!queue.isRowWaiting(id)) return true;
+  await queue.processQueue();
+  if (useOfflineQueueStore.getState().isRowWaiting(id)) {
+    useToastStore.getState().show(tCommon("saves.notSentYet"), "error");
+    return false;
+  }
+  // Sent, but a client who was already on file keeps the row they had.
+  const { data, error } = await supabase.from(table).select("id").eq("id", id).eq("user_id", userId).maybeSingle();
+  if (error) useToastStore.getState().show(tCommon("saves.offline"), "error");
+  else if (!data) void useDataStore.getState().fetchAll();
+  return !!data;
+}
+
 /** Longest a save waits for an answer before it is kept on the phone and sent later. */
 const WRITE_TIMEOUT_MS = 8_000;
 
@@ -1207,7 +1228,8 @@ export const useDataStore = create<DataStore>((set, get) => {
       .eq("user_id", userId)
       .maybeSingle();
     if (data) {
-      set({ clients: get().clients.map((c) => (c.id === clientId ? (data as Client) : c)) });
+      const [row] = withWaitingClients([data as Client], useOfflineQueueStore.getState().queue.filter((m) => m.type === "addActivity"), userId);
+      set({ clients: get().clients.map((c) => (c.id === clientId ? row : c)) });
       saveCache(get());
     }
   };
@@ -1401,6 +1423,11 @@ export const useDataStore = create<DataStore>((set, get) => {
         // yet: that is "no settings", not a failed read.
         if (settingsRes.error && settingsRes.error.code !== "PGRST116") failed.push("user_settings");
         else loaded.settings = (settingsRes.data as UserSettings) ?? null;
+        // What is still waiting on this phone stays on screen.
+        const { queue } = useOfflineQueueStore.getState();
+        if (loaded.transactions) loaded.transactions = withWaitingRows(loaded.transactions, queue, user.id, "addTransaction");
+        if (loaded.pipeline) loaded.pipeline = withWaitingStages(loaded.pipeline, queue, user.id);
+        if (loaded.clients) loaded.clients = withWaitingClients(loaded.clients, queue, user.id);
         return { loaded, failed };
       };
 
@@ -1692,7 +1719,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       ]);
 
       const next: Partial<DataStore> = {};
-      if (clientRes.data) next.clients = clientRes.data;
+      if (clientRes.data) next.clients = withWaitingClients(clientRes.data, useOfflineQueueStore.getState().queue, user.id);
       if (recordRes.data) next.clientRecords = recordRes.data;
       if (next.clients || next.clientRecords) {
         set(next);
@@ -1745,7 +1772,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         .limit(10000);
 
       if (data) {
-        set({ receipts: data as ReceiptExpense[] });
+        set({ receipts: withWaitingRows(data as ReceiptExpense[], useOfflineQueueStore.getState().queue, user.id, "addReceipt") });
         const current = get();
         saveCache(current);
       }
@@ -1786,6 +1813,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       const toast = useToastStore.getState();
       const user = await userForWrite();
       if (!user) return false;
+      if (!(await inDatabase("transactions", id, user.id))) return false;
 
       const prevTransactions = get().transactions;
       set({
@@ -1823,6 +1851,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       const toast = useToastStore.getState();
       const user = await userForWrite();
       if (!user) return false;
+      if (!(await inDatabase("transactions", id, user.id))) return false;
 
       const { error } = await supabase
         .from("transactions")
@@ -1852,6 +1881,7 @@ export const useDataStore = create<DataStore>((set, get) => {
 
       // Optimistic update
       const prevPipeline = get().pipeline;
+      const fromStage = prevPipeline.find((d) => d.id === dealId)?.stage ?? null;
       set({
         pipeline: prevPipeline.map((d) =>
           d.id === dealId ? { ...d, stage: newStage } : d
@@ -1860,17 +1890,25 @@ export const useDataStore = create<DataStore>((set, get) => {
       saveCache(get());
 
       // Fire Supabase update in background
-      const { error } = await supabase
-        .from("pipeline_deals")
-        .update({ stage: newStage })
-        .eq("id", dealId)
-        .eq("user_id", user.id);
+      let error: { code?: string; message?: string } | null;
+      try {
+        ({ error } = await withTimeout(
+          (async () => supabase
+            .from("pipeline_deals")
+            .update({ stage: newStage })
+            .eq("id", dealId)
+            .eq("user_id", user.id))(),
+          WRITE_TIMEOUT_MS,
+        ));
+      } catch (err) {
+        error = { message: err instanceof Error ? err.message : String(err) };
+      }
 
       if (error) {
         console.error("advancePipelineStage error:", error.code ?? "", error.message);
         if (isNetworkError(error)) {
           // Keep optimistic data — enqueue for retry when online
-          useOfflineQueueStore.getState().enqueue("advanceStage", { dealId, newStage }, user.id);
+          useOfflineQueueStore.getState().enqueue("advanceStage", { dealId, newStage, fromStage }, user.id);
           toast.show(tCommon("saves.waiting"), "info");
           return true; // on the phone; the queue sends it
         }
@@ -1880,6 +1918,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         return false;
       }
 
+      useOfflineQueueStore.getState().dropStageMoves(dealId);
       toast.show("Stage updated \u2713", "success");
       return true;
     }, false),
@@ -1920,6 +1959,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         return false;
       }
 
+      useOfflineQueueStore.getState().dropStageMoves(deal.id);
       // The row stays at 'closed' in the database; it leaves the active list.
       set({ pipeline: get().pipeline.filter((d) => d.id !== deal.id) });
       saveCache(get());
@@ -1949,6 +1989,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         );
         return false;
       }
+      useOfflineQueueStore.getState().dropStageMoves(dealId);
       set({ pipeline: get().pipeline.filter((d) => d.id !== dealId) });
       saveCache(get());
       toast.show("Marked lost", "success");
@@ -2199,6 +2240,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       const toast = useToastStore.getState();
       const user = await userForWrite();
       if (!user) return false;
+      if (!(await inDatabase("clients", clientId, user.id))) return false;
 
       // Optimistic update
       const prevClients = get().clients;
@@ -2247,6 +2289,7 @@ export const useDataStore = create<DataStore>((set, get) => {
 
       if (error) {
         console.error("updateOutreachDraft error:", error);
+        useToastStore.getState().show(isNetworkError(error) ? tCommon("saves.offline") : "Couldn't save the draft. Try again.", "error");
         return false;
       }
 
@@ -2354,7 +2397,9 @@ export const useDataStore = create<DataStore>((set, get) => {
         set({
           clientActivities: {
             ...get().clientActivities,
-            [clientId]: data as ContactActivity[],
+            [clientId]: withWaitingRows(
+              data as ContactActivity[], useOfflineQueueStore.getState().queue, user.id, "addActivity", (a) => a.client_id === clientId,
+            ),
           },
           _clientActivitiesFetchedAt: {
             ...get()._clientActivitiesFetchedAt,

@@ -149,7 +149,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = async () => {
     // Before the session goes: the server needs it to switch this phone off.
     await import("./notifications").then((m) => m.unregisterPushToken()).catch(() => undefined);
-    await supabase.auth.signOut();
+    // With no connection the server can't be told, and the session would
+    // stay: sign this phone out on its own.
+    const { error } = await supabase.auth.signOut();
+    if (error) await supabase.auth.signOut({ scope: "local" });
   };
 
   return (

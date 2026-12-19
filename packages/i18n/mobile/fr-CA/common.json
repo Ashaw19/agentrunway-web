@@ -53,6 +53,7 @@
     "forecast": "Prévisions"
   },
   "saves": {
+    "notSentYet": "Cet élément attend encore d'être envoyé. Vous pourrez le modifier après l'envoi.",
     "waiting": "Enregistré sur votre téléphone. L'envoi se fera au retour de la connexion.",
     "synced": "Tout ce qui était enregistré sur votre téléphone a été envoyé.",
     "offline": "Pas de connexion : rien n'a été enregistré. Réessayez une fois en ligne.",

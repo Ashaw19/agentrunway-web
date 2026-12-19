@@ -39,7 +39,11 @@ import { loadClientConsent, recordClientConsent, withdrawClientConsent } from "@
 
 type Mode = "yes" | "stop";
 
-export function ConsentCard({ clientId }: { clientId: string }) {
+export function ConsentCard({ clientId, onOpenChange }: {
+  clientId: string;
+  /** The form opened or closed: the profile keeps anything else from taking its place. */
+  onOpenChange?: (open: boolean) => void;
+}) {
   const c = useColors();
   const { t } = useTranslation("clients");
   const showToast = useToastStore((s) => s.show);
@@ -58,6 +62,11 @@ export function ConsentCard({ clientId }: { clientId: string }) {
   const [date, setDate] = useState("");
   const [wording, setWording] = useState("");
   const [note, setNote] = useState("");
+
+  useEffect(() => {
+    onOpenChange?.(open);
+    return () => onOpenChange?.(false);
+  }, [open, onOpenChange]);
 
   useSheetDirty(open && (wording.trim() !== "" || note.trim() !== ""));
 

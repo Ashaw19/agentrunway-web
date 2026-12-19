@@ -73,7 +73,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useTranslation } from "react-i18next";
 import { validateClient, FIELD_LIMITS } from "@agent-runway/core/validation/input-guards";
 import { localDaysSince } from "@agent-runway/core/lib/local-date";
-import { afterCallReturn, telUrl } from "@/lib/post-call";
+import { CALL_START_MS, afterCallReturn, telUrl } from "@/lib/post-call";
 import { useSheetDirty } from "@/components/ui/Sheet";
 import { useChangedSince } from "@/hooks/useChangedSince";
 import {
@@ -186,6 +186,8 @@ export default function ClientsScreen() {
   const [showPostContact, setShowPostContact] = useState(false);
   /** When the app last went to the background: a ref, so it holds even if iOS pauses the app before a re-render. */
   const wentAwayAt = useRef<number | null>(null);
+  /** iOS's "Call …?" prompt was up: if the call then doesn't start, it was cancelled. */
+  const promptShown = useRef(false);
 
   // ── Text queue (00179): pick clients, Flight Crew drafts a text for each ──
   const [selecting, setSelecting] = useState(false);
@@ -259,16 +261,22 @@ export default function ClientsScreen() {
   // prompt is let go.
   useEffect(() => {
     if (!pendingContact || showPostContact) return;
+    const answer = () => afterCallReturn({ at: pendingContact.at, backgroundedAt: wentAwayAt.current }, Date.now());
+    let letGo: ReturnType<typeof setTimeout> | undefined;
     const sub = AppState.addEventListener("change", (state) => {
+      clearTimeout(letGo);
       if (state === "background") {
         wentAwayAt.current = Date.now();
+      } else if (state === "inactive") {
+        promptShown.current = true;
       } else if (state === "active") {
-        const next = afterCallReturn({ at: pendingContact.at, backgroundedAt: wentAwayAt.current }, Date.now());
+        const next = answer();
         if (next === "ask") setShowPostContact(true);
-        else if (next === "clear") setPendingContact(null);
+        // The app can be in front for a moment between "Call" and the call.
+        else if (next === "clear") letGo = setTimeout(() => { if (answer() === "clear") setPendingContact(null); }, CALL_START_MS);
       }
     });
-    return () => sub.remove();
+    return () => { clearTimeout(letGo); sub.remove(); };
   }, [pendingContact, showPostContact]);
 
   // ── Actions ───────────────────────────────────────────────────────────────
@@ -291,9 +299,11 @@ export default function ClientsScreen() {
   const startContact = useCallback((client: Client, type: ContactType, url: string, value: string) => {
     setShowPostContact(false);
     wentAwayAt.current = null;
+    promptShown.current = false;
     setPendingContact({ clientId: client.id, clientName: client.name, type, at: Date.now(), ...getContactContext(client) });
     Linking.openURL(url).catch(() => {
       setPendingContact(null);
+      if (promptShown.current) return; // "Call …?" was answered with Cancel
       const key = type === "call" ? "contact.phoneDidNotOpen" : type === "text" ? "contact.messagesDidNotOpen" : "contact.mailDidNotOpen";
       Alert.alert(client.name, t(key, { value }));
     });
@@ -1277,6 +1287,7 @@ function ClientDetailSheet({
   const [quickLogging, setQuickLogging] = useState<string | null>(null);
   // A voice note recorded on this profile: reviewed here, in place (no second sheet).
   const [voiceProposal, setVoiceProposal] = useState<CaptureProposal | null>(null);
+  const [consentOpen, setConsentOpen] = useState(false);
 
   const [activitiesLoading, setActivitiesLoading] = useState(true);
 
@@ -1364,7 +1375,7 @@ function ClientDetailSheet({
   const editChanged = useChangedSince(`${client.id}:${editing}`, [editForm, editStatus, editArchived, editArchiveReason]);
 
   // Anything half done on the profile comes first; the prompt waits for it.
-  const asking = !!logPrompt && !editing && !voiceProposal;
+  const asking = !!logPrompt && !editing && !voiceProposal && !consentOpen;
   if (asking) {
     return (
       <Sheet visible onClose={onSkipLog} title={logTitle} maxHeight="95%">
@@ -1677,7 +1688,7 @@ function ClientDetailSheet({
         />
       </View>
       {/* ── Consent (CASL consent ledger, 00183): badge + Record consent ── */}
-      <ConsentCard clientId={client.id} />
+      <ConsentCard clientId={client.id} onOpenChange={setConsentOpen} />
 
       {/* ── Tags ── */}
       {client.tags.length > 0 && (

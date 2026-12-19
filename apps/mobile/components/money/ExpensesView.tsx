@@ -501,7 +501,10 @@ export default function ExpensesView({
 
   /** X on a receipt that isn't saved: ask, then let it and its photo go. */
   const discardReceipt = () => {
+    if (saving) return;
+    const asked = receiptId.current;
     confirmDiscard(() => {
+      if (receiptId.current !== asked) return; // that one is done with
       removePhoto(scan.receiptPath);
       resetState();
     }, tCommon("discard.receipt"));
@@ -509,6 +512,7 @@ export default function ExpensesView({
 
   /** Retake: the first photo goes; a note already typed stays. */
   const retake = () => {
+    if (saving) return;
     const note = notes;
     removePhoto(scan.receiptPath);
     resetState();
@@ -650,6 +654,7 @@ export default function ExpensesView({
               </Text>
               <Pressable
                 onPress={discardReceipt}
+                disabled={saving}
                 accessibilityRole="button"
                 accessibilityLabel={tCommon("nav.close")}
                 hitSlop={Space.sm}
@@ -809,6 +814,7 @@ export default function ExpensesView({
                 <View style={{ flexDirection: "row", gap: Space.md, marginTop: Space.sm }}>
                   <Pressable
                     onPress={retake}
+                    disabled={saving}
                     style={({ pressed }) => ({
                       flex: 1,
                       flexDirection: "row",
