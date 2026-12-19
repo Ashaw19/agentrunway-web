@@ -6,12 +6,12 @@
  * Single conversation, three personas (Captain default, Navigator,
  * Dispatcher). Streams responses from `/api/chat` via XHR, parses the
  * Vercel AI SDK data-stream protocol, auto-routes narrated handoffs the
- * same way the web client does, and persists history to MMKV.
+ * same way the web client does, and persists history to MMKV. A change that
+ * needs a yes shows as a card with Confirm and Cancel
+ * (lib/flight-crew/approvals.ts).
  *
  * Out of scope for Phase A (gates documented in the parity audit):
  *   - Voice I/O — requires Apple Developer Program unblock + Law 25 review
- *   - Tool-approval UI — surfaces an inline "open the web app to approve"
- *     notice when an approval-required event arrives
  *   - Inline persona @-autocomplete dropdown — @mentions still work as
  *     plain text (parsed by `parseMention`), but no inline picker
  *
@@ -50,6 +50,9 @@ import {
   type Persona,
 } from "@/lib/flight-crew/personas";
 import { ChatError, streamChat, type WireMessage } from "@/lib/flight-crew/chat-client";
+import { approvalWireText, confirmApproval, type Approval } from "@/lib/flight-crew/approvals";
+import { supabase } from "@/lib/supabase";
+import { useDataStore } from "@/stores/data-store";
 import { MessageBubble } from "@/components/flight-crew/MessageBubble";
 import { HandoffSeam } from "@/components/flight-crew/HandoffSeam";
 import { PersonaSelector, PersonaChip } from "@/components/flight-crew/PersonaSelector";
@@ -57,11 +60,11 @@ import { useToastStore } from "@/stores/toast-store";
 
 const GREETING_BY_PERSONA: Record<Persona, string> = {
   captain:
-    "I'm the Captain — strategic overview and orchestration. Ask me anything, or @mention Navigator for finance/tax or Dispatcher for clients/pipeline.",
+    "I'm the Captain. Ask me anything about your business. For money and tax, type @Navigator. For clients, potential deals and follow-ups, type @Dispatcher.",
   navigator:
-    "Navigator here. I cover finance, tax, runway and CRA-side questions. Information only — never advice.",
+    "I'm the Navigator. I answer questions about your money, your cash runway and CRA's rules. Tax answers are information, not advice.",
   dispatcher:
-    "Dispatcher here. Clients, pipeline, follow-ups — what do you need?",
+    "I'm the Dispatcher. I look after your clients, potential deals and follow-ups.",
 };
 
 export default function ChatScreen() {
@@ -120,10 +123,48 @@ export default function ChatScreen() {
     // Serialize the same way web does — role + plain content. We intentionally
     // do NOT send messages flagged as `pending` (the empty placeholder waiting
     // to be streamed into); see ai-chat.tsx for the same pattern.
+    // Each card's outcome follows its message, as on the website.
     return messages
       .filter((m) => !m.pending && m.content)
-      .map((m) => ({ role: m.role, content: m.content }));
+      .flatMap((m): WireMessage[] => [
+        { role: m.role, content: m.content },
+        ...(m.approvals ?? []).map((a): WireMessage => ({ role: "assistant", content: approvalWireText(a) })),
+      ]);
   }, [messages]);
+
+  // ── Confirm / Cancel on a change Flight Crew wants to make ───────────────
+  const handleConfirm = useCallback(async (messageId: string, a: Approval) => {
+    const { moveApproval } = useChatStore.getState();
+    if (!useOfflineQueueStore.getState().isOnline) {
+      showToast("You're offline. Confirm this change when you're connected.", "info");
+      return;
+    }
+    if (!moveApproval(messageId, a.toolCallId, "waiting", { status: "running" })) return; // already tapped
+    const out = await confirmApproval(a, {
+      getToken: async () => (await supabase.auth.getSession()).data.session?.access_token ?? null,
+      fetchFn: fetch,
+    });
+    if (out.status === "waiting") {
+      moveApproval(messageId, a.toolCallId, "running", { status: "waiting" });
+      Alert.alert("Change Not Made", out.message);
+      return;
+    }
+    moveApproval(
+      messageId,
+      a.toolCallId,
+      "running",
+      out.status === "done" ? { status: "done", result: out.result } : { status: "unsure" },
+    );
+    if (out.status === "done") {
+      try { Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); } catch {}
+    }
+    // The change shows on the other tabs too.
+    void useDataStore.getState().fetchAll();
+  }, [showToast]);
+
+  const handleCancel = useCallback((messageId: string, a: Approval) => {
+    useChatStore.getState().moveApproval(messageId, a.toolCallId, "waiting", { status: "cancelled" });
+  }, []);
 
   const sendOneTurn = useCallback(
     async (
@@ -133,6 +174,7 @@ export default function ChatScreen() {
     ) => {
       const controller = new AbortController();
       abortRef.current = controller;
+      let asked = false;
       try {
         const finalText = await streamChat(
           {
@@ -145,14 +187,20 @@ export default function ChatScreen() {
             onText: (full) => {
               updateMessage(placeholderId, { content: full });
             },
-            onApprovalRequired: (toolName, description) => {
+            onApprovalRequired: (requests) => {
+              asked = true;
+              // Cards can be tapped while the reply is still coming: keep their answers.
+              const held = useChatStore.getState().messages.find((m) => m.id === placeholderId)?.approvals ?? [];
               updateMessage(placeholderId, {
-                approvalDeferred: { toolName, description },
+                approvals: requests.map((r) => held.find((h) => h.toolCallId === r.toolCallId) ?? { ...r, status: "waiting" }),
               });
             },
           },
         );
-        updateMessage(placeholderId, { pending: false, content: finalText });
+        updateMessage(placeholderId, {
+          pending: false,
+          content: finalText || (asked ? "Here's the change I'd make. Confirm or cancel it below." : finalText),
+        });
         return finalText;
       } catch (err) {
         if (err instanceof ChatError) {
@@ -163,7 +211,7 @@ export default function ChatScreen() {
         } else {
           updateMessage(placeholderId, {
             pending: false,
-            content: "Something went wrong — please try again.",
+            content: "Flight Crew couldn't finish its answer.",
           });
         }
         throw err;
@@ -179,7 +227,7 @@ export default function ChatScreen() {
     if (!trimmed || isStreaming) return;
 
     if (!isOnline) {
-      showToast("Chat is online-only — try again when connected.", "info");
+      showToast("You're offline. Flight Crew needs a connection.", "info");
       return;
     }
 
@@ -328,7 +376,9 @@ export default function ChatScreen() {
               content={item.content}
               persona={item.handoffTo}
               pending={item.pending}
-              approvalDeferred={item.approvalDeferred}
+              approvals={item.approvals}
+              onConfirm={(a) => handleConfirm(item.id, a)}
+              onCancel={(a) => handleCancel(item.id, a)}
             />
           </View>
         );
@@ -339,11 +389,13 @@ export default function ChatScreen() {
           content={item.content}
           persona={item.persona}
           pending={item.pending}
-          approvalDeferred={item.approvalDeferred}
+          approvals={item.approvals}
+          onConfirm={(a) => handleConfirm(item.id, a)}
+          onCancel={(a) => handleCancel(item.id, a)}
         />
       );
     },
-    [],
+    [handleConfirm, handleCancel],
   );
 
   const greetingPersona = getPersona(activePersona);
@@ -528,7 +580,7 @@ export default function ChatScreen() {
               You're offline
             </Text>
             <Text style={{ ...Type.caption, color: c.textSecondary, marginTop: 2 }}>
-              Chat is online-only — try again when connected.
+              Flight Crew needs a connection.
             </Text>
           </View>
         )}
@@ -660,17 +712,17 @@ export default function ChatScreen() {
 function chatErrorMessage(err: ChatError): string {
   switch (err.code) {
     case "offline":
-      return "Chat is online-only — try again when connected.";
+      return "You're offline. Flight Crew needs a connection.";
     case "unauthorized":
-      return "Your session expired — please sign in again.";
+      return "Your sign-in has expired. Sign in again.";
     case "rate_limited":
-      return "You've sent a lot of messages — wait a moment and try again.";
+      return "You've sent a lot of messages. Wait a minute, then send your message again.";
     case "aborted":
       return "Stopped.";
     case "network_error":
       return "Couldn't reach the Flight Crew. Check your connection.";
     default:
-      return "The Flight Crew is unavailable right now — please try again.";
+      return "Flight Crew couldn't finish its answer. If you asked for a change, check AI activity before you ask again.";
   }
 }
 

@@ -206,6 +206,18 @@ describe("/api/mobile/outreach/text-check (before Messages opens)", () => {
     expect((await res.json()).code).toBe("NO_CONSENT");
   });
 
+  it("channel email checks a queued email, on the email channel", async () => {
+    setup({ clients: [clientRow({ sms_opt_out_at: "2026-10-01T12:00:00Z" })], outreach_queue: [queueRow("email")] });
+    const ok = await textCheck(post({ outreach_id: "q-1", channel: "email" }));
+    expect(ok.status).toBe(200);
+
+    const writes = setup({ clients: [clientRow({ email_opt_out_at: "2026-10-01T12:00:00Z" })], outreach_queue: [queueRow("email")] });
+    const res = await textCheck(post({ outreach_id: "q-1", channel: "email" }));
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toMatch(/unsubscribed from your emails/);
+    expect(writes).toContainEqual(expect.objectContaining({ table: "outreach_queue", op: "update", payload: { status: "skipped" } }));
+  });
+
   it("an email-only unsubscribe doesn't stop the text", async () => {
     setup({ clients: [clientRow({ email_opt_out_at: "2026-10-01T12:00:00Z" })], outreach_queue: [queueRow("sms")] });
     const res = await textCheck(post({ outreach_id: "q-1" }));

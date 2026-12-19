@@ -2,13 +2,15 @@
  * POST /api/mobile/outreach/text-check
  *
  * Asked by the phone app right before iOS Messages opens with a queued text
- * (Flight Control → Texts). The text was drafted earlier; since then the
- * client may have unsubscribed from texts, their implied consent may have
- * lapsed, or they may have been archived. CASL consent is checked again here
- * (core consentStatus, sms channel) and a refused text is skipped, so it
- * can't be sent from the queue. Fails closed when consent can't be read.
+ * (Flight Control → Texts), or Outlook with a queued email (→ Emails). The
+ * message was drafted earlier; since then the client may have unsubscribed,
+ * their implied consent may have lapsed, or they may have been archived. CASL
+ * consent is checked again here (core consentStatus, on the message's own
+ * channel) and a refused message is skipped, so it can't be sent from the
+ * queue. Fails closed when consent can't be read.
  *
- * Body: { outreach_id: string }. Bearer token (phone) or cookie (web).
+ * Body: { outreach_id: string, channel?: "sms" | "email" } (a text when the
+ * channel is left out). Bearer token (phone) or cookie (web).
  * Returns { ok: true } or { ok: false, code, error } with the reason.
  */
 
@@ -27,11 +29,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ ok: false, error: "Too many requests" }, { status: 429, headers: rateLimitHeaders(rl) });
     }
 
-    const payload = (await req.json().catch(() => ({}))) as { outreach_id?: unknown };
+    const payload = (await req.json().catch(() => ({}))) as { outreach_id?: unknown; channel?: unknown };
     const outreachId = typeof payload.outreach_id === "string" ? payload.outreach_id : null;
     if (!outreachId) return NextResponse.json({ ok: false, error: "Missing outreach_id" }, { status: 400 });
 
-    const check = await checkQueuedMessage(auth.supabase, auth.user.id, outreachId, "sms");
+    const check = await checkQueuedMessage(auth.supabase, auth.user.id, outreachId, payload.channel === "email" ? "email" : "sms");
     if (!check.ok) {
       return NextResponse.json({ ok: false, code: check.code, error: check.error }, { status: check.status });
     }

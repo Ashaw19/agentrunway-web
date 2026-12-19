@@ -113,7 +113,7 @@ export async function sendQueuedText(item: QueuedText, deps: SendQueuedTextDeps)
     }
     if (result === "unknown") {
       const went = deps.ask
-        ? await deps.ask("Did You Send It?", `Agent Runway couldn't tell whether the text to ${name} was sent.`, "Yes, Sent", "Not Sent")
+        ? await deps.ask("Did You Send the Text?", `Agent Runway couldn't tell whether the text to ${name} was sent.`, "Yes, Sent", "Not Sent")
         : false;
       if (!went) return "cancelled";
       await record();

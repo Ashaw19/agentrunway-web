@@ -100,7 +100,8 @@
     "priorities": {
       "normal": "Normal",
       "high": "High"
-    }
+    },
+    "followUpWith": "Follow up with {{name}}"
   },
   "discard": {
     "title": "Discard what you entered?",

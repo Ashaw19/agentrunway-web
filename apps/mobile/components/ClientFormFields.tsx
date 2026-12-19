@@ -13,7 +13,8 @@
  * Layout intent: sectioned scroll, not tabs — keeps the long form
  * accessible on small screens, lets the user pick the section they need,
  * and works correctly inside the bottom-sheet pattern the app already
- * uses. Every section is collapsible; only Identity expands by default.
+ * uses. Every section is collapsible; only the first one (name, phone, email,
+ * lead source, notes) starts open.
  *
  * Validation is intentionally light here — the heavy lifting (sale price,
  * commission, etc.) lives in `@agent-runway/core/validation/input-guards`.
@@ -26,6 +27,7 @@ import { View, Text, Pressable } from "react-native";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { useColors, Space, Radius, Type } from "@/lib/theme";
+import { ChoicePills } from "@/components/ui/ChoicePills";
 import { Input } from "@/components/ui/Input";
 
 // ── Canonical option sets (mirror packages/core/types/database.ts) ─────────
@@ -290,7 +292,7 @@ function PillRow<T extends string>({
   );
 }
 
-// ── Lead source picker (long list — uses scrolling pill grid) ───────────────
+// ── Lead source (long list: folded until tapped) ────────────────────────────
 
 function LeadSourcePicker({
   value,
@@ -302,47 +304,46 @@ function LeadSourcePicker({
   label: string;
 }) {
   const c = useColors();
+  const { t } = useTranslation("clients");
+  const [open, setOpen] = useState(false);
+  // One saved on the website may not be in this list: still shown.
+  const shown = value || t("form.leadSourceNone");
   return (
     <View style={{ gap: Space.xs }}>
       <Text style={[Type.caption, { color: c.textMuted, marginLeft: Space.xs }]}>
         {label}
       </Text>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: Space.sm }}>
-        {["", ...LEAD_SOURCE_OPTIONS].map((opt) => {
-          const selected = value === opt;
-          const display = opt === "" ? "—" : opt;
-          return (
-            <Pressable
-              key={opt || "_none"}
-              onPress={() => onChange(opt)}
-              style={({ pressed }) => ({
-                paddingHorizontal: Space.md,
-                height: 30,
-                borderRadius: Radius.pill,
-                borderWidth: 1,
-                borderColor: selected ? c.primary : c.cardBorder,
-                backgroundColor: selected ? c.primaryDim : "transparent",
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: pressed ? 0.7 : 1,
-              })}
-            >
-              <Text
-                style={[
-                  Type.caption,
-                  {
-                    color: selected ? c.primary : c.textSecondary,
-                    fontWeight: selected ? "700" : "500",
-                    fontSize: 11,
-                  },
-                ]}
-              >
-                {display}
-              </Text>
-            </Pressable>
-          );
+      <Pressable
+        onPress={() => setOpen((o) => !o)}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}: ${shown}`}
+        accessibilityState={{ expanded: open }}
+        style={({ pressed }) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          gap: Space.sm,
+          minHeight: 48,
+          paddingHorizontal: Space.lg,
+          borderRadius: Radius.md,
+          borderWidth: 1.5,
+          borderColor: open ? c.primary : c.cardBorder,
+          backgroundColor: c.card,
+          opacity: pressed ? 0.7 : 1,
         })}
-      </View>
+      >
+        <Text style={[Type.body, { flex: 1, color: value ? c.text : c.textDim }]}>{shown}</Text>
+        {open ? <ChevronDown size={16} color={c.textMuted} /> : <ChevronRight size={16} color={c.textMuted} />}
+      </Pressable>
+      {open && (
+        <ChoicePills
+          options={["", ...LEAD_SOURCE_OPTIONS].map((o) => ({ value: o, label: o || t("form.leadSourceNone") }))}
+          value={value}
+          onChange={(next) => {
+            onChange(next);
+            setOpen(false);
+          }}
+        />
+      )}
     </View>
   );
 }
@@ -359,7 +360,7 @@ export function ClientFormFields({ state, setState }: ClientFormFieldsProps) {
 
   return (
     <View style={{ gap: Space.md }}>
-      {/* ── Identity ── */}
+      {/* ── What a new client needs: name, phone, email, where they came from, notes ── */}
       <Section title={t("form.sections.identity")} defaultOpen>
         <View style={{ flexDirection: "row", gap: Space.sm }}>
           <View style={{ flex: 1 }}>
@@ -368,6 +369,7 @@ export function ClientFormFields({ state, setState }: ClientFormFieldsProps) {
               value={state.first_name}
               onChange={(v) => setState({ first_name: v })}
               placeholder={t("form.firstNamePlaceholder")}
+              autoCapitalize="words"
             />
           </View>
           <View style={{ flex: 1 }}>
@@ -376,32 +378,10 @@ export function ClientFormFields({ state, setState }: ClientFormFieldsProps) {
               value={state.last_name}
               onChange={(v) => setState({ last_name: v })}
               placeholder={t("form.lastNamePlaceholder")}
+              autoCapitalize="words"
             />
           </View>
         </View>
-        <Input
-          label={t("form.birthdate")}
-          value={state.birthdate}
-          onChange={(v) => setState({ birthdate: v })}
-          placeholder="YYYY-MM-DD"
-          keyboardType="numbers-and-punctuation"
-        />
-        <LeadSourcePicker
-          label={t("form.leadSource")}
-          value={state.lead_source}
-          onChange={(v) => setState({ lead_source: v })}
-        />
-      </Section>
-
-      {/* ── Contact ── */}
-      <Section title={t("form.sections.contact")}>
-        <Input
-          label={t("form.email")}
-          value={state.email}
-          onChange={(v) => setState({ email: v })}
-          placeholder="jane@example.com"
-          keyboardType="email-address"
-        />
         <Input
           label={t("form.phone")}
           value={state.phone}
@@ -409,6 +389,30 @@ export function ClientFormFields({ state, setState }: ClientFormFieldsProps) {
           placeholder="+1 (555) 123-4567"
           keyboardType="phone-pad"
         />
+        <Input
+          label={t("form.email")}
+          value={state.email}
+          onChange={(v) => setState({ email: v })}
+          placeholder="jane@example.com"
+          keyboardType="email-address"
+          autoCapitalize="none"
+        />
+        <LeadSourcePicker
+          label={t("form.leadSource")}
+          value={state.lead_source}
+          onChange={(v) => setState({ lead_source: v })}
+        />
+        <Input
+          label={t("form.notes")}
+          value={state.notes}
+          onChange={(v) => setState({ notes: v })}
+          placeholder={t("form.notesPlaceholder")}
+          multiline
+        />
+      </Section>
+
+      {/* ── More contact details ── */}
+      <Section title={t("form.sections.contact")}>
         <PillRow
           label={t("form.phoneType")}
           value={state.phone_type}
@@ -422,6 +426,7 @@ export function ClientFormFields({ state, setState }: ClientFormFieldsProps) {
           onChange={(v) => setState({ secondary_email: v })}
           placeholder="jane.work@example.com"
           keyboardType="email-address"
+          autoCapitalize="none"
         />
         <Input
           label={t("form.secondaryPhone")}
@@ -443,6 +448,13 @@ export function ClientFormFields({ state, setState }: ClientFormFieldsProps) {
           options={PREFERRED_CONTACT_OPTIONS}
           optionLabel={(o) => t(`form.preferredContactOptions.${o}`)}
           onChange={(v) => setState({ preferred_contact: v })}
+        />
+        <Input
+          label={t("form.birthdate")}
+          value={state.birthdate}
+          onChange={(v) => setState({ birthdate: v })}
+          placeholder="YYYY-MM-DD"
+          keyboardType="numbers-and-punctuation"
         />
       </Section>
 
@@ -577,17 +589,6 @@ export function ClientFormFields({ state, setState }: ClientFormFieldsProps) {
           value={state.buyer_target_area}
           onChange={(v) => setState({ buyer_target_area: v })}
           placeholder={t("form.buyerTargetAreaPlaceholder")}
-        />
-      </Section>
-
-      {/* ── Notes ── */}
-      <Section title={t("form.sections.notes")}>
-        <Input
-          label={t("form.notes")}
-          value={state.notes}
-          onChange={(v) => setState({ notes: v })}
-          placeholder={t("form.notesPlaceholder")}
-          multiline
         />
       </Section>
     </View>

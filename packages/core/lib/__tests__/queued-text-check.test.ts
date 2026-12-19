@@ -32,4 +32,16 @@ describe("textCheckOutcome", () => {
       expect(out).toMatchObject({ send: false, removeFromQueue: false });
     }
   });
+
+  it("names an email as an email", () => {
+    expect(textCheckOutcome(200, { ok: true }, "email")).toEqual({ send: true });
+    for (const [status, body] of [[null, null], [500, {}], [403, { code: "NO_CONSENT" }], [404, { code: "NOT_FOUND" }]] as const) {
+      const out = textCheckOutcome(status, body, "email");
+      expect(out.send).toBe(false);
+      if (!out.send) {
+        expect(out.message).toContain("email");
+        expect(out.message).not.toContain("text");
+      }
+    }
+  });
 });

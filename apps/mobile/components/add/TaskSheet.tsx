@@ -15,17 +15,19 @@ import { Sheet, useSheetDirty } from "@/components/ui/Sheet";
 
 const PRIORITIES = ["normal", "high"] as const;
 
-function TaskFields({ onSaved }: { onSaved: () => void }) {
+/** The form alone. The client's profile shows it in place, for that client. */
+export function TaskFields({ onSaved, forClient }: { onSaved: () => void; forClient?: { id: string; name: string } }) {
   const { t } = useTranslation("common");
   const addTask = useDataStore((s) => s.addTask);
   const [today] = useState(() => localISODate());
-  const [title, setTitle] = useState("");
+  const [startTitle] = useState(() => (forClient ? t("todo.followUpWith", { name: forClient.name }) : ""));
+  const [title, setTitle] = useState(startTitle);
   const [due, setDue] = useState(today);
-  const [client, setClient] = useState<{ id: string | null; name: string }>({ id: null, name: "" });
+  const [client, setClient] = useState<{ id: string | null; name: string }>(forClient ?? { id: null, name: "" });
   const [priority, setPriority] = useState<(typeof PRIORITIES)[number]>("normal");
   const [saving, setSaving] = useState(false);
 
-  useSheetDirty(title.trim() !== "" || client.name.trim() !== "" || due !== today || priority !== "normal");
+  useSheetDirty(title !== startTitle || client.name.trim() !== (forClient?.name ?? "") || due !== today || priority !== "normal");
 
   const save = async () => {
     if (client.name.trim() && !client.id) {
@@ -42,13 +44,15 @@ function TaskFields({ onSaved }: { onSaved: () => void }) {
     <View style={{ gap: Space.lg, paddingBottom: Space.lg }}>
       <Input label={t("todo.what")} value={title} onChange={setTitle} placeholder={t("todo.whatPlaceholder")} />
       <DateField label={t("todo.due")} value={due} onChange={(d) => setDue(d || today)} />
-      <ClientNameField
-        label={t("todo.client")}
-        value={client.name}
-        onChange={(name) => setClient({ id: null, name })}
-        onPick={setClient}
-        placeholder={t("todo.clientPlaceholder")}
-      />
+      {!forClient && (
+        <ClientNameField
+          label={t("todo.client")}
+          value={client.name}
+          onChange={(name) => setClient({ id: null, name })}
+          onPick={setClient}
+          placeholder={t("todo.clientPlaceholder")}
+        />
+      )}
       <ChoicePills
         label={t("todo.priority")}
         options={PRIORITIES.map((p) => ({ value: p, label: t(`todo.priorities.${p}`) }))}

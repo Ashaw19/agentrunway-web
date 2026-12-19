@@ -32,7 +32,16 @@
     "noEmailBody": "Ajoutez un courriel pour ce client d'abord.",
     "phoneDidNotOpen": "L'application Téléphone ne s'est pas ouverte. Son numéro est le {{value}}.",
     "messagesDidNotOpen": "L'application Messages ne s'est pas ouverte. Son numéro est le {{value}}.",
-    "mailDidNotOpen": "L'application Mail ne s'est pas ouverte. Son courriel est {{value}}."
+    "mailDidNotOpen": "L'application Mail ne s'est pas ouverte. Son courriel est {{value}}.",
+    "consent": {
+      "lapsed": "{{name}} : « appel seulement »",
+      "opted_out": "Désabonnement : {{name}}",
+      "textAnyway": "Texter quand même",
+      "emailAnyway": "Envoyer un courriel quand même",
+      "callInstead": "Appeler plutôt",
+      "notChecked": "Consentement non vérifié",
+      "notCheckedBody": "Agent Runway n'a pas pu lire le consentement au dossier de {{name}}. Vérifiez votre connexion. Si vous savez que {{name}} accepte de recevoir vos messages, vous pouvez quand même envoyer le vôtre."
+    }
   },
   "activity": {
     "call": "Appel",
@@ -58,7 +67,8 @@
     "noAddress": "Pas d'adresse",
     "estimated": "Est. {{amount}}",
     "gciAmount": "RBC {{amount}}",
-    "lifetimeGciAmount": "RBC à vie {{amount}}"
+    "lifetimeGciAmount": "RBC à vie {{amount}}",
+    "followUp": "Planifier un suivi"
   },
   "quickLog": {
     "title": "JOURNAL RAPIDE",
@@ -122,8 +132,8 @@
   },
   "form": {
     "sections": {
-      "identity": "Identité",
-      "contact": "Coordonnées",
+      "identity": "Nom et coordonnées",
+      "contact": "Autres coordonnées",
       "address": "Adresse",
       "preferences": "Préférences",
       "buyer": "Profil acheteur",
@@ -204,7 +214,8 @@
     "buyerTargetArea": "Secteur visé",
     "buyerTargetAreaPlaceholder": "Ville ou quartier",
     "notes": "Notes",
-    "notesPlaceholder": "Autres détails à retenir..."
+    "notesPlaceholder": "Autres détails à retenir...",
+    "leadSourceNone": "Non précisée"
   },
   "consent": {
     "title": "Consentement (LCAP)",

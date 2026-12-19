@@ -9,7 +9,6 @@ import { Platform } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as Device from "expo-device";
 import { supabase } from "./supabase";
-import { signedInUserId } from "./signed-in-user";
 
 // ── Notification Behavior ───────────────────────────────────────────────────
 
@@ -78,6 +77,11 @@ export async function registerForPushNotifications(): Promise<string | null> {
   }
 }
 
+/** Does iOS let Agent Runway show notifications? (No permission asked here.) */
+export async function notificationsAllowed(): Promise<boolean> {
+  return (await Notifications.getPermissionsAsync()).granted;
+}
+
 /** Signing out: stop this phone getting the account's notifications. Never throws. */
 export async function unregisterPushToken(): Promise<void> {
   try {
@@ -120,79 +124,6 @@ export function notificationUrl(response: Notifications.NotificationResponse | n
   return typeof url === "string" && url ? url : null;
 }
 
-// ── Notification Preferences ────────────────────────────────────────────────
-
-export interface NotificationPreferences {
-  morning_briefing: boolean;
-  hot_lead_alert: boolean;
-  follow_up_due: boolean;
-  deal_milestone: boolean;
-  afternoon_recap: boolean;
-  quiet_hours_start: string; // "22:00"
-  quiet_hours_end: string; // "07:00"
-}
-
-const DEFAULT_PREFS: NotificationPreferences = {
-  morning_briefing: true,
-  hot_lead_alert: true,
-  follow_up_due: true,
-  deal_milestone: true,
-  afternoon_recap: true,
-  quiet_hours_start: "22:00",
-  quiet_hours_end: "07:00",
-};
-
-export async function getNotificationPreferences(): Promise<NotificationPreferences> {
-  try {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) return DEFAULT_PREFS;
-
-    const { data } = await supabase
-      .from("notification_preferences")
-      .select("*")
-      .eq("user_id", user.id)
-      .single();
-
-    if (!data) return DEFAULT_PREFS;
-
-    return {
-      morning_briefing: data.morning_briefing ?? true,
-      hot_lead_alert: data.hot_lead_alert ?? true,
-      follow_up_due: data.follow_up_due ?? true,
-      deal_milestone: data.deal_milestone ?? true,
-      afternoon_recap: data.afternoon_recap ?? true,
-      quiet_hours_start: data.quiet_hours_start ?? "22:00",
-      quiet_hours_end: data.quiet_hours_end ?? "07:00",
-    };
-  } catch {
-    return DEFAULT_PREFS;
-  }
-}
-
-export async function saveNotificationPreferences(
-  prefs: Partial<NotificationPreferences>
-): Promise<boolean> {
-  try {
-    const userId = await signedInUserId();
-    if (!userId) return false;
-
-    const { error } = await supabase.from("notification_preferences").upsert(
-      {
-        user_id: userId,
-        ...prefs,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id" }
-    );
-
-    return !error;
-  } catch {
-    return false;
-  }
-}
-
 // ── Notification Listeners ──────────────────────────────────────────────────
 
 export function addNotificationReceivedListener(
@@ -205,21 +136,4 @@ export function addNotificationResponseListener(
   handler: (response: Notifications.NotificationResponse) => void
 ) {
   return Notifications.addNotificationResponseReceivedListener(handler);
-}
-
-// ── Schedule Local Notification (for testing) ───────────────────────────────
-
-export async function scheduleTestNotification() {
-  await Notifications.scheduleNotificationAsync({
-    content: {
-      title: "Agent Runway",
-      body: "3 follow-ups due today, 1 birthday, and a deal at conditional stage.",
-      data: { screen: "dashboard" },
-      sound: "default",
-    },
-    trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
-      seconds: 2,
-    },
-  });
 }

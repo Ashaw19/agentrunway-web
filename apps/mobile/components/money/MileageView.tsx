@@ -42,6 +42,7 @@ import { Button, EmptyState, Input, Sheet } from "@/components/ui";
 import { DateField } from "@/components/ui/DateField";
 import { useColors, useTheme, shadows, Space, Radius, Type } from "@/lib/theme";
 import { ADD_CLEARANCE } from "@/components/add/AddButton";
+import type { ListScrollEvent } from "@/lib/hide-on-scroll";
 import { MILEAGE_TRIP_PURPOSES } from "@agent-runway/core/lib/vehicle-logbook-writes";
 
 /** The same suggestions as the web Mileage tab (one list, in core). */
@@ -79,7 +80,7 @@ const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 // ── Screen ─────────────────────────────────────────────────────────────────
 
 /** Mileage, a view of the Money tab. `keyboardOffset`: the Money header's height. */
-export default function MileageView({ keyboardOffset = 0 }: { keyboardOffset?: number } = {}) {
+export default function MileageView({ keyboardOffset = 0, onScroll }: { keyboardOffset?: number; onScroll?: (e: ListScrollEvent) => void } = {}) {
   const c = useColors();
   const { mode } = useTheme();
   const sh = shadows(mode);
@@ -281,6 +282,8 @@ export default function MileageView({ keyboardOffset = 0 }: { keyboardOffset?: n
   return (
     <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={keyboardOffset} style={{ flex: 1, backgroundColor: c.bg }}>
       <ScrollView
+        onScroll={onScroll}
+        scrollEventThrottle={32}
         contentContainerStyle={{ padding: Space.xl, paddingBottom: ADD_CLEARANCE, gap: Space.xl }}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}

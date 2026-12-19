@@ -19,6 +19,7 @@ import {
   METHOD_LABEL,
   type ChecklistContactMethod,
 } from "@agent-runway/core/lib/checklist";
+import { offerUndoTick } from "@/lib/undo-tick";
 import { Sheet } from "@/components/ui/Sheet";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
@@ -36,11 +37,14 @@ export function CompleteTaskSheet({
   task,
   clientName,
   onClose,
+  onReopened,
 }: {
   /** The item being ticked off; null hides the sheet. Must have a client_id. */
   task: ContactTask | null;
   clientName: string;
   onClose: () => void;
+  /** "Just mark done" was undone. */
+  onReopened?: () => void;
 }) {
   const c = useColors();
   const { t } = useTranslation("profile");
@@ -71,7 +75,9 @@ export function CompleteTaskSheet({
           ? await rescheduleTaskAfterAttempt(task, method, note)
           : await markTaskDone(task);
     setSaving(null);
-    if (ok) onClose();
+    if (!ok) return;
+    if (kind === "done") offerUndoTick(task, onReopened);
+    onClose();
   };
 
   return (

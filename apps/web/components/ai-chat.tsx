@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useAiChat } from "@/lib/ai-chat-context";
 import { toast } from "sonner";
+import { isUnsureWrite, UNSURE_WRITE_COPY } from "@agent-runway/core/lib/unsure-write";
 import { getPersona, DEFAULT_PERSONA, parseMention, detectHandoff, type Persona } from "@/lib/flight-crew/personas";
 import { PersonaBadge } from "@/components/flight-crew/persona-badge";
 import { PersonaSelector } from "@/components/flight-crew/persona-selector";
@@ -35,7 +36,7 @@ interface Message {
   toolInvocation?: {
     toolName: string;
     args: Record<string, unknown>;
-    status: "approved" | "denied";
+    status: "approved" | "denied" | "unsure";
     /** Tool result text — only present when status === "approved". */
     result?: string;
   };
@@ -70,7 +71,9 @@ function serializeMessageForAI(m: Message): { role: "user" | "assistant"; conten
   if (argsJson.length > 600) argsJson = argsJson.slice(0, 600) + "…";
   const annotation = status === "approved"
     ? `[Flight Crew called ${toolName} (user approved). Args: ${argsJson}. Result: ${String(result ?? "").slice(0, 800)}]`
-    : `[Flight Crew proposed ${toolName} (user denied — no action taken). Args: ${argsJson}]`;
+    : status === "unsure"
+      ? `[Flight Crew called ${toolName} (user approved), but no clear answer came back, so it may or may not have been saved. Args: ${argsJson}. Look for it (search for the record, or read AI activity) before calling it again.]`
+      : `[Flight Crew proposed ${toolName} (user denied — no action taken). Args: ${argsJson}]`;
   return { role: m.role, content: `${annotation}\n\n${m.content}` };
 }
 
@@ -546,7 +549,7 @@ function ApprovalCard({
   onApprove: () => void;
   onDeny: () => void;
   isProcessing: boolean;
-  resolved: "approved" | "denied" | null;
+  resolved: "approved" | "denied" | "unsure" | null;
 }) {
   const TOOL_LABELS: Record<string, string> = {
     createClient: "Add Client",
@@ -625,6 +628,9 @@ function ApprovalCard({
             <div className="flex items-center gap-1 mt-1.5 text-xs text-emerald-400">
               <CheckCircle2 className="h-3 w-3" /> Approved and executed
             </div>
+          )}
+          {resolved === "unsure" && (
+            <div className="mt-1.5 text-xs text-amber-400">Not sure this saved</div>
           )}
           {resolved === "denied" && (
             <div className="flex items-center gap-1 mt-1.5 text-xs text-red-400">
@@ -749,7 +755,7 @@ export function AiChat({ financialContext }: Props) {
   const [feedbackGiven, setFeedbackGiven] = useState<Record<string, "positive" | "negative">>({});
   // Approval gate: pending tool calls waiting for user confirmation
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
-  const [approvalStates, setApprovalStates] = useState<Record<string, { processing: boolean; resolved: "approved" | "denied" | null }>>({});
+  const [approvalStates, setApprovalStates] = useState<Record<string, { processing: boolean; resolved: "approved" | "denied" | "unsure" | null }>>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const hasNudgedRef = useRef(false);
@@ -928,9 +934,9 @@ export function AiChat({ financialContext }: Props) {
             }
           } catch {
             if (text.length > 0) {
-              text += "\n\n_(Response may be incomplete — please try again.)_";
+              text += "\n\n_(This answer was cut off. If you asked for a change, check AI activity before you ask again.)_";
             } else {
-              text = "Sorry, something went wrong while processing that. Please try again.";
+              text = "Sorry, I couldn't finish that answer. If you asked for a change, check AI activity before you ask again.";
             }
             setMessages((prev) => [
               ...prev.slice(0, -1),
@@ -938,7 +944,7 @@ export function AiChat({ financialContext }: Props) {
             ]);
           }
           if (!text) {
-            text = "Sorry, I couldn't complete that action. Please try again.";
+            text = "Sorry, I couldn't finish that answer. If you asked for a change, check AI activity before you ask again.";
             setMessages((prev) => [
               ...prev.slice(0, -1),
               { role: "assistant", content: text, id: targetId, persona: targetPersona },
@@ -1174,12 +1180,24 @@ export function AiChat({ financialContext }: Props) {
           }),
         });
 
-        if (!res.ok) {
-          const errText = await res.text().catch(() => "");
-          throw new Error(errText || `HTTP ${res.status}`);
+        // A 4xx is answered before the tool runs (api/chat/approve): nothing
+        // was saved, and the card can be confirmed again.
+        if (res.status >= 400 && res.status < 500) {
+          setApprovalStates((prev) => ({
+            ...prev,
+            [approval.toolCallId]: { processing: false, resolved: null },
+          }));
+          toast.error(
+            res.status === 401
+              ? "Your sign-in has expired. Sign in again, then confirm the change."
+              : "Agent Runway couldn't start this change, so nothing was saved.",
+          );
+          return;
         }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
         const { result } = await res.json();
+        if (typeof result !== "string" || isUnsureWrite(result)) throw new Error("No clear answer");
 
         setApprovalStates((prev) => ({
           ...prev,
@@ -1228,12 +1246,19 @@ export function AiChat({ financialContext }: Props) {
         console.error("Approval error:", err);
         setApprovalStates((prev) => ({
           ...prev,
-          [approval.toolCallId]: { processing: false, resolved: "denied" },
+          [approval.toolCallId]: { processing: false, resolved: "unsure" },
         }));
-        const errMsg = err instanceof Error ? err.message : "Something went wrong";
+        // Never "try again": the change may have saved, and repeating it could
+        // save it twice (lib/ai/tool-failure.ts).
         setMessages((prev) => [
           ...prev,
-          { role: "assistant", content: `Failed to execute: ${errMsg}. Please try again.`, id: nextMsgId(), persona: prev[prev.length - 1]?.persona },
+          {
+            role: "assistant",
+            content: UNSURE_WRITE_COPY,
+            id: nextMsgId(),
+            persona: prev[prev.length - 1]?.persona,
+            toolInvocation: { toolName: approval.toolName, args: approval.args, status: "unsure" },
+          },
         ]);
       }
     },
@@ -1252,7 +1277,7 @@ export function AiChat({ financialContext }: Props) {
       ...prev,
       {
         role: "assistant",
-        content: "No problem — cancelled that action.",
+        content: "Cancelled.",
         id: nextMsgId(),
         toolInvocation: {
           toolName: approval.toolName,

@@ -22,6 +22,7 @@
 
 import { create } from "zustand";
 import { storage } from "../lib/mmkv";
+import { settleSaved, type Approval, type ApprovalStatus } from "../lib/flight-crew/approvals";
 import { DEFAULT_PERSONA, type Persona } from "../lib/flight-crew/personas";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -42,9 +43,8 @@ export interface ChatMessage {
   /** True for the placeholder/seam bubble that announces a handoff target
    *  before the target's content streams in. Renders the handoff seam UI. */
   handoffTo?: Persona;
-  /** True if the assistant turn ended with a tool-approval-required event.
-   *  Phase A shows a single inline notice (web-only completion). */
-  approvalDeferred?: { toolName: string; description: string };
+  /** Changes in this reply that wait for a yes, each with its answer. */
+  approvals?: Approval[];
 }
 
 interface ChatStore {
@@ -60,6 +60,11 @@ interface ChatStore {
   appendMessage: (m: ChatMessage) => void;
   /** Patch an existing message by id (for streaming updates). */
   updateMessage: (id: string, patch: Partial<ChatMessage>) => void;
+  /**
+   * Moves one card from `from` to its next state. False when the card isn't
+   * in `from` any more, so a second tap changes nothing.
+   */
+  moveApproval: (messageId: string, toolCallId: string, from: ApprovalStatus, patch: Partial<Approval>) => boolean;
   /** Drop a message by id (used when handoff routing replaces a placeholder). */
   removeMessage: (id: string) => void;
 
@@ -78,7 +83,11 @@ function loadMessages(): ChatMessage[] {
     const raw = storage.getString(MESSAGES_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as ChatMessage[];
-      if (Array.isArray(parsed)) return parsed.slice(-MAX_MESSAGES);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .slice(-MAX_MESSAGES)
+          .map((m) => (m.approvals ? { ...m, approvals: m.approvals.map(settleSaved) } : m));
+      }
     }
   } catch {
     /* ignore corrupt cache */
@@ -138,6 +147,21 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       saveMessages(next);
       return { messages: next };
     });
+  },
+
+  moveApproval: (messageId, toolCallId, from, patch) => {
+    const card = get().messages.find((m) => m.id === messageId)?.approvals?.find((a) => a.toolCallId === toolCallId);
+    if (!card || card.status !== from) return false;
+    set((s) => {
+      const next = s.messages.map((m) =>
+        m.id === messageId
+          ? { ...m, approvals: m.approvals?.map((a) => (a.toolCallId === toolCallId ? { ...a, ...patch } : a)) }
+          : m,
+      );
+      saveMessages(next);
+      return { messages: next };
+    });
+    return true;
   },
 
   removeMessage: (id) => {

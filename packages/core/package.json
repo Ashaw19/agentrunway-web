@@ -36,6 +36,7 @@
     "./lib/consent-ledger": "./lib/consent-ledger.ts",
     "./lib/consent-writes": "./lib/consent-writes.ts",
     "./lib/queued-text-check": "./lib/queued-text-check.ts",
+    "./lib/unsure-write": "./lib/unsure-write.ts",
     "./lib/vehicle-logbook-rows": "./lib/vehicle-logbook-rows.ts",
     "./lib/vehicle-logbook-writes": "./lib/vehicle-logbook-writes.ts",
     "./lib/ai-activity": "./lib/ai-activity.ts",

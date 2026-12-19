@@ -16,15 +16,18 @@ import { useColors, Radius, Space, Type } from "@/lib/theme";
 import { getPersona, type Persona } from "@/lib/flight-crew/personas";
 import { PersonaAvatar } from "./PersonaAvatar";
 import { PersonaInline } from "./PersonaInline";
+import { ApprovalCard } from "./ApprovalCard";
+import type { Approval } from "@/lib/flight-crew/approvals";
 
 export interface MessageBubbleProps {
   role: "user" | "assistant";
   content: string;
   persona?: Persona;
   pending?: boolean;
-  /** Approval-required notice — Phase A renders a short inline line saying
-   *  the action needs to be confirmed in the web app. */
-  approvalDeferred?: { toolName: string; description: string };
+  /** Changes in this reply that wait for a yes: a card each. */
+  approvals?: Approval[];
+  onConfirm?: (approval: Approval) => void;
+  onCancel?: (approval: Approval) => void;
 }
 
 export function MessageBubble({
@@ -32,7 +35,9 @@ export function MessageBubble({
   content,
   persona,
   pending,
-  approvalDeferred,
+  approvals,
+  onConfirm,
+  onCancel,
 }: MessageBubbleProps) {
   const c = useColors();
 
@@ -66,8 +71,6 @@ export function MessageBubble({
         flexDirection: "row",
         gap: Space.sm,
       }}
-      accessibilityRole="text"
-      accessibilityLabel={`${meta.name}: ${content}`}
     >
       <PersonaAvatar persona={meta.id} size={32} />
       <View style={{ flex: 1 }}>
@@ -95,28 +98,12 @@ export function MessageBubble({
               </Text>
             </View>
           ) : (
-            <Text style={{ ...Type.body, color: c.text }}>{content}</Text>
-          )}
-          {approvalDeferred && (
-            <View
-              style={{
-                marginTop: Space.sm,
-                padding: Space.sm,
-                borderRadius: Radius.md,
-                backgroundColor: c.warningDim,
-                borderWidth: 1,
-                borderColor: c.warning,
-              }}
-            >
-              <Text style={{ ...Type.caption, color: c.text, fontWeight: "600" }}>
-                Confirmation needed
-              </Text>
-              <Text style={{ ...Type.caption, color: c.textSecondary, marginTop: 2 }}>
-                {approvalDeferred.description} — open the web app to approve.
-              </Text>
-            </View>
+            <Text style={{ ...Type.body, color: c.text }} accessibilityLabel={`${meta.name}: ${content}`}>{content}</Text>
           )}
         </View>
+        {approvals?.map((a) => (
+          <ApprovalCard key={a.toolCallId} approval={a} onConfirm={() => onConfirm?.(a)} onCancel={() => onCancel?.(a)} />
+        ))}
       </View>
     </View>
   );

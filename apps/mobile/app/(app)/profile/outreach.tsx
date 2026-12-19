@@ -15,7 +15,6 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams } from "expo-router";
 import {
-  Send,
   Pencil,
   SkipForward,
   Plane,
@@ -27,11 +26,12 @@ import {
 } from "lucide-react-native";
 import * as Haptics from "expo-haptics";
 import { useDataStore, type OutreachItem } from "@/stores/data-store";
-import { supabase } from "@/lib/supabase";
 import { confirmDiscard } from "@/lib/confirm-discard";
 import Toast from "@/components/Toast";
 import { sendQueuedText, textPhone } from "@/lib/send-queued-text";
 import { queuedTextDeps } from "@/lib/queued-text-deps";
+import { openQueuedEmail } from "@/lib/open-queued-email";
+import { queuedEmailDeps } from "@/lib/queued-email-deps";
 import {
   useColors,
   useTheme,
@@ -42,9 +42,6 @@ import {
 } from "@/lib/theme";
 
 // ── Config ─────────────────────────────────────────────────────────────────────
-
-const API_URL =
-  process.env.EXPO_PUBLIC_API_URL ?? "https://agentrunway.ca";
 
 const OPPORTUNITY_LABELS: Record<string, string> = {
   birthday:        "Birthday",
@@ -113,85 +110,16 @@ export default function OutreachScreen() {
     setRefreshing(false);
   }, [fetchOutreach]);
 
-  // ── Send ─────────────────────────────────────────────────────────────────
+  // ── Open an email draft in Outlook; the agent taps Send there ────────────
 
-  const handleSend = useCallback(async (item: OutreachItem) => {
-    const clientEmail = item.clients?.email;
-    if (!clientEmail) {
-      Alert.alert(
-        "No Email Address",
-        `${item.clients?.name ?? "This client"} doesn't have an email address on file. Add one in the CRM first.`
-      );
-      return;
+  const handleOpenEmail = useCallback(async (item: OutreachItem) => {
+    setSendingId(item.id);
+    try {
+      const result = await openQueuedEmail(item, queuedEmailDeps());
+      if (result === "sent") void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } finally {
+      setSendingId(null);
     }
-
-    const subject = item.final_subject || item.ai_subject || "Hello";
-    const body = item.final_body || item.ai_body || "";
-
-    Alert.alert(
-      "Send Email",
-      `Send "${subject}" to ${item.clients?.name ?? clientEmail}?`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Send",
-          style: "default",
-          onPress: async () => {
-            setSendingId(item.id);
-            try {
-              const session = (await supabase.auth.getSession()).data.session;
-              if (!session) {
-                Alert.alert("Not Signed In", "Please sign in first.");
-                return;
-              }
-
-              const res = await fetch(`${API_URL}/api/mobile/outreach/send`, {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  Authorization: `Bearer ${session.access_token}`,
-                },
-                body: JSON.stringify({ outreach_id: item.id }),
-              });
-
-              const json = await res.json();
-
-              if (json.ok) {
-                Haptics.notificationAsync(
-                  Haptics.NotificationFeedbackType.Success
-                );
-                useDataStore.setState({
-                  outreachQueue: useDataStore
-                    .getState()
-                    .outreachQueue.filter((q) => q.id !== item.id),
-                });
-              } else if (json.code === "NO_CONSENT") {
-                // CASL (consentStatus): unsubscribed, or implied consent
-                // lapsed since this was drafted. The server says why.
-                Alert.alert("Call instead", json.error ?? "Their consent doesn't cover this email any more.");
-              } else if (json.code === "NO_CONNECTION") {
-                Alert.alert(
-                  "Email Sending Unavailable",
-                  "Direct email sending from the app is not currently available."
-                );
-              } else if (json.code === "AUTH_EXPIRED") {
-                Alert.alert(
-                  "Email Sending Unavailable",
-                  "Direct email sending from the app is not currently available."
-                );
-              } else {
-                throw new Error(json.error ?? "Send failed");
-              }
-            } catch (err) {
-              console.error("Send failed:", err);
-              Alert.alert("Send Failed", "Please try again later.");
-            } finally {
-              setSendingId(null);
-            }
-          },
-        },
-      ]
-    );
   }, []);
 
   // ── Send a text: iOS Messages opens prefilled; the agent taps Send ────────
@@ -349,18 +277,18 @@ export default function OutreachScreen() {
                 ? `${shown.length} TEXT${shown.length !== 1 ? "S" : ""} TO SEND`
                 : `${shown.length} ITEM${shown.length !== 1 ? "S" : ""} IN QUEUE`}
             </Text>
-            {tab === "texts" && (
-              <Text style={{ ...Type.caption, color: c.textDim, lineHeight: 18 }}>
-                Tap Text to open Messages with the message filled in. Nothing goes out until you tap Send there.
-              </Text>
-            )}
+            <Text style={{ ...Type.caption, color: c.textDim, lineHeight: 18 }}>
+              {tab === "texts"
+                ? "Tap Text to open Messages with the message filled in. Nothing goes out until you tap Send there."
+                : "Tap Open Email to open the draft in Outlook. Nothing goes out until you tap Send there."}
+            </Text>
 
             {shown.map((item) => (
               <OutreachCard
                 key={item.id}
                 item={item}
                 sending={sendingId === item.id}
-                onSend={() => (item.channel === "sms" ? handleSendText(item) : handleSend(item))}
+                onSend={() => (item.channel === "sms" ? handleSendText(item) : handleOpenEmail(item))}
                 onEdit={() => openEdit(item)}
                 onSkip={() => handleSkip(item)}
                 c={c}
@@ -465,7 +393,7 @@ export default function OutreachScreen() {
                 <TextInput
                   value={editBody}
                   onChangeText={setEditBody}
-                  placeholder="Email body"
+                  placeholder={editItem?.channel === "sms" ? "Your text" : "Your email"}
                   placeholderTextColor={c.textFaint}
                   multiline
                   textAlignVertical="top"
@@ -521,7 +449,7 @@ export default function OutreachScreen() {
                     if (editItem.channel === "sms") {
                       void handleSendText({ ...editItem, final_body: editBody });
                     } else {
-                      handleSend({
+                      void handleOpenEmail({
                         ...editItem,
                         final_subject: editSubject,
                         final_body: editBody,
@@ -542,9 +470,9 @@ export default function OutreachScreen() {
                     pressed && { opacity: 0.85 },
                   ]}
                 >
-                  <Send size={16} color="#FFF" />
+                  {editItem?.channel === "sms" ? <MessageSquare size={16} color="#FFF" /> : <Mail size={16} color="#FFF" />}
                   <Text style={{ color: "#FFF", fontSize: 15, fontWeight: "700" }}>
-                    Save & Send
+                    {editItem?.channel === "sms" ? "Save & Text" : "Save & Open"}
                   </Text>
                 </Pressable>
               </View>
@@ -666,6 +594,8 @@ function OutreachCard({
       >
         <Pressable
           onPress={onSkip}
+          accessibilityRole="button"
+          accessibilityLabel="Skip"
           style={({ pressed }) => [
             {
               paddingVertical: 10,
@@ -725,9 +655,9 @@ function OutreachCard({
             <ActivityIndicator size="small" color="#FFF" />
           ) : (
             <>
-              {isText ? <MessageSquare size={14} color="#FFF" /> : <Send size={14} color="#FFF" />}
+              {isText ? <MessageSquare size={14} color="#FFF" /> : <Mail size={14} color="#FFF" />}
               <Text style={{ color: "#FFF", fontSize: 13, fontWeight: "700" }}>
-                {isText ? "Text" : "Send"}
+                {isText ? "Text" : "Open Email"}
               </Text>
             </>
           )}

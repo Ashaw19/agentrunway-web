@@ -17,17 +17,15 @@
  *   - apps/web/app/api/chat/route.ts (server contract)
  *   - apps/mobile/lib/flight-crew/stream.ts (parser)
  *
- * Tool approvals (prefix `b:`) on mobile: Phase A surfaces a single
- * inline notice that the action requires the web app — does NOT attempt
- * to render the approval card. Approval-gated mutations are out of scope
- * for Phase A per the audit. The model's text continues to render around
- * the approval marker so the conversation doesn't break.
+ * Tool approvals (prefix `b:`) are handed to the screen as they arrive, all
+ * of them; it shows a card for each (lib/flight-crew/approvals.ts).
  */
 
 import { supabase } from "@/lib/supabase";
 import { useOfflineQueueStore } from "@/stores/offline-queue";
 import type { Persona } from "./personas";
-import { parseDataStreamChunk } from "./stream";
+import type { ApprovalRequest } from "./approvals";
+import { completeUpTo, parseDataStreamChunk } from "./stream";
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "https://agentrunway.ca";
 
@@ -61,9 +59,9 @@ export interface StreamHandlers {
   onText: (fullText: string) => void;
   /** Fires when a tool-call start (`9:`) is seen. */
   onToolStart?: (toolName: string) => void;
-  /** Fires when an approval-required event (`b:`) is seen. Phase A renders
-   *  a single inline notice; full approval UI is web-only. */
-  onApprovalRequired?: (toolName: string, description: string) => void;
+  /** Fires when approval-required events (`b:`) are seen. Receives every one
+   *  in this reply so far. */
+  onApprovalRequired?: (approvals: ApprovalRequest[]) => void;
 }
 
 export interface ChatRequest {
@@ -91,7 +89,7 @@ export async function streamChat(
   // mobile-wide network-status store (driven by `hooks/useNetworkStatus`)
   // instead of adding another NetInfo subscription.
   if (!useOfflineQueueStore.getState().isOnline) {
-    throw new ChatError("offline", "Chat is online-only — try again when connected.");
+    throw new ChatError("offline", "You're offline. Flight Crew needs a connection.");
   }
 
   // ── Auth ────────────────────────────────────────────────────────────────
@@ -108,7 +106,7 @@ export async function streamChat(
     const xhr = new XMLHttpRequest();
     let consumed = 0;
     let fullText = "";
-    let approvalSeen = false;
+    const approvals: ApprovalRequest[] = [];
 
     const onAbort = () => {
       try { xhr.abort(); } catch {}
@@ -119,56 +117,37 @@ export async function streamChat(
       req.signal.addEventListener("abort", onAbort);
     }
 
-    xhr.onprogress = () => {
-      const text = xhr.responseText ?? "";
-      if (text.length <= consumed) return;
-      const tail = text.slice(consumed);
-      consumed = text.length;
-      const parsed = parseDataStreamChunk(tail);
+    /** Reads what arrived since the last call, whole lines only until the reply is done. */
+    const read = (done: boolean) => {
+      const body = xhr.responseText ?? "";
+      const end = completeUpTo(body, consumed, done);
+      if (end <= consumed) return;
+      const parsed = parseDataStreamChunk(body.slice(consumed, end));
+      consumed = end;
       if (parsed.text) {
         fullText += parsed.text;
         handlers.onText(fullText);
       }
-      if (parsed.toolName && handlers.onToolStart) {
-        handlers.onToolStart(parsed.toolName);
-      }
-      if (parsed.approval && !approvalSeen) {
-        approvalSeen = true;
-        handlers.onApprovalRequired?.(
-          parsed.approval.toolName,
-          parsed.approval.description,
-        );
+      if (parsed.toolName) handlers.onToolStart?.(parsed.toolName);
+      if (parsed.approvals.length > 0) {
+        approvals.push(...parsed.approvals);
+        handlers.onApprovalRequired?.([...approvals]);
       }
     };
 
+    xhr.onprogress = () => read(false);
+
     xhr.onload = () => {
       if (req.signal) req.signal.removeEventListener("abort", onAbort);
-      // Drain any remaining tail not seen by onprogress (covers small responses
-      // that complete before onprogress fires on some platforms).
-      const text = xhr.responseText ?? "";
-      if (text.length > consumed) {
-        const tail = text.slice(consumed);
-        consumed = text.length;
-        const parsed = parseDataStreamChunk(tail);
-        if (parsed.text) {
-          fullText += parsed.text;
-          handlers.onText(fullText);
-        }
-        if (parsed.approval && !approvalSeen) {
-          approvalSeen = true;
-          handlers.onApprovalRequired?.(
-            parsed.approval.toolName,
-            parsed.approval.description,
-          );
-        }
-      }
+      // The rest, including a reply so short onprogress never fired.
+      read(true);
 
       if (xhr.status === 401) {
-        reject(new ChatError("unauthorized", "Session expired — sign in again.", 401));
+        reject(new ChatError("unauthorized", "Your sign-in has expired. Sign in again.", 401));
         return;
       }
       if (xhr.status === 429) {
-        reject(new ChatError("rate_limited", "Too many messages — wait a moment.", 429));
+        reject(new ChatError("rate_limited", "You've sent a lot of messages. Wait a minute, then send your message again.", 429));
         return;
       }
       if (xhr.status < 200 || xhr.status >= 300) {
