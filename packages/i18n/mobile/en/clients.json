@@ -51,6 +51,7 @@
     "flightStatus": "FLIGHT STATUS",
     "recentActivity": "RECENT ACTIVITY",
     "noActivity": "No activity logged yet",
+    "activityNotLoaded": "Couldn't load past activity. Open this profile again when you're back online.",
     "notes": "NOTES",
     "deals": "DEALS",
     "noLinkedDeals": "No linked deals",

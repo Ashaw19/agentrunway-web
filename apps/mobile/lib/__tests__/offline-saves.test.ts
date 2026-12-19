@@ -313,6 +313,33 @@ describe("a list read while something waits", () => {
   });
 });
 
+describe("an open profile", () => {
+  it("counts a logged call as the last contact at once, but not a note", async () => {
+    net.db = fakeDb(seed(), { offline: ALL }).db as never;
+    useDataStore.setState({ clients: [{ id: SAM, name: "Sam Lee", last_contact_at: null }] as never });
+    await store().addActivity(call({ type: "note" }) as never);
+    expect(store().clients[0].last_contact_at).toBeNull();
+    await store().addActivity(call());
+    expect(store().clients[0].last_contact_at).toBe("2026-12-19T13:00:00.000Z");
+    // Logged later for an earlier day: the newer contact stands.
+    await store().addActivity(call({ activity_date: "2026-12-01T13:00:00.000Z" }));
+    expect(store().clients[0].last_contact_at).toBe("2026-12-19T13:00:00.000Z");
+  });
+
+  it("with no signal shows the call just logged, and one waiting from before a restart", async () => {
+    net.db = fakeDb(seed(), { offline: ALL }).db as never;
+    net.getSession.mockImplementation(async () => cannotRenew());
+    await expect(store().addActivity(call())).resolves.toBe(true);
+    useDataStore.setState({ clientActivities: {} });
+    // False: their past activity wasn't read, so the screen can say so.
+    await expect(store().fetchClientActivities(SAM)).resolves.toBe(false);
+    expect(store().clientActivities[SAM]).toMatchObject([{ type: "call", description: "Asked about the roof" }]);
+    // Not marked as read, so it is asked for once there is a connection.
+    expect(store()._clientActivitiesFetchedAt[SAM] || 0).toBe(0);
+    expect(net.getUser).not.toHaveBeenCalled();
+  });
+});
+
 describe("a waiting stage move", () => {
   const deal = { id: "d1", user_id: USER, stage: "lead" };
 

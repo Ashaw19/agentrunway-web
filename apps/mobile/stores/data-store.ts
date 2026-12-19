@@ -583,7 +583,8 @@ interface DataStore {
   markTexted: (id: string, body: string) => Promise<boolean>;
 
   // Client detail methods
-  fetchClientActivities: (clientId: string) => Promise<void>;
+  /** False when their past activity has never been read on this run of the app: the list is only what this phone saved. */
+  fetchClientActivities: (clientId: string) => Promise<boolean>;
   getClientDeals: (clientName: string) => { pipeline: PipelineDeal[]; transactions: Transaction[] };
 
   // Search
@@ -1265,7 +1266,15 @@ export const useDataStore = create<DataStore>((set, get) => {
         ...get().clientActivities,
         [activity.client_id]: [{ ...activity, id, created_at: new Date().toISOString() }, ...shown],
       },
+      // Their last contact on the lists, as the database will have it: a note isn't contact.
+      ...(activity.type === "note" ? {} : {
+        clients: get().clients.map((c) =>
+          c.id === activity.client_id && !(Date.parse(c.last_contact_at ?? "") >= Date.parse(activity.activity_date))
+            ? { ...c, last_contact_at: activity.activity_date }
+            : c),
+      }),
     });
+    saveCache(get());
     if (out.status === "waiting") return true;
 
     // What Flight Crew remembers about the client is now out of date.
@@ -2376,35 +2385,47 @@ export const useDataStore = create<DataStore>((set, get) => {
     fetchClientActivities: async (clientId: string) => {
       // Simple 60-second cache — skip if fetched recently
       const lastFetchedAt = get()._clientActivitiesFetchedAt[clientId];
-      if (lastFetchedAt && Date.now() - lastFetchedAt < 60_000) return;
+      if (lastFetchedAt && Date.now() - lastFetchedAt < 60_000) return true;
 
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) return;
+      // Not auth.getUser(), which asks the server: with no signal the open
+      // profile kept its spinner and never showed the call just logged
+      // (found 2026-12-19).
+      const { userId, offline } = await whoIsWriting();
+      if (!userId) return false;
 
-      const { data } = await supabase
-        .from("contact_activities")
-        .select("*")
-        .eq("user_id", user.id)
-        .eq("client_id", clientId)
-        .order("activity_date", { ascending: false })
-        .limit(20);
-
-      if (data) {
-        set({
-          clientActivities: {
-            ...get().clientActivities,
-            [clientId]: withWaitingRows(
-              data as ContactActivity[], useOfflineQueueStore.getState().queue, user.id, "addActivity", (a) => a.client_id === clientId,
+      let read: ContactActivity[] | null = null;
+      if (!offline) {
+        try {
+          const { data } = await withTimeout(
+            Promise.resolve(
+              supabase
+                .from("contact_activities")
+                .select("*")
+                .eq("user_id", userId)
+                .eq("client_id", clientId)
+                .order("activity_date", { ascending: false })
+                .limit(20),
             ),
-          },
-          _clientActivitiesFetchedAt: {
-            ...get()._clientActivitiesFetchedAt,
-            [clientId]: Date.now(),
-          },
-        });
+            WRITE_TIMEOUT_MS,
+          );
+          read = data as ContactActivity[] | null;
+        } catch {
+          // No answer in time: what the phone has is shown below.
+        }
       }
+
+      set({
+        clientActivities: {
+          ...get().clientActivities,
+          [clientId]: withWaitingRows(
+            read ?? get().clientActivities[clientId] ?? [],
+            useOfflineQueueStore.getState().queue, userId, "addActivity", (a) => a.client_id === clientId,
+          ),
+        },
+        // Unread, it is asked for again the next time the profile opens.
+        ...(read ? { _clientActivitiesFetchedAt: { ...get()._clientActivitiesFetchedAt, [clientId]: Date.now() } } : {}),
+      });
+      return read !== null || lastFetchedAt !== undefined;
     },
 
     getClientDeals: (clientName: string) => {

@@ -51,6 +51,7 @@
     "flightStatus": "STATUT DE VOL",
     "recentActivity": "ACTIVITÉ RÉCENTE",
     "noActivity": "Aucune activité enregistrée",
+    "activityNotLoaded": "Impossible de charger l'activité passée. Rouvrez cette fiche une fois en ligne.",
     "notes": "NOTES",
     "deals": "TRANSACTIONS",
     "noLinkedDeals": "Aucune transaction liée",

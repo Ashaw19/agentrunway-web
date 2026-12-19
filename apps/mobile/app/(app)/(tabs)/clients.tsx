@@ -1290,6 +1290,7 @@ function ClientDetailSheet({
   const [consentOpen, setConsentOpen] = useState(false);
 
   const [activitiesLoading, setActivitiesLoading] = useState(true);
+  const [activitiesUnread, setActivitiesUnread] = useState(false);
 
   // Edit mode state — wraps the shared ClientFormFields plus the existing
   // status pill row + the new archive controls.
@@ -1356,8 +1357,12 @@ function ClientDetailSheet({
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      await fetchClientActivities(client.id);
-      if (!cancelled) setActivitiesLoading(false);
+      try {
+        const read = await fetchClientActivities(client.id);
+        if (!cancelled) setActivitiesUnread(!read);
+      } finally {
+        if (!cancelled) setActivitiesLoading(false);
+      }
     })();
     return () => { cancelled = true; };
   }, [client.id]);
@@ -1730,7 +1735,7 @@ function ClientDetailSheet({
           </View>
         ) : activities.length === 0 ? (
           <Text style={[Type.body, { color: c.textDim, marginBottom: Space.lg }]}>
-            {t("detail.noActivity")}
+            {t(activitiesUnread ? "detail.activityNotLoaded" : "detail.noActivity")}
           </Text>
         ) : (
           <View style={{ marginBottom: Space.md }}>
@@ -1789,6 +1794,9 @@ function ClientDetailSheet({
                 </View>
               );
             })}
+            {activitiesUnread && (
+              <Text style={[Type.caption, { color: c.textDim }]}>{t("detail.activityNotLoaded")}</Text>
+            )}
           </View>
         )}
       </View>
