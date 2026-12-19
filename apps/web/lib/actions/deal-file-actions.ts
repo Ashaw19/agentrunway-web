@@ -49,6 +49,7 @@ import { agreementCandidate, agreementCandidates, fileHeld } from "@/lib/deals/a
 import { governingAgreement } from "@/lib/deals/governing-agreement";
 import { recomputeFromStored } from "@/lib/deals/read-documents";
 import type { DealCondition, DealDocument, DealFile, DealParty, WorkContact } from "@agent-runway/core/types/database";
+import type { ConditionEmailFlag } from "@/components/deal-documents/condition-view";
 
 export type ActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -72,6 +73,12 @@ export type DealFileView = {
    */
   governing: { documentId: string; acceptanceDate: string | null } | null;
   conditionRows: ConditionRow[];
+  /**
+   * Open notes that an email says a condition is fulfilled or waived with no
+   * signed form on file. The sheet shows them on the condition as "Check by
+   * hand". Empty when there are none or they could not be read.
+   */
+  conditionEmails: ConditionEmailFlag[];
 };
 
 const SIGNED_URL_SECONDS = 600;
@@ -88,6 +95,60 @@ const FAILED = (what: string) => ({ ok: false as const, error: `Could not ${what
 function validRef(ref: unknown): ref is DealRef {
   const r = ref as Record<string, unknown> | null;
   return !!r && (typeof r.pipelineDealId === "string" || typeof r.transactionId === "string");
+}
+
+/**
+ * The deal file's open "condition_email" notes with who sent each email and
+ * when. Read on the user's own client (RLS: own rows). A failure returns
+ * none: the deal file still opens, and the note stays on the morning list.
+ */
+async function loadConditionEmails(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  dealFileId: string,
+): Promise<ConditionEmailFlag[]> {
+  try {
+    const { data, error } = await supabase
+      .from("assistant_flags")
+      .select("id, details, mail_message_id, created_at")
+      .eq("user_id", userId)
+      .eq("deal_file_id", dealFileId)
+      .eq("kind", "condition_email")
+      .eq("status", "open")
+      .order("created_at", { ascending: true });
+    if (error || !data?.length) return [];
+    const flags = data as { id: string; details: Record<string, unknown> | null; mail_message_id: string | null }[];
+    const mailIds = [...new Set(flags.map((f) => f.mail_message_id).filter((id): id is string => !!id))];
+    const mail = new Map<string, { from_name: string | null; from_address: string | null; received_at: string | null; subject: string | null }>();
+    if (mailIds.length) {
+      const found = await supabase
+        .from("mail_messages")
+        .select("id, from_name, from_address, received_at, subject")
+        .eq("user_id", userId)
+        .in("id", mailIds);
+      for (const m of (found.data ?? []) as { id: string; from_name: string | null; from_address: string | null; received_at: string | null; subject: string | null }[]) {
+        mail.set(m.id, m);
+      }
+    }
+    const text = (v: unknown) => (typeof v === "string" ? v : "");
+    return flags.flatMap((f) => {
+      const kind = f.details?.kind;
+      if (kind !== "condition_fulfilled" && kind !== "condition_waived") return [];
+      const m = f.mail_message_id ? mail.get(f.mail_message_id) : undefined;
+      return [{
+        id: f.id,
+        kind,
+        value: text(f.details?.value),
+        quote: text(f.details?.quote),
+        fromName: m?.from_name ?? null,
+        fromAddress: m?.from_address ?? null,
+        receivedAt: m?.received_at ?? null,
+        subject: m?.subject ?? null,
+      }];
+    });
+  } catch {
+    return [];
+  }
 }
 
 export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileView>> {
@@ -140,6 +201,9 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
       if (found.error) return FAILED("load the deal file");
       conditions = (found.data ?? []) as DealCondition[];
     }
+    const conditionEmails = conditions?.some((c) => c.status === "open")
+      ? await loadConditionEmails(supabase, userId, file.id)
+      : [];
     const docTypes = documents.map((d) => d.doc_type);
     const items = applyConditionsToChecklist(
       checklistFor({
@@ -160,6 +224,7 @@ export async function getDealFile(ref: DealRef): Promise<ActionResult<DealFileVi
       apsRead,
       governing,
       conditionRows: conditions ? conditionRows(conditions, docTypes) : [],
+      conditionEmails,
     };
   } catch {
     return FAILED("open the deal file");
