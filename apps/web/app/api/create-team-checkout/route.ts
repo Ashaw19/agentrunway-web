@@ -10,6 +10,7 @@
 import { NextResponse } from "next/server";
 import { stripe, getCurrentPricingTier, getLeaderPriceId, getMemberPriceId } from "@/lib/stripe";
 import { createClient } from "@/lib/supabase/server";
+import { ORG_LEADER_ROLES } from "@/lib/types/organizations";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export async function POST(request: Request) {
@@ -50,18 +51,19 @@ export async function POST(request: Request) {
     );
   }
 
-  // ── Verify user is org owner/admin ──────────────────────────────────────
+  // ── Verify user is an active leader of the org ─────────────────────
   const { data: membership } = await supabase
     .from("organization_members")
     .select("role")
     .eq("org_id", org_id)
     .eq("user_id", user.id)
-    .in("role", ["owner", "admin"])
+    .eq("status", "active")
+    .in("role", ORG_LEADER_ROLES)
     .maybeSingle();
 
   if (!membership) {
     return NextResponse.json(
-      { error: "Only org owners/admins can manage billing." },
+      { error: "Only team leaders and admins can manage billing." },
       { status: 403 }
     );
   }

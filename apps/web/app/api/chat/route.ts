@@ -81,7 +81,7 @@ import { ccaOpportunityLine, documentationLine, expenseItemsOf, missingDeduction
 import { getCurrentFilingPeriod, deadlineUrgency } from "@agent-runway/core/engines/filing-period-engine";
 
 import type { RecurringExpense, FilingFrequency } from "@/lib/types/database";
-import { generateTeamComparativeInsights } from "@agent-runway/core/engines";
+import { loadTeamContext } from "@/lib/ai/team-context";
 import { classifyTopic, classifyTopicMulti, PAGE_TO_TOPICS, TOPIC_ACTION_LINKS, type TroubleshootingTopic } from "@/lib/troubleshooting-classifier";
 import { getPlaybooks } from "@/lib/troubleshooting-playbooks";
 import { buildDiagnostics } from "@/lib/chat-diagnostics";
@@ -1132,99 +1132,7 @@ export async function POST(req: NextRequest) {
       .maybeSingle();
 
     if (membership?.org_id) {
-      const [{ data: teamPerf }, { data: activityData }] = await Promise.all([
-        supabase
-          .from("org_agent_performance")
-          .select("user_id, agent_name, role, ytd_gci, deal_count, pipeline_count, pipeline_value, goal_gci")
-          .eq("org_id", membership.org_id),
-        supabase.rpc("fn_org_crm_activity_summary", { p_org_id: membership.org_id }),
-      ]);
-
-      if (teamPerf && teamPerf.length > 1) {
-        const leader = teamPerf.find(
-          (m) => m.role === "owner" || m.role === "team_leader"
-        );
-        const leaderName = leader?.agent_name?.split(" ")[0] ?? "your team lead";
-        const orgData = membership.organizations as unknown as { name: string } | { name: string }[] | null;
-        const teamName = (Array.isArray(orgData) ? orgData[0]?.name : orgData?.name) ?? "your team";
-
-        const avgGci    = teamPerf.reduce((s, m) => s + (m.ytd_gci ?? 0), 0) / teamPerf.length;
-        const avgDeals  = teamPerf.reduce((s, m) => s + (m.deal_count ?? 0), 0) / teamPerf.length;
-        const avgPipeline = teamPerf.reduce((s, m) => s + (m.pipeline_count ?? 0), 0) / teamPerf.length;
-        const avgPipelineValue = teamPerf.reduce((s, m) => s + (m.pipeline_value ?? 0), 0) / teamPerf.length;
-
-        // Find this user's row in the team view
-        const myRow = teamPerf.find((m) => m.user_id === user.id);
-        const myActivity = (activityData ?? []).find((a: { user_id: string }) => a.user_id === user.id);
-        const avgTouchpoints = activityData && (activityData as { total_activities: number }[]).length > 0
-          ? (activityData as { total_activities: number }[]).reduce((s, a) => s + (a.total_activities ?? 0), 0) / (activityData as unknown[]).length
-          : 0;
-
-        financialContext += `\n\nTEAM CONTEXT (${teamName}, ${teamPerf.length} agents):
-Team Leader: ${leaderName}
-Team Avg YTD GCI: ${fmtCurrency(avgGci)}
-Team Avg Closed Deals: ${Math.round(avgDeals)}
-Team Avg Potential Deals: ${Math.round(avgPipeline)}
-IMPORTANT: When comparing this agent to team averages, always reference ${leaderName} by name (not "team lead" or "your manager"). Suggest discussions with ${leaderName} when coaching opportunities arise.`;
-
-        // ── T5: Team comparative insights ─────────────────────────────────
-        if (myRow) {
-          const elapsedDays = dayOfYear(atlanticNoon());
-          const seasonalFraction = Math.max(elapsedDays / 365, 0.01);
-
-          const comparativeInsights = generateTeamComparativeInsights({
-            agent: {
-              ytd_gci:        myRow.ytd_gci ?? 0,
-              deal_count:     myRow.deal_count ?? 0,
-              pipeline_count: myRow.pipeline_count ?? 0,
-              pipeline_value: myRow.pipeline_value ?? 0,
-              goal_gci:       myRow.goal_gci ?? null,
-              expense_ratio:  null, // Tier 3 — not exposed
-              ytd_touchpoints: myActivity?.total_activities ?? 0,
-            },
-            team: {
-              avg_ytd_gci:        avgGci,
-              avg_deal_count:     avgDeals,
-              avg_pipeline_count: avgPipeline,
-              avg_pipeline_value: avgPipelineValue,
-              avg_expense_ratio:  null,
-              avg_ytd_touchpoints: avgTouchpoints,
-              member_count:       teamPerf.length,
-            },
-            leaderFirstName: leaderName,
-            teamName,
-            seasonalFraction,
-          }, 3);
-
-          if (comparativeInsights.length > 0) {
-            financialContext += `\n\nTEAM COMPARATIVE INSIGHTS (pre-computed — surface these when relevant):\n` +
-              comparativeInsights
-                .map((i) => `[${i.severity.toUpperCase()}] ${i.title}: ${i.message}`)
-                .join("\n");
-          }
-        }
-
-        // ── Leader nudge: flag inactive members in first week ─────────────
-        const isLeaderOrOwner = membership.role === "owner" || membership.role === "admin" || membership.role === "team_leader";
-        if (isLeaderOrOwner && teamPerf.length > 1) {
-          const inactiveMembers = teamPerf.filter(
-            (m) =>
-              m.user_id !== user.id &&
-              (m.deal_count ?? 0) === 0 &&
-              (m.pipeline_count ?? 0) === 0,
-          );
-          if (inactiveMembers.length > 0) {
-            const names = inactiveMembers
-              .map((m) => m.agent_name?.split(" ")[0] ?? "an agent")
-              .join(", ");
-            financialContext += `\n\n[INACTIVE MEMBERS] ${inactiveMembers.length} of ${teamPerf.length - 1} agents ` +
-              `(${names}) have no transactions or potential deals yet. ` +
-              `If the topic is relevant, gently suggest the leader check in with them about getting started — ` +
-              `entering even one potential deal or past transaction helps unlock their dashboard insights. ` +
-              `Keep the tone encouraging, not critical.`;
-          }
-        }
-      }
+      financialContext += await loadTeamContext(supabase, user.id, membership);
     }
   } catch {
     financialContext = "Business data temporarily unavailable.";

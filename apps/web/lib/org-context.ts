@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isOrgLeader } from "@/lib/types/organizations";
 import type {
   OrgContext,
   Organization,
@@ -110,7 +111,7 @@ export async function getOrgContext(): Promise<OrgContext | null> {
   return {
     org,
     membership,
-    isAdmin: ["owner", "admin", "team_leader"].includes(membership.role),
+    isAdmin: isOrgLeader(membership.role),
     isOwner: org.owner_id === user.id,
   };
 }

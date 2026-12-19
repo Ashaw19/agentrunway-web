@@ -15,7 +15,7 @@ export default async function OrgReportsPage() {
   if (!orgContext) redirect("/dashboard");
 
   // Only owners, admins, and team leaders can view reports
-  if (!["owner", "admin", "team_leader"].includes(orgContext.membership.role)) {
+  if (!orgContext.isAdmin) {
     redirect("/org");
   }
 

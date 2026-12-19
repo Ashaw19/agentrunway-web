@@ -836,3 +836,300 @@ BEGIN
 
   RAISE NOTICE 'behaviour checks (00188 handful): all passed';
 END $$;
+
+-- 00217: team privacy. Leaders (owner, admin, team_leader) read every
+-- member's figures; any other member reads only their own row plus anonymous
+-- averages; outsiders, people who left and signed-out callers read nothing.
+-- Each check runs as the signed-in role, because the bug this replaces
+-- (policies on organization_members reading organization_members) only shows
+-- there: every read failed with "infinite recursion detected in policy".
+DO $$
+DECLARE
+  v_org       uuid := '00000000-0000-0000-0217-0000000000aa';
+  v_other_org uuid := '00000000-0000-0000-0217-0000000000bb';
+  v_owner     uuid := '00000000-0000-0000-0217-000000000001';
+  v_admin     uuid := '00000000-0000-0000-0217-000000000002';
+  v_leader    uuid := '00000000-0000-0000-0217-000000000003';
+  v_agent     uuid := '00000000-0000-0000-0217-000000000004';
+  v_agent2    uuid := '00000000-0000-0000-0217-000000000005';
+  v_pending   uuid := '00000000-0000-0000-0217-000000000006';
+  v_departed  uuid := '00000000-0000-0000-0217-000000000007';
+  v_outsider  uuid := '00000000-0000-0000-0217-000000000008';
+  v_uid       uuid;
+  v_n         integer;
+  v_m         integer;
+  v_avg       record;
+  v_status    text;
+BEGIN
+  FOREACH v_uid IN ARRAY ARRAY[v_owner, v_admin, v_leader, v_agent, v_agent2, v_pending, v_departed, v_outsider] LOOP
+    INSERT INTO auth.users (id, email) VALUES (v_uid, v_uid || '@example.test') ON CONFLICT (id) DO NOTHING;
+  END LOOP;
+
+  INSERT INTO organizations (id, name, slug, type, owner_id) VALUES
+    (v_org,       'CI Team',  'ci-team-217',  'team', v_owner),
+    (v_other_org, 'CI Other', 'ci-other-217', 'team', v_outsider);
+  INSERT INTO organization_members (org_id, user_id, role, status, data_sharing_tier, consent_granted_at) VALUES
+    (v_org,       v_owner,    'owner',       'active',   'tier2', now()),
+    (v_org,       v_admin,    'admin',       'active',   'tier1', now()),
+    (v_org,       v_leader,   'team_leader', 'active',   'tier1', now()),
+    (v_org,       v_agent,    'agent',       'active',   'tier1', now()),
+    (v_org,       v_agent2,   'agent',       'active',   'tier2', now()),
+    (v_org,       v_pending,  'agent',       'pending',  'tier1', NULL),
+    (v_org,       v_departed, 'agent',       'departed', 'tier1', now()),
+    (v_other_org, v_outsider, 'owner',       'active',   'tier1', now());
+  INSERT INTO security_audit_log (org_id, actor_id, action) VALUES (v_org, v_owner, 'settings_changed');
+
+  -- A throwaway database: give the signed-in role the table grants prod has.
+  -- UPDATE on organizations is left alone; 00217 sets it column by column.
+  GRANT SELECT, INSERT, UPDATE, DELETE ON organization_members, organization_invitations TO authenticated;
+  GRANT SELECT, INSERT ON security_audit_log TO authenticated;
+  GRANT SELECT ON org_agent_performance TO authenticated;
+
+  -- ── Figures: one closed deal, and it belongs to agent2 ──
+  INSERT INTO transactions (user_id, date, sale_price, commission_pct, status)
+  VALUES (v_agent2, date_trunc('year', now())::date, 400000, 0.025, 'closed');
+
+  -- Leaders: all 5 active members, the audit log, the invitations.
+  FOREACH v_uid IN ARRAY ARRAY[v_owner, v_admin, v_leader] LOOP
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_uid::text, true);
+    SET LOCAL ROLE authenticated;
+    SELECT count(*) INTO v_n FROM org_agent_performance;
+    IF v_n <> 5 THEN RAISE EXCEPTION 'behaviour check: leader % sees % performance rows, expected 5', v_uid, v_n; END IF;
+    SELECT count(*) INTO v_n FROM security_audit_log WHERE org_id = v_org;
+    IF v_n < 1 THEN RAISE EXCEPTION 'behaviour check: leader % cannot read the audit log', v_uid; END IF;
+    INSERT INTO organization_invitations (org_id, email, role, invited_by)
+    VALUES (v_org, v_uid || '-invitee@example.test', 'agent', v_uid);
+    UPDATE organizations SET name = 'CI Team' WHERE id = v_org;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> 1 THEN RAISE EXCEPTION 'behaviour check: leader % cannot edit the team''s settings', v_uid; END IF;
+    BEGIN
+      UPDATE organizations SET owner_id = v_uid WHERE id = v_org;
+      RAISE EXCEPTION 'behaviour check: leader % could change the team''s owner', v_uid;
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+      INSERT INTO organization_invitations (org_id, email, role, invited_by)
+      VALUES (v_org, 'ci-owner-invite@example.test', 'owner', v_uid);
+      RAISE EXCEPTION 'behaviour check: leader % could invite an owner', v_uid;
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+      INSERT INTO organization_members (org_id, user_id, role, status) VALUES (v_org, v_outsider, 'agent', 'active');
+      RAISE EXCEPTION 'behaviour check: leader % could add someone without their consent', v_uid;
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    RESET ROLE;
+  END LOOP;
+
+  -- Plain agents: their own row only, no audit log, no invitations, no edits.
+  FOREACH v_uid IN ARRAY ARRAY[v_agent, v_agent2] LOOP
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_uid::text, true);
+    SET LOCAL ROLE authenticated;
+    SELECT count(*), count(*) FILTER (WHERE user_id = v_uid) INTO v_n, v_m FROM org_agent_performance;
+    IF v_n <> 1 OR v_m <> 1 THEN
+      RAISE EXCEPTION 'behaviour check: an agent sees % performance rows (% their own), expected only their own', v_n, v_m;
+    END IF;
+    SELECT count(*) INTO v_n FROM security_audit_log;
+    IF v_n <> 0 THEN RAISE EXCEPTION 'behaviour check: an agent can read the audit log'; END IF;
+    SELECT count(*) INTO v_n FROM organization_invitations;
+    IF v_n <> 0 THEN RAISE EXCEPTION 'behaviour check: an agent can read invitations'; END IF;
+    SELECT count(*) INTO v_n FROM organization_members WHERE org_id = v_org AND status = 'active';
+    IF v_n <> 5 THEN RAISE EXCEPTION 'behaviour check: an agent cannot read the member list (% rows)', v_n; END IF;
+    UPDATE organizations SET name = 'taken over' WHERE id = v_org;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> 0 THEN RAISE EXCEPTION 'behaviour check: an agent could edit the team''s settings'; END IF;
+    BEGIN
+      UPDATE organization_members SET role = 'team_leader' WHERE org_id = v_org AND user_id = v_uid;
+      RAISE EXCEPTION 'behaviour check: an agent could promote themselves';
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM LIKE 'behaviour check:%' THEN RAISE; END IF;
+    END;
+
+    -- Averages: one row, but only one member has a closed deal, so no GCI or
+    -- deal average (average × 5 would be that member's figure).
+    SELECT * INTO v_avg FROM fn_org_team_averages(v_org);
+    IF v_avg.member_count IS DISTINCT FROM 5 THEN
+      RAISE EXCEPTION 'behaviour check: team averages count % members, expected 5', v_avg.member_count;
+    END IF;
+    IF v_avg.avg_ytd_gci IS NOT NULL OR v_avg.avg_deal_count IS NOT NULL THEN
+      RAISE EXCEPTION 'behaviour check: a team average built on one person''s deals was returned';
+    END IF;
+    BEGIN
+      PERFORM * FROM private.org_member_performance(v_org);
+      RAISE EXCEPTION 'behaviour check: an agent can call the unchecked performance function';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    RESET ROLE;
+  END LOOP;
+
+  -- With three more producers (admin, leader, agent) the average appears for
+  -- everyone who has 3 OTHER producers. For the agent: 10,000 × 3 over the 4
+  -- others is 7,500 and 0.75 deals, shown as 10,000 and 1.
+  INSERT INTO transactions (user_id, date, sale_price, commission_pct, status)
+  SELECT u, date_trunc('year', now())::date, 400000, 0.025, 'closed' FROM unnest(ARRAY[v_admin, v_leader, v_agent]) u;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_agent, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_agent::text, true);
+  SET LOCAL ROLE authenticated;
+  SELECT * INTO v_avg FROM fn_org_team_averages(v_org);
+  IF v_avg.avg_ytd_gci IS DISTINCT FROM 10000 OR v_avg.avg_deal_count IS DISTINCT FROM 1 THEN
+    RAISE EXCEPTION 'behaviour check: team averages are % GCI and % deals, expected 10000 and 1', v_avg.avg_ytd_gci, v_avg.avg_deal_count;
+  END IF;
+  -- The caller's own figures don't move it (00218): otherwise they could edit
+  -- their own until the rounding flips and read off the others' total.
+  RESET ROLE;
+  INSERT INTO transactions (user_id, date, sale_price, commission_pct, status)
+  VALUES (v_agent, date_trunc('year', now())::date, 90000000, 0.025, 'closed');
+  SET LOCAL ROLE authenticated;
+  SELECT * INTO v_avg FROM fn_org_team_averages(v_org);
+  IF v_avg.avg_ytd_gci IS DISTINCT FROM 10000 OR v_avg.avg_deal_count IS DISTINCT FROM 1 THEN
+    RAISE EXCEPTION 'behaviour check: the caller''s own deal moved the team average';
+  END IF;
+  IF v_avg.avg_pipeline_count IS NOT NULL THEN
+    RAISE EXCEPTION 'behaviour check: a pipeline average was returned with nobody''s pipeline in it';
+  END IF;
+  SELECT count(*) INTO v_n FROM fn_org_team_averages(v_other_org);
+  IF v_n <> 0 THEN RAISE EXCEPTION 'behaviour check: team averages returned for an org the caller is not in'; END IF;
+  RESET ROLE;
+
+  -- Not (or not yet, or no longer) a member, and signed out: nothing.
+  FOREACH v_uid IN ARRAY ARRAY[v_pending, v_departed, v_outsider] LOOP
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_uid::text, true);
+    SET LOCAL ROLE authenticated;
+    SELECT count(*) INTO v_n FROM org_agent_performance WHERE org_id = v_org;
+    SELECT count(*) INTO v_m FROM fn_org_team_averages(v_org);
+    IF v_n <> 0 OR v_m <> 0 THEN
+      RAISE EXCEPTION 'behaviour check: someone who is not an active member (%) sees team figures', v_uid;
+    END IF;
+    SELECT count(*) INTO v_n FROM organization_members WHERE org_id = v_org AND user_id <> v_uid;
+    IF v_n <> 0 THEN RAISE EXCEPTION 'behaviour check: % can read the member list', v_uid; END IF;
+    RESET ROLE;
+  END LOOP;
+
+  -- Sharing is the member's own choice: a leader can't turn on Tier 2, or
+  -- finish joining for someone, or bring back someone who left.
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_leader, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_leader::text, true);
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    UPDATE organization_members SET data_sharing_tier = 'tier2' WHERE org_id = v_org AND user_id = v_agent;
+    RAISE EXCEPTION 'behaviour check: a leader changed an agent''s sharing tier';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM LIKE 'behaviour check:%' THEN RAISE; END IF;
+  END;
+  FOREACH v_uid IN ARRAY ARRAY[v_pending, v_departed] LOOP
+    BEGIN
+      UPDATE organization_members SET status = 'active' WHERE org_id = v_org AND user_id = v_uid;
+      RAISE EXCEPTION 'behaviour check: a leader made % an active member', v_uid;
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM LIKE 'behaviour check:%' THEN RAISE; END IF;
+    END;
+  END LOOP;
+  -- Nor by way of a suspension (00218), and a leader can't change their own role.
+  BEGIN
+    UPDATE organization_members SET status = 'suspended' WHERE org_id = v_org AND user_id = v_pending;
+    RAISE EXCEPTION 'behaviour check: a leader suspended someone who has not joined';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM LIKE 'behaviour check:%' THEN RAISE; END IF;
+  END;
+  BEGIN
+    UPDATE organization_members SET role = 'admin' WHERE org_id = v_org AND user_id = v_leader;
+    RAISE EXCEPTION 'behaviour check: a leader changed their own role';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM LIKE 'behaviour check:%' THEN RAISE; END IF;
+  END;
+  UPDATE organization_members SET status = 'suspended' WHERE org_id = v_org AND user_id = v_agent;
+  UPDATE organization_members SET status = 'active'    WHERE org_id = v_org AND user_id = v_agent;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  IF v_n <> 1 THEN RAISE EXCEPTION 'behaviour check: a leader could not lift a suspension'; END IF;
+  -- The owner can't be demoted or removed by another leader.
+  UPDATE organization_members SET status = 'departed', role = 'agent' WHERE org_id = v_org AND user_id = v_owner;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  DELETE FROM organization_members WHERE org_id = v_org AND user_id = v_owner;
+  GET DIAGNOSTICS v_m = ROW_COUNT;
+  IF v_n <> 0 OR v_m <> 0 THEN RAISE EXCEPTION 'behaviour check: a team leader could remove the owner'; END IF;
+  -- What a leader can do: change a role and remove a member.
+  UPDATE organization_members SET role = 'team_leader' WHERE org_id = v_org AND user_id = v_agent2;
+  UPDATE organization_members SET role = 'agent', status = 'departed' WHERE org_id = v_org AND user_id = v_agent2;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  IF v_n <> 1 THEN RAISE EXCEPTION 'behaviour check: a team leader could not remove a member'; END IF;
+  RESET ROLE;
+
+  -- Joining needs the person's own consent; then they can leave.
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_pending, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_pending::text, true);
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    UPDATE organization_members SET status = 'active' WHERE org_id = v_org AND user_id = v_pending;
+    RAISE EXCEPTION 'behaviour check: an invited person became active with no consent on record';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM LIKE 'behaviour check:%' THEN RAISE; END IF;
+  END;
+  UPDATE organization_members SET status = 'active', consent_granted_at = now(), joined_at = now()
+   WHERE org_id = v_org AND user_id = v_pending;
+  UPDATE organization_members SET status = 'departed' WHERE org_id = v_org AND user_id = v_pending;
+  BEGIN
+    UPDATE organization_members SET status = 'active' WHERE org_id = v_org AND user_id = v_pending;
+    RAISE EXCEPTION 'behaviour check: someone who left made themselves active again';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM LIKE 'behaviour check:%' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+  SELECT status INTO v_status FROM organization_members WHERE org_id = v_org AND user_id = v_pending;
+  IF v_status <> 'departed' THEN RAISE EXCEPTION 'behaviour check: a member could not join and then leave (status %)', v_status; END IF;
+
+  -- The owner can change their own sharing tier, and nothing about their role.
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_owner, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_owner::text, true);
+  SET LOCAL ROLE authenticated;
+  UPDATE organization_members SET data_sharing_tier = 'tier1' WHERE org_id = v_org AND user_id = v_owner;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  IF v_n <> 1 THEN RAISE EXCEPTION 'behaviour check: the owner could not change their own sharing tier'; END IF;
+  RESET ROLE;
+
+  -- Recruitment: an active leader can read applicants; a removed admin, a
+  -- suspended one and a plain agent can't (00218).
+  INSERT INTO recruitment_pages (id, org_id, created_by) VALUES ('00000000-0000-0000-0217-0000000000cc', v_org, v_owner);
+  INSERT INTO recruitment_applications (recruitment_page_id, applicant_name, applicant_email)
+  VALUES ('00000000-0000-0000-0217-0000000000cc', 'CI Applicant', 'ci-applicant@example.test');
+  GRANT SELECT ON recruitment_pages, recruitment_applications TO authenticated;
+  FOREACH v_status IN ARRAY ARRAY['active', 'suspended', 'departed'] LOOP
+    PERFORM set_config('request.jwt.claims', '', true);
+    PERFORM set_config('request.jwt.claim.sub', '', true);
+    UPDATE organization_members SET status = v_status::org_member_status WHERE org_id = v_org AND user_id = v_admin;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    SET LOCAL ROLE authenticated;
+    SELECT count(*) INTO v_n FROM recruitment_applications;
+    SELECT count(*) INTO v_m FROM recruitment_pages;
+    RESET ROLE;
+    IF v_n <> (v_status = 'active')::int OR v_m <> (v_status = 'active')::int THEN
+      RAISE EXCEPTION 'behaviour check: an admin who is % sees % applications and % pages', v_status, v_n, v_m;
+    END IF;
+  END LOOP;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_agent, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_agent::text, true);
+  SET LOCAL ROLE authenticated;
+  SELECT count(*) INTO v_n FROM recruitment_applications;
+  RESET ROLE;
+  IF v_n <> 0 THEN RAISE EXCEPTION 'behaviour check: an agent can read recruitment applications'; END IF;
+
+  -- The server (data export) still gets every active member's row.
+  PERFORM set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  SELECT count(*) INTO v_n FROM org_agent_performance WHERE org_id = v_org;
+  IF v_n <> 3 THEN RAISE EXCEPTION 'behaviour check: the service role sees % performance rows, expected 3', v_n; END IF;
+
+  -- Signed out.
+  PERFORM set_config('request.jwt.claims', '', true);
+  IF has_table_privilege('anon', 'public.org_agent_performance', 'SELECT')
+     OR has_function_privilege('anon', 'public.fn_org_team_averages(uuid)', 'EXECUTE')
+     OR has_column_privilege('authenticated', 'public.organizations', 'owner_id', 'UPDATE')
+     OR has_column_privilege('authenticated', 'public.organizations', 'subscription_status', 'UPDATE') THEN
+    RAISE EXCEPTION 'behaviour check: a grant 00217 removes is still there';
+  END IF;
+
+  RAISE NOTICE 'behaviour checks (00217 team privacy): all passed';
+END $$;

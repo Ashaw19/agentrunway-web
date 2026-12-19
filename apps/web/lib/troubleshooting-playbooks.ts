@@ -17,6 +17,7 @@ import { EXPENSE_RATIO_COPY, expenseRatioBandsList } from "@agent-runway/core/en
 import { TAX_YEAR } from "@agent-runway/core/engines/canadian-tax-engine";
 import { PAID_DATE_TRACKING_SINCE, RECEIVABLE_GRACE_DAYS } from "@agent-runway/core/engines/commission-receivables";
 import { ITC_DOCUMENT_SUPPLIER_THRESHOLD } from "@agent-runway/core/engines/gst34-prefiling-check";
+import { TEAM_SHARING_DISCLOSURE } from "@agent-runway/core/types/organizations";
 import { MAX_SUGGESTIONS } from "./crm/client-suggest";
 import {
   ALLOWANCE_RATE_NOTE,
@@ -1858,23 +1859,22 @@ Pricing: $149/mo team leader + $55/mo per member seat. The Ellis Realty beta has
 
 ### Architecture
 - **Organization** = top-level container (name, logo, type, seat limit)
-- **Members** = agents linked to an org (roles: owner, team_leader, agent)
+- **Members** = people linked to an org (roles: owner, admin, team_leader, agent). Owner, admin and team_leader are the leaders: same access to the dashboard, reports, members, settings and audit log, except that the billing section of settings shows only to the owner and team leaders
 - **Invite Flow**: Leader sends invite email → member accepts → consent page → onboarding (if new)
 - **Data Sharing**: Tiered consent model — agents choose what their leader can see
 
-### What Leaders Can See (Tier 1 — always shared)
-- YTD GCI and deal count per agent
-- Pipeline deal count and estimated value
-- Agent activity level (touch counts, not content)
+### Who Can See What
+- Leaders (owner, admin, team_leader) see each member's figures, by name
+- Other members see only their own figures on /org, beside anonymous team averages. An average appears only when at least 3 other members have a figure in it. No teammate's name or figure is shown to them
+
+### What Leaders Can See (Basic Sharing, every member)
+${TEAM_SHARING_DISCLOSURE.basic.map((l) => `- ${l.text}`).join("\n")}
+
+### Extended Sharing (the member opts in on the Consent page)
+${TEAM_SHARING_DISCLOSURE.extended.map((l) => `- ${l.text}`).join("\n")}
 
 ### What Leaders Can NEVER See
-- Tax data, filings, CRA information
-- Expense amounts and categories
-- Commission splits and brokerage fees
-- Cash reserves and runway months
-- Individual transaction details
-- Previous years' earnings
-- Client names, contact details, or notes
+${TEAM_SHARING_DISCLOSURE.never.map((t) => `- ${t}`).join("\n")}
 
 ### Team Reports (Leader Only)
 5 pre-built reports available from /org/reports:
@@ -1905,19 +1905,21 @@ Generates coaching insights from aggregate data:
 - Re-send the invite from /org/members
 
 **"Can the leader see my expenses / taxes?"**
-- NO. Tax data, expenses, commission splits, cash reserves, and transaction details are NEVER shared.
-- Only YTD GCI, deal count, and pipeline summary are visible to leaders (Tier 1 consent).
-- Members can optionally enable Extended Sharing (monthly breakdown) from their Consent settings.
+- Not the amounts. Tax figures, expense amounts, commission splits and cash reserves are never shared.
+- Leaders can see whether a member entered expenses and uploaded receipts this quarter, and how many expense categories they use.
+- The full list of what leaders see is on the Consent page (/consent). Extended Sharing adds GCI by month; it is optional.
+
+**"Can my teammates see my numbers?"**
+- No. Only the owner, admins and team leaders see individual figures. Teammates see anonymous team averages.
 
 **"How do I read team reports?"**
-- Navigate to /org/reports — only visible to owners and team_leaders
+- Navigate to /org/reports — only visible to leaders (owner, admin, team_leader)
 - Each report tab shows a different aspect of team performance
-- Data is aggregated and privacy-safe — no individual financial details exposed
+- Reports name members beside totals and counts; no expense amounts, tax figures or splits
 
 **"Team comparison in my dashboard?"**
-- The comparative insights engine shows agents how they compare to team averages
-- This appears in the Flight Crew chat and on the dashboard when team data is available
-- Comparisons reference the team leader by first name for coaching context
+- Members can compare their own figures with anonymous team averages on /org and in the Flight Crew chat
+- An average is hidden until at least 3 other members have a figure in it
 
 **"How do I add more seats?"**
 - Go to /org/billing → adjust seat count in subscription
@@ -1948,7 +1950,7 @@ When a new member asks "I just joined a team, what do I do?":
 1. Accept invite → click link in email, review consent, accept
 2. Complete personal onboarding → province, split, goal, experience
 3. Start entering data → transactions, pipeline, expenses
-4. Your leader can see your GCI and pipeline (Tier 1) — nothing else
+4. Your leaders can see the figures listed on the Consent page (/consent); teammates can't see them
 5. Ask the Flight Crew — it knows your team context and can compare your pace
 `,
 

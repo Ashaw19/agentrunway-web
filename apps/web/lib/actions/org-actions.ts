@@ -20,7 +20,8 @@ import type {
   OrgAgentPerformance,
   SecurityAuditEntry,
 } from "@/lib/types/organizations";
-import { CURRENT_CONSENT_VERSION } from "@/lib/types/organizations";
+import { CURRENT_CONSENT_VERSION, isOrgLeader } from "@/lib/types/organizations";
+import { ORG_PUBLIC_COLUMNS } from "@/lib/org-context";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -69,7 +70,7 @@ async function verifyAdminRole(
 
   if (!data) return { isAdmin: false, membership: null };
   return {
-    isAdmin: ["owner", "admin", "team_leader"].includes(data.role),
+    isAdmin: isOrgLeader(data.role),
     membership: data as OrganizationMember,
   };
 }
@@ -442,7 +443,7 @@ export async function acceptInvitation(
           <div style="background: #fffbeb; border-radius: 12px; padding: 16px; margin-bottom: 24px; border: 1px solid #fef3c7;">
             <h4 style="color: #92400e; font-size: 13px; margin: 0 0 8px 0;">🔒 Your privacy is protected</h4>
             <p style="color: #a16207; font-size: 12px; line-height: 1.5; margin: 0;">
-              Your leader can see your GCI totals and pipeline summary. Your expenses, tax details, commission splits, cash reserves, and client information are <strong>never shared</strong>.
+              Your team's leaders can see your production, pipeline and activity totals. Teammates can't see your figures. Expense amounts, tax figures, commission splits, cash reserves and client information are <strong>never shared</strong>. The full list is on <a href="${appUrl}/consent" style="color: #a16207;">My Consent</a>.
             </p>
           </div>
 
@@ -549,13 +550,8 @@ export async function updateMemberRole(
     return { data: null, error: "Cannot assign owner role. Use transfer ownership instead." };
   }
 
-  const { isAdmin, membership } = await verifyAdminRole(orgId, userId);
-  if (!isAdmin) return { data: null, error: "Only admins can change roles" };
-
-  // Only team_leaders/admins can promote to admin or team_leader
-  if (["admin", "team_leader"].includes(newRole) && !["owner", "admin", "team_leader"].includes(membership?.role ?? "")) {
-    return { data: null, error: "Only team leaders and admins can promote members" };
-  }
+  const { isAdmin } = await verifyAdminRole(orgId, userId);
+  if (!isAdmin) return { data: null, error: "Only team leaders can change roles" };
 
   const supabase = await createClient();
   const { data, error } = await supabase
@@ -656,7 +652,8 @@ export async function updateOrgSettings(
     .from("organizations")
     .update(settings)
     .eq("id", orgId)
-    .select()
+    // Not "*": the billing columns are not readable on the user session (00117).
+    .select(ORG_PUBLIC_COLUMNS)
     .single();
 
   if (error || !data) {
@@ -667,7 +664,7 @@ export async function updateOrgSettings(
     changes: Object.keys(settings),
   });
 
-  return { data: data as Organization, error: null };
+  return { data: data as unknown as Organization, error: null };
 }
 
 // ── 8. Get Org Performance ────────────────────────────────────────────────
@@ -680,17 +677,10 @@ export async function getOrgPerformance(
 
   const supabase = await createClient();
 
-  // Verify membership (any active member can view)
-  const { data: membership } = await supabase
-    .from("organization_members")
-    .select("role")
-    .eq("org_id", orgId)
-    .eq("user_id", userId)
-    .eq("status", "active")
-    .single();
-
-  if (!membership) {
-    return { data: null, error: "Not a member of this organization" };
+  // Leaders only. The view would give any other member just their own row.
+  const { isAdmin, membership } = await verifyAdminRole(orgId, userId);
+  if (!isAdmin || !membership) {
+    return { data: null, error: "Only team leaders can view team performance" };
   }
 
   // Fetch from the VIEW
@@ -710,7 +700,7 @@ export async function getOrgPerformance(
 
   let agents = (performance ?? []) as OrgAgentPerformance[];
 
-  // Apply anonymization if enabled (admin/owner only see anonymized names)
+  // Apply anonymization if enabled (only the owner sees real names)
   if (org?.anonymize_agents && membership.role !== "owner") {
     agents = agents.map((agent, i) => ({
       ...agent,
@@ -759,7 +749,14 @@ export async function leaveOrganization(
 
   if (error) return { data: null, error: error.message };
 
-  await logAudit(orgId, userId, "member_departed", userId);
+  // Server-side: they are no longer an active member, so their own session
+  // can't write to the team's audit log any more.
+  await createAdminClient().from("security_audit_log").insert({
+    org_id: orgId,
+    actor_id: userId,
+    action: "member_departed",
+    target_user_id: userId,
+  });
 
   // Sync Stripe seat count (fire-and-forget, non-fatal)
   void syncOrgSeats(orgId);

@@ -333,7 +333,7 @@ Never let the LLM make authorization decisions. Deterministic policy layer valid
 ### Multi-Tenant Data Isolation
 - Server-side context building: Query only the authenticated user's data
 - Never pass raw SQL or queries to LLM
-- Team context: Use `org_agent_performance` VIEW (already excludes Tier 3 data)
+- Team context: `lib/ai/team-context.ts`. `org_agent_performance` returns the whole team to leaders and only the caller's own row to anyone else (00217); non-leaders get `fn_org_team_averages`
 - Log all AI interactions for audit trail
 
 ---

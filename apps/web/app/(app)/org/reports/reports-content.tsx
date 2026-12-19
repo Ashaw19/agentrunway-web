@@ -226,7 +226,7 @@ export function ReportsContent({
       </div>
 
       <p className="text-[10px] text-center text-muted-foreground/50 pt-4">
-        Reports show aggregate summaries only. Individual tax details, expenses, and commission splits are never exposed.
+        Reports show totals and counts for each member. Tax figures, expense amounts, commission splits and cash reserves are not shared.
       </p>
     </div>
   );

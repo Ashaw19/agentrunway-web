@@ -1156,9 +1156,10 @@ function WelcomeStep({ onContinue, teamInfo }: { onContinue: () => void; teamInf
             <span className="text-[12px] font-semibold text-white/80">Joining as a team member</span>
           </div>
           <ul className="space-y-1 text-[11px] text-white/50">
-            <li>• Your leader can see your GCI and pipeline summary</li>
-            <li>• Your expenses, taxes, splits, and client details stay private</li>
-            <li>• You can leave the team at any time from Settings</li>
+            <li>• Your team&apos;s leaders can see your production, pipeline and activity totals. The full list is on My Consent</li>
+            <li>• Teammates can&apos;t see your figures</li>
+            <li>• Tax figures, expense amounts, commission splits, cash reserves and client details are not shared</li>
+            <li>• You can leave the team at any time from My Consent</li>
           </ul>
         </div>
       )}
