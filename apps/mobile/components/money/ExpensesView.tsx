@@ -56,6 +56,7 @@ import {
   fmtCompact,
 } from "@/lib/theme";
 import { ADD_CLEARANCE } from "@/components/add/AddButton";
+import { AT_TOP, type ListScrollEvent } from "@/lib/hide-on-scroll";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { EXPENSE_CATEGORY_LABELS } from "@/lib/expense-categories";
@@ -187,9 +188,11 @@ export default function ExpensesView({
   autoScan = false,
   onAutoScanHandled,
   keyboardOffset = 0,
-}: { autoScan?: boolean; onAutoScanHandled?: () => void; keyboardOffset?: number } = {}) {
+  onScroll,
+}: { autoScan?: boolean; onAutoScanHandled?: () => void; keyboardOffset?: number; onScroll?: (e: ListScrollEvent) => void } = {}) {
   const { receipts, fetchReceipts, addReceipt, settings } = useDataStore();
   const [state, setState] = useState<ScreenState>("idle");
+  useEffect(() => onScroll?.(AT_TOP), [state, onScroll]); // a new screen starts at the top
   const [refreshing, setRefreshing] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView>(null);
@@ -873,6 +876,8 @@ export default function ExpensesView({
   return (
     <SafeAreaView edges={["bottom"]} style={{ flex: 1, backgroundColor: c.bg }}>
       <ScrollView
+        onScroll={onScroll}
+        scrollEventThrottle={32}
         contentContainerStyle={{ paddingHorizontal: Space.xl, paddingBottom: ADD_CLEARANCE }}
         showsVerticalScrollIndicator={false}
         refreshControl={

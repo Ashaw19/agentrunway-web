@@ -32,7 +32,16 @@
     "noEmailBody": "Add an email for this client first.",
     "phoneDidNotOpen": "The phone app didn't open. Their number is {{value}}.",
     "messagesDidNotOpen": "Messages didn't open. Their number is {{value}}.",
-    "mailDidNotOpen": "Mail didn't open. Their email is {{value}}."
+    "mailDidNotOpen": "Mail didn't open. Their email is {{value}}.",
+    "consent": {
+      "lapsed": "{{name}} is marked \"call only\"",
+      "opted_out": "{{name}} unsubscribed",
+      "textAnyway": "Text Anyway",
+      "emailAnyway": "Email Anyway",
+      "callInstead": "Call Instead",
+      "notChecked": "Couldn't check consent",
+      "notCheckedBody": "Agent Runway couldn't read the consent on file for {{name}}. Check your connection. If you know {{name}} is fine with hearing from you, you can still send your message."
+    }
   },
   "activity": {
     "call": "Call",
@@ -58,7 +67,8 @@
     "noAddress": "No address",
     "estimated": "Est. {{amount}}",
     "gciAmount": "GCI {{amount}}",
-    "lifetimeGciAmount": "Lifetime GCI {{amount}}"
+    "lifetimeGciAmount": "Lifetime GCI {{amount}}",
+    "followUp": "Set a follow-up"
   },
   "quickLog": {
     "title": "QUICK LOG",
@@ -122,8 +132,8 @@
   },
   "form": {
     "sections": {
-      "identity": "Identity",
-      "contact": "Contact",
+      "identity": "Name and contact details",
+      "contact": "More contact details",
       "address": "Address",
       "preferences": "Preferences",
       "buyer": "Buyer Profile",
@@ -204,7 +214,8 @@
     "buyerTargetArea": "Target area",
     "buyerTargetAreaPlaceholder": "City or neighbourhood",
     "notes": "Notes",
-    "notesPlaceholder": "Anything else worth remembering..."
+    "notesPlaceholder": "Anything else worth remembering...",
+    "leadSourceNone": "Not set"
   },
   "consent": {
     "title": "Consent (CASL)",

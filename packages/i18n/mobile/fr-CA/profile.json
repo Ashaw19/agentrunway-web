@@ -49,7 +49,7 @@
     "businessIdentityDesc": "Spécialité, marché, modèle d’affaires — 2 min",
     "businessIdentityCompleted": "Configuré · Touchez pour mettre à jour",
     "notifications": "Notifications",
-    "notificationsDesc": "Briefing matinal, alertes de transactions, suivis",
+    "notificationsDesc": "Alertes de courriel sur ce téléphone",
     "legal": "Mentions légales et confidentialité",
     "legalDesc": "Politique de confidentialité, conditions, témoins, usage acceptable"
   },
@@ -115,18 +115,12 @@
     "behindPace": "{{amount}} en retard sur le rythme"
   },
   "search": {
-    "placeholder": "Rechercher clients, transactions...",
+    "placeholder": "Nom, adresse ou téléphone",
     "recentSearches": "RECHERCHES RÉCENTES",
     "clear": "Effacer",
     "clients": "CLIENTS",
-    "deals": "TRANSACTIONS",
-    "transactions": "TRANSACTIONS CONCLUES",
     "noResults": "Aucun résultat pour « {{query}} »",
-    "noResultsHint": "Essayez un autre terme de recherche ou ajoutez un nouveau client",
-    "quickActions": "ACTIONS RAPIDES",
-    "addClient": "Ajouter un client",
-    "addDeal": "Ajouter une transaction",
-    "scanReceipt": "Numériser un reçu",
+    "noResultsHint": "Vérifiez l'orthographe ou ajoutez un nouveau client.",
     "quickNote": "Note rapide",
     "quickNotePlaceholder": "Note rapide...",
     "save": "Enregistrer",
@@ -141,7 +135,18 @@
     },
     "noteNotContact": "Les notes ne comptent pas comme un contact. Choisissez Appel, Texto, Visite ou Rencontre si vous lui avez parlé.",
     "askFlightCrew": "Demander à l'Équipage de vol",
-    "askHint": "Questions sur votre entreprise, vos clients ou vos transactions"
+    "askHint": "Posez une question sur votre entreprise ou vos clients",
+    "people": "CONTACTS",
+    "potentialDeals": "TRANSACTIONS POTENTIELLES",
+    "closedDeals": "TRANSACTIONS",
+    "firstOf": "{{title}} : {{shown}} SUR {{total}}",
+    "olderNotLoaded": "Les transactions des années précédentes n'ont pas été chargées. Il peut donc en manquer ici.",
+    "noAddress": "Aucune adresse",
+    "dealStatus": {
+      "closed": "Conclue",
+      "pending": "En attente",
+      "fallen": "Annulée"
+    }
   },
   "legal": {
     "title": "Mentions légales et confidentialité",
@@ -408,5 +413,35 @@
     "notAdded": "Pas ajouté comme dépense : son total n'a pas pu être lu",
     "noTotal": "Aucun total",
     "view": "Voir le reçu"
+  },
+  "notifications": {
+    "offTitle": "Les notifications sont désactivées",
+    "offBody": "iOS n'autorise pas les notifications d'Agent Runway. Activez-les dans Réglages. Ce message disparaîtra à votre retour dans Agent Runway.",
+    "openSettings": "Ouvrir Réglages",
+    "emailTitle": "Alertes de courriel",
+    "emailBody": "Ce téléphone reçoit une alerte pour un nouveau prospect, un courriel qui attend votre réponse et un reçu à vérifier.",
+    "sendTest": "Envoyer une notification test",
+    "test": {
+      "sent": {
+        "title": "Test envoyé",
+        "message": "Une notification test est en route vers ce téléphone."
+      },
+      "not_configured": {
+        "title": "Pas encore configuré",
+        "message": "Agent Runway ne peut pas encore envoyer de notifications."
+      },
+      "no_phone": {
+        "title": "Aucun téléphone configuré",
+        "message": "Activez les notifications d'Agent Runway dans Réglages, puis ouvrez de nouveau cet écran."
+      },
+      "not_delivered": {
+        "title": "Non livrée",
+        "message": "Apple n'a pas accepté la notification. Attendez une minute, puis envoyez-en une autre."
+      },
+      "failed": {
+        "title": "Échec de l'envoi",
+        "message": "Vérifiez votre connexion, puis envoyez-en une autre."
+      }
+    }
   }
 }

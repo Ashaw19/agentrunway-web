@@ -54,7 +54,11 @@ const TILES: { action: Exclude<AddAction, "voice" | "log">; Icon: typeof Phone }
   { action: "deal", Icon: Briefcase },
 ];
 
-export function AddButton({ onOpenChange }: { onOpenChange?: (open: boolean) => void }) {
+export function AddButton({ onOpenChange, hidden = false }: {
+  onOpenChange?: (open: boolean) => void;
+  /** The list under it is scrolling down (lib/hide-on-scroll.ts). */
+  hidden?: boolean;
+}) {
   const c = useColors();
   const { mode } = useTheme();
   const sh = shadows(mode);
@@ -109,7 +113,7 @@ export function AddButton({ onOpenChange }: { onOpenChange?: (open: boolean) => 
 
   return (
     <>
-      <Pressable
+      {!hidden && <Pressable
         onPress={open}
         accessibilityRole="button"
         accessibilityLabel={t("add.title")}
@@ -131,7 +135,7 @@ export function AddButton({ onOpenChange }: { onOpenChange?: (open: boolean) => 
         ]}
       >
         <Plus size={26} color="#FFFFFF" strokeWidth={2.5} />
-      </Pressable>
+      </Pressable>}
 
       <Sheet visible={menu} onClose={close} onDismiss={afterMenu} title={t("add.title")}>
         <View style={{ gap: Space.md, paddingBottom: Space.md }}>

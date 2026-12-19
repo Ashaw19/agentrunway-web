@@ -31,10 +31,11 @@ import {
   dayOfYear,
 } from "@/lib/theme";
 import { ADD_CLEARANCE } from "@/components/add/AddButton";
+import type { ListScrollEvent } from "@/lib/hide-on-scroll";
 
 const daysInYear = (y: number) => ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0) ? 366 : 365;
 
-export default function ForecastScreen() {
+export default function ForecastView({ onScroll }: { onScroll?: (e: ListScrollEvent) => void } = {}) {
   const c = useColors();
   const { mode } = useTheme();
   const g = gradients(mode);
@@ -109,6 +110,8 @@ export default function ForecastScreen() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={["bottom"]}>
       <ScrollView
+        onScroll={onScroll}
+        scrollEventThrottle={32}
         contentContainerStyle={{ paddingHorizontal: Space.xl, paddingBottom: ADD_CLEARANCE, paddingTop: Space.md }}
         showsVerticalScrollIndicator={false}
       >

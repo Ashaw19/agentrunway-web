@@ -73,6 +73,7 @@ import { PostCallSheet } from "@/components/next-up/PostCallSheet";
 import { ScoreBadge } from "@/components/next-up/ScoreBadge";
 import { ScoreSheet } from "@/components/next-up/ScoreSheet";
 import { ScoreBreakdownSheet } from "@/components/ScoreBreakdownSheet";
+import { offerUndoTick } from "@/lib/undo-tick";
 import { CompleteTaskSheet } from "@/components/CompleteTaskSheet";
 import { AddButton, addButtonClearance } from "@/components/add/AddButton";
 import { YouButton } from "@/components/nav/YouButton";
@@ -433,10 +434,10 @@ export default function DashboardScreen() {
       return;
     }
     if (await useDataStore.getState().markTaskDone(task)) {
-      useToastStore.getState().show(t("nextUp.ticked"), "success");
+      offerUndoTick(task, refetchNextUp);
       refetchNextUp();
     }
-  }, [t, refetchNextUp]);
+  }, [refetchNextUp]);
 
   const handleAction = useCallback((action: NextUpAction, card: NextUpCardData) => {
     const href = actionRoute(action, card);
@@ -667,6 +668,7 @@ export default function DashboardScreen() {
         onClose={closeNoteSheet}
       />
       <CompleteTaskSheet
+        onReopened={refetchNextUp}
         task={tickingTask}
         clientName={clients.find((cl) => cl.id === tickingTask?.client_id)?.name ?? ""}
         onClose={() => {

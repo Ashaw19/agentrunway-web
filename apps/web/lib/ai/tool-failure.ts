@@ -1,3 +1,5 @@
+import { UNSURE_WRITE_PHRASE } from "@agent-runway/core/lib/unsure-write";
+
 /**
  * What a write tool tells the model when it threw part way and can't say
  * whether the change was saved.
@@ -14,7 +16,7 @@
  */
 export function unsureWrite(action: string): string {
   return (
-    `Something went wrong while trying to ${action}, and it may still have been saved. ` +
+    `Something went wrong while trying to ${action}, and ${UNSURE_WRITE_PHRASE}. ` +
     "Do not repeat it yet. Look for it first (search for the record, or read AI activity at /ai-activity), " +
     "tell the agent what you found, and repeat it only if it is not there."
   );

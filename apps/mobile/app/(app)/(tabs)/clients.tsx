@@ -66,6 +66,12 @@ import {
   getInitials,
   fmtCurrency,
 } from "@/lib/theme";
+import { loadClientConsent } from "@agent-runway/core/lib/consent-writes";
+import { contactConsent } from "@/lib/contact-consent";
+import { signedInUserId } from "@/lib/signed-in-user";
+import { supabase } from "@/lib/supabase";
+import { useHideOnScroll } from "@/lib/hide-on-scroll";
+import { TaskFields } from "@/components/add/TaskSheet";
 import { ADD_CLEARANCE, AddButton } from "@/components/add/AddButton";
 import { NAV } from "@/lib/app-nav";
 import { Card, Sheet, Badge, Avatar, Button, Input, EmptyState } from "@/components/ui";
@@ -179,6 +185,7 @@ export default function ClientsScreen() {
   const [filter, setFilter] = useState<Filter>("all");
   const [smartFilter, setSmartFilter] = useState<"overdue" | "uncontacted" | null>(null);
   const [search, setSearch] = useState("");
+  const plus = useHideOnScroll(`${filter} ${smartFilter} ${search}`);
   const [refreshing, setRefreshing] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
@@ -318,14 +325,43 @@ export default function ClientsScreen() {
     startContact(client, "call", url, client.phone ?? "");
   }, [startContact, t]);
 
+  /**
+   * Text and Email check the consent on file first (CASL). Covered: opens at
+   * once. Lapsed, unsubscribed or not readable: says so, and the choice stays
+   * with the agent.
+   */
+  const checkingConsent = useRef(false);
+  const withConsent = useCallback(async (client: Client, type: "text" | "email", open: () => void) => {
+    if (checkingConsent.current) return;
+    checkingConsent.current = true;
+    const found = await contactConsent(type === "text" ? "sms" : "email", async () => {
+      const userId = await signedInUserId();
+      return userId ? loadClientConsent(supabase, userId, client.id) : null;
+    });
+    checkingConsent.current = false;
+    if (found.kind === "ok") {
+      open();
+      return;
+    }
+    Alert.alert(
+      found.kind === "warn" ? t(`contact.consent.${found.state}`, { name: client.name }) : t("contact.consent.notChecked"),
+      found.kind === "warn" ? found.reason : t("contact.consent.notCheckedBody", { name: client.name }),
+      [
+        ...(client.phone ? [{ text: t("contact.consent.callInstead"), onPress: () => handleCall(client) }] : []),
+        { text: t(type === "text" ? "contact.consent.textAnyway" : "contact.consent.emailAnyway"), onPress: open },
+        { text: tCommon("nav.cancel"), style: "cancel" as const },
+      ],
+    );
+  }, [handleCall, t, tCommon]);
+
   const handleText = useCallback((client: Client) => {
     const url = telUrl(client.phone)?.replace(/^tel:/, "sms:");
     if (!url) {
       Alert.alert(t("contact.noPhone"), t("contact.noPhoneBody"));
       return;
     }
-    startContact(client, "text", url, client.phone ?? "");
-  }, [startContact, t]);
+    void withConsent(client, "text", () => startContact(client, "text", url, client.phone ?? ""));
+  }, [startContact, withConsent, t]);
 
   const handleEmail = useCallback((client: Client) => {
     const address = client.email?.trim();
@@ -333,8 +369,8 @@ export default function ClientsScreen() {
       Alert.alert(t("contact.noEmail"), t("contact.noEmailBody"));
       return;
     }
-    startContact(client, "email", `mailto:${address}`, address);
-  }, [startContact, t]);
+    void withConsent(client, "email", () => startContact(client, "email", `mailto:${address}`, address));
+  }, [startContact, withConsent, t]);
 
   const MAX_TEXTS = 10;
 
@@ -732,6 +768,8 @@ export default function ClientsScreen() {
 
       {/* ── Client List ── */}
       <ScrollView
+        onScroll={plus.onScroll}
+        scrollEventThrottle={32}
         contentContainerStyle={{
           paddingHorizontal: Space.xl,
           paddingTop: Space.md,
@@ -881,7 +919,7 @@ export default function ClientsScreen() {
       )}
 
       {/* ── The "+": add anything, voice notes included (components/add) ── */}
-      {!selecting && !selectedClient && <AddButton />}
+      {!selecting && !selectedClient && <AddButton hidden={plus.hidden} />}
 
       {/* ── Add Client Sheet ── */}
       <AddClientSheet
@@ -1288,6 +1326,8 @@ function ClientDetailSheet({
   // A voice note recorded on this profile: reviewed here, in place (no second sheet).
   const [voiceProposal, setVoiceProposal] = useState<CaptureProposal | null>(null);
   const [consentOpen, setConsentOpen] = useState(false);
+  // A to-do for this client, on its own form in place (no second sheet).
+  const [addingTask, setAddingTask] = useState(false);
 
   const [activitiesLoading, setActivitiesLoading] = useState(true);
   const [activitiesUnread, setActivitiesUnread] = useState(false);
@@ -1380,7 +1420,7 @@ function ClientDetailSheet({
   const editChanged = useChangedSince(`${client.id}:${editing}`, [editForm, editStatus, editArchived, editArchiveReason]);
 
   // Anything half done on the profile comes first; the prompt waits for it.
-  const asking = !!logPrompt && !editing && !voiceProposal && !consentOpen;
+  const asking = !!logPrompt && !editing && !voiceProposal && !consentOpen && !addingTask;
   if (asking) {
     return (
       <Sheet visible onClose={onSkipLog} title={logTitle} maxHeight="95%">
@@ -1389,25 +1429,16 @@ function ClientDetailSheet({
     );
   }
 
-  return (
-    <Sheet visible onClose={onClose} title={editing ? t("editClient.title") : voiceProposal ? "Review your note" : client.name} maxHeight="95%" dirty={editing && editChanged}>
-      {/* ── Edit button in header area ── */}
-      {!editing && !voiceProposal && (
-        <View style={{ position: "absolute", top: Space.md, right: Space.xl + 44, zIndex: 10 }}>
-          <Pressable
-            onPress={() => setEditing(true)}
-            hitSlop={8}
-            style={[
-              styles.editBtn,
-              { backgroundColor: c.primaryDim },
-            ]}
-          >
-            <Ionicons name="create-outline" size={16} color={c.primary} />
-            <Text style={[Type.caption, { color: c.primary, fontWeight: "700" }]}>{t("editClient.edit")}</Text>
-          </Pressable>
-        </View>
-      )}
+  const sheetTitle = editing ? t("editClient.title") : voiceProposal ? "Review your note" : addingTask ? t("detail.followUp") : client.name;
+  const editButton = editing || voiceProposal || addingTask ? undefined : (
+    <Pressable onPress={() => setEditing(true)} hitSlop={8} accessibilityRole="button" style={[styles.editBtn, { backgroundColor: c.primaryDim }]}>
+      <Ionicons name="create-outline" size={16} color={c.primary} />
+      <Text style={[Type.caption, { color: c.primary, fontWeight: "700" }]}>{t("editClient.edit")}</Text>
+    </Pressable>
+  );
 
+  return (
+    <Sheet visible onClose={onClose} title={sheetTitle} action={editButton} maxHeight="95%" dirty={editing && editChanged}>
       {editing ? (
         /* ── Edit Mode ── */
         <View style={{ gap: Space.md }}>
@@ -1565,6 +1596,13 @@ function ClientDetailSheet({
             void fetchClientActivities(client.id);
           }}
         />
+      ) : addingTask ? (
+        <>
+          <TaskFields forClient={{ id: client.id, name: client.name }} onSaved={() => setAddingTask(false)} />
+          <Pressable onPress={() => setAddingTask(false)} style={styles.skipBtn}>
+            <Text style={[Type.bodyBold, { color: c.textMuted, textAlign: "center" }]}>{tCommon("nav.cancel")}</Text>
+          </Pressable>
+        </>
       ) : (
         /* ── View Mode (existing) ── */
         <>
@@ -1682,6 +1720,11 @@ function ClientDetailSheet({
             </Pressable>
           ))}
         </View>
+      </View>
+
+      {/* ── Follow up on a day: a to-do for this client ── */}
+      <View style={{ marginBottom: Space.lg }}>
+        <Button label={t("detail.followUp")} variant="secondary" icon="calendar-outline" onPress={() => setAddingTask(true)} />
       </View>
 
       {/* ── Voice note: "she" is this client ── */}

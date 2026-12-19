@@ -57,7 +57,7 @@
     "businessIdentityDesc": "Specialty, market, business model — 2 min",
     "businessIdentityCompleted": "Configured · Tap to update",
     "notifications": "Notifications",
-    "notificationsDesc": "Morning briefing, deal alerts, follow-ups",
+    "notificationsDesc": "Email alerts on this phone",
     "legal": "Legal & Privacy",
     "legalDesc": "Privacy policy, terms, cookies, acceptable use"
   },
@@ -122,18 +122,12 @@
     "behindPace": "{{amount}} behind pace"
   },
   "search": {
-    "placeholder": "Search clients, deals, transactions...",
+    "placeholder": "Search names, addresses, phone numbers",
     "recentSearches": "RECENT SEARCHES",
     "clear": "Clear",
     "clients": "CLIENTS",
-    "deals": "DEALS",
-    "transactions": "TRANSACTIONS",
     "noResults": "No results for “{{query}}”",
-    "noResultsHint": "Try a different search term, or add a new client",
-    "quickActions": "QUICK ACTIONS",
-    "addClient": "Add Client",
-    "addDeal": "Add Deal",
-    "scanReceipt": "Scan Receipt",
+    "noResultsHint": "Check the spelling, or add a new client.",
     "quickNote": "Quick Note",
     "quickNotePlaceholder": "Quick note...",
     "save": "Save",
@@ -148,7 +142,18 @@
     },
     "noteNotContact": "Notes don't count as contact. Pick Call, Text, Showing or Meeting if you spoke with them.",
     "askFlightCrew": "Ask Flight Crew",
-    "askHint": "Questions about your business, clients or deals"
+    "askHint": "Ask about your business or your clients",
+    "people": "PEOPLE",
+    "potentialDeals": "POTENTIAL DEALS",
+    "closedDeals": "DEALS",
+    "firstOf": "{{title}}: FIRST {{shown}} OF {{total}}",
+    "olderNotLoaded": "Deals from earlier years didn't load, so they may be missing here.",
+    "noAddress": "No address",
+    "dealStatus": {
+      "closed": "Closed",
+      "pending": "Pending",
+      "fallen": "Fell through"
+    }
   },
   "legal": {
     "title": "Legal & Privacy",
@@ -438,5 +443,35 @@
     "notAdded": "Not added as an expense: its total couldn't be read",
     "noTotal": "No total",
     "view": "View the receipt"
+  },
+  "notifications": {
+    "offTitle": "Notifications are off",
+    "offBody": "iOS isn't letting Agent Runway show notifications. Turn them on in Settings. This message goes away when you return to Agent Runway.",
+    "openSettings": "Open Settings",
+    "emailTitle": "Email alerts",
+    "emailBody": "This phone gets an alert for a new lead, an email waiting for your reply, and a receipt to check.",
+    "sendTest": "Send a test notification",
+    "test": {
+      "sent": {
+        "title": "Test sent",
+        "message": "A test notification is on its way to this phone."
+      },
+      "not_configured": {
+        "title": "Not set up yet",
+        "message": "Agent Runway can't send notifications yet."
+      },
+      "no_phone": {
+        "title": "No phone set up",
+        "message": "Turn on notifications for Agent Runway in Settings, then open this screen again."
+      },
+      "not_delivered": {
+        "title": "Not delivered",
+        "message": "Apple didn't accept the notification. Wait a minute, then send another."
+      },
+      "failed": {
+        "title": "Couldn't send",
+        "message": "Check your connection, then send another."
+      }
+    }
   }
 }

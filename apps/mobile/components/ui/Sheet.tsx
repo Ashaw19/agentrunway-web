@@ -51,13 +51,15 @@ interface SheetProps {
    */
   onDismiss?: () => void;
   title?: string;
+  /** A button beside the close button (Edit). The title gives way to it. */
+  action?: React.ReactNode;
   /** Something typed here would be lost by closing: ask first. */
   dirty?: boolean;
   maxHeight?: number | `${number}%`;
   children: React.ReactNode;
 }
 
-export function Sheet({ visible, onClose, onDismiss, title, dirty = false, maxHeight, children }: SheetProps) {
+export function Sheet({ visible, onClose, onDismiss, title, action, dirty = false, maxHeight, children }: SheetProps) {
   const c = useColors();
   const insets = useSafeAreaInsets();
   // In points, from the window: a percentage here resolved against a wrapper
@@ -150,6 +152,7 @@ export function Sheet({ visible, onClose, onDismiss, title, dirty = false, maxHe
                 >
                   {title}
                 </Text>
+                {action}
                 <Pressable
                   onPress={requestClose}
                   hitSlop={Space.sm}

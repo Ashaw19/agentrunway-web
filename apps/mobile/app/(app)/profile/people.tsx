@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Linking, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import type { WorkContact } from "@agent-runway/core/types/database";
 import { REALTOR_ROLE, isRealtorRole } from "@agent-runway/core/lib/work-contacts";
@@ -32,6 +32,16 @@ export default function PeopleScreen() {
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [open, setOpen] = useState<Open>(null);
+
+  // `personId` (a search result) opens that person, once.
+  const router = useRouter();
+  const { personId } = useLocalSearchParams<{ personId?: string }>();
+  useEffect(() => {
+    if (!personId) return;
+    const person = people.find((p) => p.id === personId);
+    if (person) setOpen({ mode: "view", person });
+    if (person || loaded) router.setParams({ personId: undefined });
+  }, [personId, people, loaded]);
 
   useFocusEffect(
     useCallback(() => {

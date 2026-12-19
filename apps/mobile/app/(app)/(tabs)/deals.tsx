@@ -50,6 +50,8 @@ import {
   fmtCompact,
 } from "@/lib/theme";
 import { ADD_CLEARANCE, AddButton } from "@/components/add/AddButton";
+import { useHideOnScroll } from "@/lib/hide-on-scroll";
+import { useOlderDealsStore } from "@/stores/older-deals-store";
 import { PotentialDealSheet } from "@/components/add/PotentialDealSheet";
 import { openOpportunities, opportunityMatches, type OpenOpportunity } from "@/lib/potential-deals";
 import { Card } from "@/components/ui/Card";
@@ -158,19 +160,22 @@ export default function DealsScreen() {
   const [showAddPotential, setShowAddPotential] = useState(false);
   const [search, setSearch] = useState("");
 
+  const plus = useHideOnScroll(`${tab} ${search}`);
+
   // Detail sheet state
   const [selectedDeal, setSelectedDeal] = useState<PipelineDeal | null>(null);
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [selectedOpp, setSelectedOpp] = useState<OpenOpportunity | null>(null);
 
   // Opened from elsewhere: `add=1` (the "+" sheet's Deal) opens the add form;
-  // `dealId` / `txId` (a search result) opens that deal. Each param is
+  // `dealId` / `oppId` / `txId` (a search result) opens that potential
+  // deal, listing appointment or referral, or deal (of any year). Each param is
   // cleared once used, so the same link works again.
   // Cleared on this screen's own params (router.setParams acts on the screen
   // in front); a link to a deal that isn't there is dropped once loading is done.
   const navigation = useNavigation();
   const clearParams = (keys: Record<string, undefined>) => (navigation as unknown as { setParams: (p: object) => void }).setParams(keys);
-  const params = useLocalSearchParams<{ add?: string; dealId?: string; txId?: string }>();
+  const params = useLocalSearchParams<{ add?: string; dealId?: string; txId?: string; oppId?: string }>();
   const loaded = !isLoading && (pipeline.length > 0 || transactions.length > 0);
   useEffect(() => {
     if (params.add !== "1") return;
@@ -187,13 +192,27 @@ export default function DealsScreen() {
     if (found || loaded) clearParams({ dealId: undefined });
   }, [params.dealId, pipeline, loaded]);
   useEffect(() => {
+    if (!params.oppId) return;
+    const found = openOpportunities(listings, referrals, clients).find((o) => o.id === params.oppId);
+    if (found) {
+      setTab("pipeline");
+      setSelectedOpp(found);
+    }
+    if (found || loaded) clearParams({ oppId: undefined });
+  }, [params.oppId, listings, referrals, clients, loaded]);
+  useEffect(() => {
     if (!params.txId) return;
     const found = transactions.find((tx) => tx.id === params.txId);
     if (found) {
       setTab(found.status === "pending" ? "pending" : "closed");
       setSelectedTx(found);
+    } else {
+      // An earlier year's: not on this tab's lists, which are this year's.
+      const older = useOlderDealsStore.getState().deals.find((tx) => tx.id === params.txId);
+      if (older) setSelectedTx(older);
+      else if (!loaded) return;
     }
-    if (found || loaded) clearParams({ txId: undefined });
+    clearParams({ txId: undefined });
   }, [params.txId, transactions, loaded]);
 
   // Initial load
@@ -463,6 +482,8 @@ export default function DealsScreen() {
       <FlatList
         data={listData}
         renderItem={renderItem}
+        onScroll={plus.onScroll}
+        scrollEventThrottle={32}
         keyExtractor={keyExtractor}
         contentContainerStyle={{
           padding: Space.xl,
@@ -529,14 +550,19 @@ export default function DealsScreen() {
         onClose={() => setSelectedTx(null)}
         onUpdate={async (id, input) => {
           const ok = await updateTransaction(id, input);
+          if (ok) void useOlderDealsStore.getState().load(); // Search's copy, when it is an earlier year's
           if (ok) setSelectedTx((prev) => (prev && prev.id === id ? { ...prev, ...input } : prev));
           return ok;
         }}
-        onDelete={deleteTransaction}
+        onDelete={async (id) => {
+          const ok = await deleteTransaction(id);
+          if (ok) void useOlderDealsStore.getState().load();
+          return ok;
+        }}
       />
       {/* ── Voice note ── */}
       {/* ── The "+": add anything, voice notes included (components/add) ── */}
-      {!selectedDeal && !selectedTx && !selectedOpp && !showAdd && !showAddPotential && <AddButton />}
+      {!selectedDeal && !selectedTx && !selectedOpp && !showAdd && !showAddPotential && <AddButton hidden={plus.hidden} />}
     </SafeAreaView>
   );
 }
@@ -1161,39 +1187,30 @@ function DealDetailSheet({
   const title =
     mode === "edit" ? t("edit.title") : mode === "close" ? t("close.title") : mode === "lost" ? t("lost.title") : t("detail.title");
 
+  const editButton = mode === "view" ? (
+    <Pressable
+      onPress={() => setMode("edit")}
+      hitSlop={8}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: Space.xs,
+        paddingHorizontal: Space.md,
+        height: 32,
+        borderRadius: Radius.pill,
+        backgroundColor: c.primaryDim,
+      }}
+      accessibilityLabel={t("edit.edit")}
+    >
+      <Ionicons name="create-outline" size={16} color={c.primary} />
+      <Text style={[Type.caption, { color: c.primary, fontWeight: "700" }]}>
+        {t("edit.edit")}
+      </Text>
+    </Pressable>
+  ) : undefined;
+
   return (
-    <Sheet visible={!!deal} onClose={onClose} title={title} maxHeight="95%" dirty={mode !== "view" && changed}>
-      {/* Edit button when viewing */}
-      {mode === "view" && (
-        <View
-          style={{
-            position: "absolute",
-            top: Space.md,
-            right: Space.xl + 44,
-            zIndex: 10,
-          }}
-        >
-          <Pressable
-            onPress={() => setMode("edit")}
-            hitSlop={8}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: Space.xs,
-              paddingHorizontal: Space.md,
-              height: 32,
-              borderRadius: Radius.pill,
-              backgroundColor: c.primaryDim,
-            }}
-            accessibilityLabel={t("edit.edit")}
-          >
-            <Ionicons name="create-outline" size={16} color={c.primary} />
-            <Text style={[Type.caption, { color: c.primary, fontWeight: "700" }]}>
-              {t("edit.edit")}
-            </Text>
-          </Pressable>
-        </View>
-      )}
+    <Sheet visible={!!deal} onClose={onClose} title={title} action={editButton} maxHeight="95%" dirty={mode !== "view" && changed}>
 
       {mode === "edit" && (
         <View style={{ gap: Space.md, paddingBottom: Space.lg }}>

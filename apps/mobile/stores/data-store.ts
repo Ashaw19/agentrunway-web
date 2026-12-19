@@ -592,6 +592,8 @@ interface DataStore {
   ) => Promise<{ results: DraftTextResult[] } | { error: string }>;
   /** The agent tapped Send in Messages: mark it sent and log a Text activity. */
   markTexted: (id: string, body: string) => Promise<boolean>;
+  /** A queued email the agent says they sent: off the list. The Outlook sync logs the email itself. */
+  markEmailSent: (id: string) => Promise<boolean>;
 
   // Client detail methods
   /** False when their past activity has never been read on this run of the app: the list is only what this phone saved. */
@@ -599,7 +601,6 @@ interface DataStore {
   getClientDeals: (clientName: string) => { pipeline: PipelineDeal[]; transactions: Transaction[] };
 
   // Search
-  search: (query: string) => { clients: Client[]; pipeline: PipelineDeal[]; transactions: Transaction[] };
 
   // Computed methods
   ytdGci: () => number;
@@ -2486,6 +2487,24 @@ export const useDataStore = create<DataStore>((set, get) => {
       }
     },
 
+    markEmailSent: async (id) => {
+      const user = await userForWrite();
+      if (!user) return false;
+      const { error } = await supabase
+        .from("outreach_queue")
+        .update({ status: "sent", sent_at: new Date().toISOString() })
+        .eq("id", id)
+        .eq("user_id", user.id);
+      if (error) {
+        console.error("markEmailSent error:", error.code ?? "", error.message);
+        return false;
+      }
+      const queue = get().outreachQueue.filter((item) => item.id !== id);
+      set({ outreachQueue: queue, outreachReadyCount: queue.filter((i) => i.status === "ready").length });
+      saveCache(get());
+      return true;
+    },
+
     skipOutreach: async (id) => {
       const user = await userForWrite();
       if (!user) return false;
@@ -2572,40 +2591,6 @@ export const useDataStore = create<DataStore>((set, get) => {
           (t) => t.client_name && t.client_name.toLowerCase() === q
         ),
       };
-    },
-
-    search: (query: string) => {
-      const q = query.toLowerCase().trim();
-      if (!q) return { clients: [], pipeline: [], transactions: [] };
-
-      const state = get();
-
-      const clients = state.clients
-        .filter(
-          (c) =>
-            c.name.toLowerCase().includes(q) ||
-            (c.email && c.email.toLowerCase().includes(q)) ||
-            (c.phone && c.phone.toLowerCase().includes(q))
-        )
-        .slice(0, 10);
-
-      const pipeline = state.pipeline
-        .filter(
-          (d) =>
-            (d.address && d.address.toLowerCase().includes(q)) ||
-            (d.client_name && d.client_name.toLowerCase().includes(q))
-        )
-        .slice(0, 10);
-
-      const transactions = state.transactions
-        .filter(
-          (t) =>
-            (t.address && t.address.toLowerCase().includes(q)) ||
-            (t.client_name && t.client_name.toLowerCase().includes(q))
-        )
-        .slice(0, 10);
-
-      return { clients, pipeline, transactions };
     },
 
     ytdGci: () => {

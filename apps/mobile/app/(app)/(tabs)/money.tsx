@@ -15,6 +15,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { Radius, Space, useColors } from "@/lib/theme";
 import { useT } from "@/lib/useT";
+import { useHideOnScroll } from "@/lib/hide-on-scroll";
 import { MONEY_VIEWS, moneyView, type MoneyView } from "@/lib/app-nav";
 import { TabHeader } from "@/components/nav/TabHeader";
 import { AddButton } from "@/components/add/AddButton";
@@ -37,6 +38,7 @@ export default function MoneyScreen() {
   const scanHandled = useCallback(() => router.setParams({ scan: undefined }), [router]);
   // Where the views start: the keyboard-avoiding forms in them need it.
   const [viewsTop, setViewsTop] = useState(0);
+  const plus = useHideOnScroll(view);
   const shown = (key: MoneyView) => ({ flex: 1, display: view === key ? ("flex" as const) : ("none" as const) });
 
   return (
@@ -64,16 +66,16 @@ export default function MoneyScreen() {
       </TabHeader>
       <View style={{ flex: 1 }} onLayout={(e) => setViewsTop(e.nativeEvent.layout.y)}>
         <View style={shown("expenses")}>
-          <ExpensesView autoScan={params.scan === "1"} onAutoScanHandled={scanHandled} keyboardOffset={viewsTop} />
+          <ExpensesView autoScan={params.scan === "1"} onAutoScanHandled={scanHandled} keyboardOffset={viewsTop} onScroll={plus.onScroll} />
         </View>
         <View style={shown("mileage")}>
-          <MileageView keyboardOffset={viewsTop} />
+          <MileageView keyboardOffset={viewsTop} onScroll={plus.onScroll} />
         </View>
         <View style={shown("forecast")}>
-          <ForecastView />
+          <ForecastView onScroll={plus.onScroll} />
         </View>
       </View>
-      <AddButton />
+      <AddButton hidden={plus.hidden} />
     </SafeAreaView>
   );
 }

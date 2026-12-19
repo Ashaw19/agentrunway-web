@@ -17,7 +17,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { NAV } from "@/lib/app-nav";
 import { Ionicons } from "@expo/vector-icons";
 import {
@@ -27,6 +27,7 @@ import {
   Sparkles,
   Handshake,
   Receipt,
+  UserRound,
   ChevronRight,
   Pencil,
 } from "lucide-react-native";
@@ -43,12 +44,16 @@ import {
 } from "@/lib/theme";
 import { useT } from "@/lib/useT";
 import { storage } from "@/lib/mmkv";
-import { useDataStore, type Client } from "@/stores/data-store";
+import { openOpportunities, type OpenOpportunity } from "@/lib/potential-deals";
+import { searchAll, type Found } from "@/lib/search";
+import { useDataStore, type Client, type PipelineDeal, type Transaction } from "@/stores/data-store";
+import { useOlderDealsStore } from "@/stores/older-deals-store";
+import { usePeopleStore } from "@/stores/people-store";
+import type { WorkContact } from "@agent-runway/core/types/database";
 import { Avatar } from "@/components/ui/Avatar";
 import { Badge } from "@/components/ui/Badge";
 import { Sheet } from "@/components/ui/Sheet";
 import { Button } from "@/components/ui/Button";
-import { computeGCI } from "@agent-runway/core/types/database";
 
 // ── Recent searches persistence ─────────────────────────────────────────────
 
@@ -88,9 +93,11 @@ function clearRecentSearches() {
 // ── Section types for the FlatList ──────────────────────────────────────────
 
 type SectionHeader = { type: "header"; title: string };
-type ClientRow = { type: "client"; data: ReturnType<typeof useDataStore.getState>["clients"][number] };
-type DealRow = { type: "deal"; data: ReturnType<typeof useDataStore.getState>["pipeline"][number] };
-type TransactionRow = { type: "transaction"; data: ReturnType<typeof useDataStore.getState>["transactions"][number] };
+type ClientRow = { type: "client"; data: Client };
+type PersonRow = { type: "person"; data: WorkContact };
+type PotentialRow = { type: "potential"; data: PipelineDeal | OpenOpportunity };
+type DealRow = { type: "deal"; data: Transaction };
+type NoteRow = { type: "note"; text: string };
 type EmptyRow = { type: "empty"; query: string };
 type RecentRow = { type: "recent"; query: string };
 type AskRow = { type: "ask"; query: string };
@@ -99,8 +106,10 @@ type RecentHeader = { type: "recentHeader" };
 type ListItem =
   | SectionHeader
   | ClientRow
+  | PersonRow
+  | PotentialRow
   | DealRow
-  | TransactionRow
+  | NoteRow
   | EmptyRow
   | RecentRow
   | AskRow
@@ -114,13 +123,23 @@ export default function SearchScreen() {
   const sh = shadows(mode);
   const router = useRouter();
   const inputRef = useRef<TextInputInstance>(null);
-  const search = useDataStore((s) => s.search);
+  const { clients, pipeline, listings, referrals, transactions } = useDataStore();
+  const { people, load: loadPeople } = usePeopleStore();
+  const { deals: olderDeals, failed: olderFailed, load: loadOlder } = useOlderDealsStore();
   const addActivity = useDataStore((s) => s.addActivity);
   const { t } = useT("profile");
 
   const [query, setQuery] = useState("");
   const [recentSearches, setRecentSearches] = useState<string[]>(getRecentSearches);
   const [quickNoteClient, setQuickNoteClient] = useState<Client | null>(null);
+
+  // People and earlier years' deals are read when Search opens.
+  useFocusEffect(
+    useCallback(() => {
+      void loadPeople();
+      void loadOlder();
+    }, [loadPeople, loadOlder]),
+  );
 
   // Auto-focus on mount
   useEffect(() => {
@@ -131,13 +150,22 @@ export default function SearchScreen() {
   }, []);
 
   // Compute results
-  const results = useMemo(() => {
-    if (!query.trim()) return null;
-    return search(query);
-  }, [query, search]);
+  const results = useMemo(
+    () =>
+      searchAll(
+        {
+          clients,
+          people,
+          pipeline,
+          opportunities: openOpportunities(listings, referrals, clients),
+          deals: [...transactions, ...olderDeals],
+        },
+        query,
+      ),
+    [query, clients, people, pipeline, listings, referrals, transactions, olderDeals],
+  );
 
-  const totalResults =
-    results ? results.clients.length + results.pipeline.length + results.transactions.length : 0;
+  const totalResults = results ? Object.values(results).reduce((n, g: Found<unknown>) => n + g.total, 0) : 0;
 
   // Build flat list data
   const listData = useMemo<ListItem[]>(() => {
@@ -156,31 +184,27 @@ export default function SearchScreen() {
     // What was typed can be asked as well as found.
     const items: ListItem[] = [{ type: "ask", query: query.trim() }];
 
-    // Has query but no results
-    if (totalResults === 0) {
-      items.push({ type: "empty", query });
-      return items;
-    }
+    if (totalResults === 0) items.push({ type: "empty", query });
 
-    // Grouped results
+    // A group longer than its rows says how many it holds.
+    const group = <T,>(key: string, found: Found<T>, row: (data: T) => ListItem) => {
+      if (found.total === 0) return;
+      const title = t(`search.${key}`);
+      items.push({
+        type: "header",
+        title: found.total > found.rows.length ? t("search.firstOf", { title, shown: found.rows.length, total: found.total }) : title,
+      });
+      items.push(...found.rows.map(row));
+    };
+    group("clients", results.clients, (data) => ({ type: "client", data }));
+    group("people", results.people, (data) => ({ type: "person", data }));
+    group("potentialDeals", results.potential, (data) => ({ type: "potential", data }));
+    group("closedDeals", results.deals, (data) => ({ type: "deal", data }));
 
-    if (results.clients.length > 0) {
-      items.push({ type: "header", title: t("search.clients") });
-      results.clients.forEach((client) => items.push({ type: "client", data: client }));
-    }
-
-    if (results.pipeline.length > 0) {
-      items.push({ type: "header", title: t("search.deals") });
-      results.pipeline.forEach((deal) => items.push({ type: "deal", data: deal }));
-    }
-
-    if (results.transactions.length > 0) {
-      items.push({ type: "header", title: t("search.transactions") });
-      results.transactions.forEach((tx) => items.push({ type: "transaction", data: tx }));
-    }
+    if (olderFailed) items.push({ type: "note", text: t("search.olderNotLoaded") });
 
     return items;
-  }, [results, totalResults, query, recentSearches, t]);
+  }, [results, totalResults, olderFailed, query, recentSearches, t]);
 
   // Handlers
   const handleClear = useCallback(() => {
@@ -198,7 +222,7 @@ export default function SearchScreen() {
   }, []);
 
   const handleResultTap = useCallback(
-    (item: ClientRow | DealRow | TransactionRow) => {
+    (item: ClientRow | PersonRow | PotentialRow | DealRow) => {
       // Save to recent searches
       const updated = saveRecentSearch(query);
       setRecentSearches(updated);
@@ -209,10 +233,13 @@ export default function SearchScreen() {
         case "client":
           router.navigate({ pathname: NAV.clients, params: { clientId: item.data.id } });
           break;
-        case "deal":
-          router.navigate({ pathname: NAV.deals, params: { dealId: item.data.id } });
+        case "person":
+          router.push({ pathname: NAV.people, params: { personId: item.data.id } });
           break;
-        case "transaction":
+        case "potential":
+          router.navigate({ pathname: NAV.deals, params: "kind" in item.data ? { oppId: item.data.id } : { dealId: item.data.id } });
+          break;
+        case "deal":
           router.navigate({ pathname: NAV.deals, params: { txId: item.data.id } });
           break;
       }
@@ -229,11 +256,15 @@ export default function SearchScreen() {
           return <SectionHeaderView title={item.title} colors={c} />;
         case "client":
           return <ClientRowView item={item.data} colors={c} onPress={() => handleResultTap(item)} onQuickNote={() => setQuickNoteClient(item.data)} />;
+        case "person":
+          return <PersonRowView item={item.data} onPress={() => handleResultTap(item)} />;
+        case "potential":
+          return <PotentialRowView item={item.data} onPress={() => handleResultTap(item)} />;
         case "deal":
-          return <DealRowView item={item.data} colors={c} onPress={() => handleResultTap(item)} />;
-        case "transaction":
+          return <DealRowView item={item.data} onPress={() => handleResultTap(item)} />;
+        case "note":
           return (
-            <TransactionRowView item={item.data} colors={c} onPress={() => handleResultTap(item)} />
+            <Text style={[Type.caption, { color: c.textMuted, paddingHorizontal: Space.lg, paddingVertical: Space.md }]}>{item.text}</Text>
           );
         case "empty":
           return <EmptyView query={item.query} colors={c} t={t} />;
@@ -266,10 +297,10 @@ export default function SearchScreen() {
           return `h-${item.title}`;
         case "client":
           return `c-${item.data.id}`;
+        case "person":
+        case "potential":
         case "deal":
-          return `d-${item.data.id}`;
-        case "transaction":
-          return `t-${item.data.id}`;
+          return `${item.type}-${item.data.id}`;
         case "recent":
           return `r-${item.query}`;
         default:
@@ -375,9 +406,8 @@ function ClientRowView({
   onQuickNote: () => void;
 }) {
   const statusColor = STATUS_COLORS[item.status] ?? c.textMuted;
-  const statusLabel = item.status
-    ? item.status.charAt(0).toUpperCase() + item.status.slice(1)
-    : "Unknown";
+  const { t } = useT("clients");
+  const statusLabel = t(`status.${item.status}`, { defaultValue: item.status });
 
   return (
     <Pressable
@@ -418,85 +448,94 @@ function ClientRowView({
   );
 }
 
-function DealRowView({
-  item,
-  colors: c,
-  onPress,
-}: {
-  item: ReturnType<typeof useDataStore.getState>["pipeline"][number];
-  colors: ReturnType<typeof useColors>;
+/** One found person or deal: icon, two lines, a badge. */
+function FoundRow({ icon, color, title, line, badge, onPress }: {
+  icon: React.ReactNode;
+  color: string;
+  title: string;
+  line: string;
+  badge: string;
   onPress: () => void;
 }) {
-  const stageColor = STAGE_COLORS[item.stage] ?? c.textMuted;
-  const stageLabel = item.stage.charAt(0).toUpperCase() + item.stage.slice(1);
-
+  const c = useColors();
   return (
     <Pressable
       onPress={onPress}
-      style={({ pressed }) => [
-        styles.row,
-        { backgroundColor: pressed ? c.primaryDim : "transparent" },
-      ]}
+      accessibilityRole="button"
+      style={({ pressed }) => [styles.row, { backgroundColor: pressed ? c.primaryDim : "transparent" }]}
     >
-      <View style={[styles.dealIcon, { backgroundColor: stageColor + "38" }]}>
-        <Handshake size={18} color={stageColor} strokeWidth={2} />
-      </View>
+      <View style={[styles.dealIcon, { backgroundColor: color + "38" }]}>{icon}</View>
       <View style={styles.rowContent}>
-        <Text style={[Type.bodyBold, { color: c.text }]} numberOfLines={1}>
-          {item.address || item.client_name || "Untitled Deal"}
-        </Text>
-        <Text style={[Type.caption, { color: c.textMuted }]} numberOfLines={1}>
-          {fmtCurrency(item.estimated_price)}
-          {item.client_name && item.address ? ` \u00B7 ${item.client_name}` : ""}
-        </Text>
+        <Text style={[Type.bodyBold, { color: c.text }]} numberOfLines={1}>{title}</Text>
+        {!!line && <Text style={[Type.caption, { color: c.textMuted }]} numberOfLines={1}>{line}</Text>}
       </View>
-      <Badge label={stageLabel} color={stageColor} size="sm" />
+      <Badge label={badge} color={color} size="sm" />
       <ChevronRight size={16} color={c.textDim} strokeWidth={2} style={{ marginLeft: Space.sm }} />
     </Pressable>
   );
 }
 
-function TransactionRowView({
-  item,
-  colors: c,
-  onPress,
-}: {
-  item: ReturnType<typeof useDataStore.getState>["transactions"][number];
-  colors: ReturnType<typeof useColors>;
-  onPress: () => void;
-}) {
-  const statusColorMap: Record<string, string> = {
-    closed: c.success,
-    pending: c.warning,
-    fallen: c.danger,
-  };
-  const statusColor = statusColorMap[item.status] ?? c.textMuted;
-  const statusLabel = item.status.charAt(0).toUpperCase() + item.status.slice(1);
-  const gci = computeGCI(item);
+const joined = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(" \u00B7 ");
 
+function PersonRowView({ item, onPress }: { item: WorkContact; onPress: () => void }) {
+  const c = useColors();
+  const { t } = useT("clients");
   return (
-    <Pressable
+    <FoundRow
+      icon={<UserRound size={18} color={c.primary} strokeWidth={2} />}
+      color={c.primary}
+      title={item.name}
+      line={joined(item.company, item.phone)}
+      badge={t(`people.roles.${item.role}`)}
       onPress={onPress}
-      style={({ pressed }) => [
-        styles.row,
-        { backgroundColor: pressed ? c.primaryDim : "transparent" },
-      ]}
-    >
-      <View style={[styles.dealIcon, { backgroundColor: statusColor + "38" }]}>
-        <Receipt size={18} color={statusColor} strokeWidth={2} />
-      </View>
-      <View style={styles.rowContent}>
-        <Text style={[Type.bodyBold, { color: c.text }]} numberOfLines={1}>
-          {item.address || item.client_name || "Transaction"}
-        </Text>
-        <Text style={[Type.caption, { color: c.textMuted }]} numberOfLines={1}>
-          GCI {fmtCurrency(gci)}
-          {item.client_name && item.address ? ` \u00B7 ${item.client_name}` : ""}
-        </Text>
-      </View>
-      <Badge label={statusLabel} color={statusColor} size="sm" />
-      <ChevronRight size={16} color={c.textDim} strokeWidth={2} style={{ marginLeft: Space.sm }} />
-    </Pressable>
+    />
+  );
+}
+
+/** A pipeline row, a listing appointment or a referral. */
+function PotentialRowView({ item, onPress }: { item: PipelineDeal | OpenOpportunity; onPress: () => void }) {
+  const c = useColors();
+  const { t } = useT("deals");
+  if ("kind" in item) {
+    return (
+      <FoundRow
+        icon={<Handshake size={18} color={c.primary} strokeWidth={2} />}
+        color={c.primary}
+        title={item.title}
+        line={joined(item.price > 0 && fmtCurrency(item.price), item.address, !!item.referrer && t("potential.referredBy", { name: item.referrer }))}
+        badge={t(`potential.kinds.${item.kind}`)}
+        onPress={onPress}
+      />
+    );
+  }
+  const color = STAGE_COLORS[item.stage] ?? c.textMuted;
+  return (
+    <FoundRow
+      icon={<Handshake size={18} color={color} strokeWidth={2} />}
+      color={color}
+      title={item.address || item.client_name || t("pipeline.untitledDeal")}
+      line={joined(item.estimated_price > 0 && fmtCurrency(item.estimated_price), !!item.address && item.client_name)}
+      badge={t(`stages.${item.stage}`)}
+      onPress={onPress}
+    />
+  );
+}
+
+/** A deal of any year, with the month it closed. */
+function DealRowView({ item, onPress }: { item: Transaction; onPress: () => void }) {
+  const c = useColors();
+  const { t } = useT("profile");
+  const color = item.status === "closed" ? c.success : item.status === "pending" ? c.warning : c.danger;
+  const month = new Date(item.date.slice(0, 10) + "T12:00:00").toLocaleDateString("en-CA", { month: "short", year: "numeric" });
+  return (
+    <FoundRow
+      icon={<Receipt size={18} color={color} strokeWidth={2} />}
+      color={color}
+      title={item.address || item.client_name || t("search.noAddress")}
+      line={joined(month, !!item.address && item.client_name)}
+      badge={t(`search.dealStatus.${item.status}`)}
+      onPress={onPress}
+    />
   );
 }
 
