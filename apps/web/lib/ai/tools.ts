@@ -204,6 +204,7 @@ import {
 } from "@/lib/ai/statement-import-tools";
 import { createAssistantTools, describeContactTrust } from "@/lib/ai/assistant-tools";
 import { createPeopleTools } from "@/lib/ai/people-tools";
+import { unsureWrite } from "@/lib/ai/tool-failure";
 
 /**
  * The instants bounding the Atlantic days `first` to `last` (YYYY-MM-DD), for
@@ -815,7 +816,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return result;
         } catch {
-          return "Failed to create client. Please try again.";
+          return unsureWrite("create the client");
         }
       },
     }),
@@ -883,7 +884,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return result;
         } catch {
-          return "Failed to create potential deal. Please try again.";
+          return unsureWrite("create the potential deal");
         }
       },
     }),
@@ -911,7 +912,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
             ? `✓ Note saved on ${clientName}'s profile for ${out.day}. A note isn't contact, so their last contact date is unchanged.`
             : `✓ Logged ${type} with ${clientName} on ${out.day}. Last contact date updated.`;
         } catch {
-          return "Failed to log activity. Please try again.";
+          return unsureWrite("log the activity");
         }
       },
     }),
@@ -966,7 +967,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${clientName}'s status updated to ${statusLabels[status] ?? status}${timingNote}.`;
         } catch {
-          return "Failed to update client status. Please try again.";
+          return unsureWrite("update the client status");
         }
       },
     }),
@@ -1001,7 +1002,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Note added to ${clientName}'s profile.`;
         } catch {
-          return "Failed to add client note. Please try again.";
+          return unsureWrite("add the client note");
         }
       },
     }),
@@ -1072,7 +1073,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${clientName}'s profile updated: ${changed.join(", ")}.`;
         } catch {
-          return "Failed to update client details. Please try again.";
+          return unsureWrite("update the client details");
         }
       },
     }),
@@ -1093,7 +1094,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${dealDescription} moved to ${stage} stage.`;
         } catch {
-          return "Failed to update potential deal stage. Please try again.";
+          return unsureWrite("update the potential deal stage");
         }
       },
     }),
@@ -1119,7 +1120,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${dealDescription} probability set to ${probabilityPct}%.`;
         } catch {
-          return "Failed to update deal probability. Please try again.";
+          return unsureWrite("update the deal probability");
         }
       },
     }),
@@ -1140,7 +1141,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${dealDescription} expected close date updated to ${closeDate}.`;
         } catch {
-          return "Failed to update deal close date. Please try again.";
+          return unsureWrite("update the deal close date");
         }
       },
     }),
@@ -1160,14 +1161,14 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
             return `Goals can be set for ${thisYear} through ${thisYear + 5}.`;
           }
           const { ok } = await saveIncomeGoal(supabase, userId, target, goalGCI);
-          if (!ok) return "Failed to update the GCI goal. Please try again.";
+          if (!ok) return "The GCI goal was not saved.";
 
           const amount = goalGCI > 0 ? `$${goalGCI.toLocaleString("en-CA")}` : "no goal";
           return target === thisYear
             ? `✓ ${target} GCI goal set to ${amount}. Pace and projection metrics reflect it now.`
             : `✓ ${target} GCI goal set to ${amount}. It takes over on January 1, ${target}; this year's pace metrics are unchanged.`;
         } catch {
-          return "Failed to update GCI goal. Please try again.";
+          return unsureWrite("update the GCI goal");
         }
       },
     }),
@@ -1196,7 +1197,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${clientName} has been archived (reason: ${reason.replace(/_/g, " ")}). You can restore them from the CRM if needed.`;
         } catch {
-          return "Failed to archive client. Please try again.";
+          return unsureWrite("archive the client");
         }
       },
     }),
@@ -1225,7 +1226,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           const out = await writeExpense(supabase, userId, { vendor, amount, taxAmount, categoryKey, expenseDate, notes });
           if (!out.ok) return `Failed to log expense: ${out.message}`;
         } catch {
-          return "Failed to log expense. Please try again.";
+          return unsureWrite("log the expense");
         }
 
         // The expense is saved: nothing below may report a failure, or the
@@ -1283,7 +1284,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           const paidStr = commissionPaidDate ? ` Commission paid ${commissionPaidDate}.` : "";
           return `✓ Transaction recorded — ${address} (${clientName}, ${side}) closed ${closeDate}.${gciStr}${paidStr} Your YTD metrics will update on next page refresh.`;
         } catch {
-          return "Failed to record transaction. Please try again.";
+          return unsureWrite("record the transaction");
         }
       },
     }),
@@ -1312,7 +1313,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${clientName} has been restored from the archive with status Cruising. You can update their status if needed.`;
         } catch {
-          return "Failed to restore client. Please try again.";
+          return unsureWrite("restore the client");
         }
       },
     }),
@@ -1336,7 +1337,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Potential deal removed — ${dealDescription}. This will no longer appear in your pipeline or forecasts.`;
         } catch {
-          return "Failed to remove potential deal. Please try again.";
+          return unsureWrite("remove the potential deal");
         }
       },
     }),
@@ -1379,7 +1380,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${dealDescription} updated: ${changed.join(", ")}.`;
         } catch {
-          return "Failed to update potential deal. Please try again.";
+          return unsureWrite("update the potential deal");
         }
       },
     }),
@@ -1424,7 +1425,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Referral linked — ${referrerName} referred ${referredName} to you. This will show on both client profiles.`;
         } catch {
-          return "Failed to link referral. Please try again.";
+          return unsureWrite("link the referral");
         }
       },
     }),
@@ -1450,7 +1451,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${dealDescription} estimated price updated to $${estimatedPrice.toLocaleString()}.`;
         } catch {
-          return "Failed to update potential deal value. Please try again.";
+          return unsureWrite("update the potential deal value");
         }
       },
     }),
@@ -1477,7 +1478,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
             ? `✓ Added to your Checklist for ${clientName ?? "this client"}: "${title}", due ${dueDate}${priorityLabel}. It's on /checklist and their CRM profile.`
             : `✓ Added to your Checklist: "${title}", due ${dueDate}${priorityLabel}. It's on /checklist.`;
         } catch {
-          return "Failed to create task. Please try again.";
+          return unsureWrite("create the task");
         }
       },
     }),
@@ -1528,7 +1529,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Ticked off your Checklist: "${taskTitle}".`;
         } catch {
-          return "Failed to complete task. Please try again.";
+          return unsureWrite("complete the task");
         }
       },
     }),
@@ -1608,7 +1609,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           // No dollar figure: km × CRA's per-km rate is an employer-allowance benchmark, not a deduction.
           return `✓ ${out.message.replace(/\.$/, "")} for "${description}"${vehicle ? ` (${vehicle.name})` : ""}. View all trips at /expenses?tab=mileage.`;
         } catch {
-          return "Failed to log mileage. Please try again.";
+          return unsureWrite("log the mileage");
         }
       },
     }),
@@ -1687,7 +1688,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
             (p.odometer_start == null ? " The odometer at the start is not recorded yet." : "") +
             " Readings and progress: /expenses?tab=mileage.";
         } catch {
-          return "The logbook period was not started. Please try again.";
+          return unsureWrite("start the logbook period");
         }
       },
     }),
@@ -1721,7 +1722,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           if (!r.ok) return `The reading was not saved: ${r.error}`;
           return `✓ Odometer ${km} km recorded.`;
         } catch {
-          return "The reading was not saved. Please try again.";
+          return unsureWrite("save the odometer reading");
         }
       },
     }),
@@ -1768,7 +1769,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           const action = mode === "add" ? "added to" : "removed from";
           return `✓ Tags ${action} ${clientName}: ${tags.join(", ")}. Current tags: ${newTags.length > 0 ? newTags.join(", ") : "none"}.`;
         } catch {
-          return "Failed to update client tags. Please try again.";
+          return unsureWrite("update the client tags");
         }
       },
     }),
@@ -1823,7 +1824,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Settings updated: ${changed.join(", ")}. Your dashboard and projections will reflect these changes on refresh.`;
         } catch {
-          return "Failed to update settings. Please try again.";
+          return unsureWrite("update the settings");
         }
       },
     }),
@@ -2097,7 +2098,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           if (error) return `Failed to create recurring expense: ${error.message}`;
         } catch {
-          return "Failed to create recurring expense. Please try again.";
+          return unsureWrite("create the recurring expense");
         }
 
         // The recurring expense is saved: nothing below may report a failure,
@@ -2158,7 +2159,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Expense deleted — ${expenseDescription}. Your YTD expense totals will update on refresh.`;
         } catch {
-          return "Failed to delete expense. Please try again.";
+          return unsureWrite("delete the expense");
         }
       },
     }),
@@ -2204,7 +2205,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${direction.charAt(0).toUpperCase() + direction.slice(1)} referral recorded — ${clientName} ${dirLabel} ${partnerName}, ${feePct}% fee. When the deal closes, update the actual fee paid at **Referrals** (/referrals).`;
         } catch {
-          return "Failed to record referral. Please try again.";
+          return unsureWrite("record the referral");
         }
       },
     }),
@@ -2271,7 +2272,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Outreach skipped — ${outreachDescription}. It won't appear in your queue anymore.`;
         } catch {
-          return "Failed to skip outreach item. Please try again.";
+          return unsureWrite("skip the outreach item");
         }
       },
     }),
@@ -2316,7 +2317,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           const ratingStr = clientRating ? ` — rated ${clientRating}/5` : "";
           return `✓ Showing logged for ${clientName} at ${propertyAddress} on ${dateStr}${ratingStr}. ${clientName} has now viewed ${count ?? "?"} properties total. View their showing history in the **CRM** (/crm).`;
         } catch {
-          return "Failed to log property showing. Please try again.";
+          return unsureWrite("log the property showing");
         }
       },
     }),
@@ -2351,7 +2352,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           const priceStr = estimatedListPrice ? ` (estimated $${estimatedListPrice.toLocaleString()})` : "";
           return `✓ Listing appointment scheduled — ${propertyAddress}${priceStr} with ${clientName} on ${appointmentDate}. Once the listing is secured, create a potential deal from **Pipeline** (/pipeline) to track it through to close.`;
         } catch {
-          return "Failed to create listing appointment. Please try again.";
+          return unsureWrite("create the listing appointment");
         }
       },
     }),
@@ -2408,7 +2409,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
             : `It was bought before this year, so it has no addition this year: enter its opening UCC (last year's closing UCC) on **Reports** (/reports) → T2125 tab.`;
           return `✓ CCA asset added — "${description}", Class ${ccaClass} (${classRate}%), $${cost.toLocaleString()}. ${firstYearLine} The full schedule is on **Reports** (/reports) → T2125 tab.`;
         } catch {
-          return "Failed to add CCA asset. Please try again.";
+          return unsureWrite("add the CCA asset");
         }
       },
     }),
@@ -2454,7 +2455,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Relationship linked — ${nameA} and ${nameB} (${relationshipType}). This will show on both client profiles in the **CRM** (/crm).`;
         } catch {
-          return "Failed to link relationship. Please try again.";
+          return unsureWrite("link the relationship");
         }
       },
     }),
@@ -2548,7 +2549,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Transaction updated — ${transactionDescription}: ${changed.join(", ")}. YTD metrics will reflect this on refresh.`;
         } catch {
-          return "Failed to update transaction. Please try again.";
+          return unsureWrite("update the transaction");
         }
       },
     }),
@@ -2589,7 +2590,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
             : "";
           return `✓ Income reporting method set to ${INCOME_REPORTING_METHOD_SETTING.options[method]} (Settings → Tax Filing). ${incomeReportingMethodHint(method)}${followUp} ${craRule} Verify with an accountant before filing.`;
         } catch {
-          return "Failed to update the income reporting method. Please try again.";
+          return unsureWrite("update the income reporting method");
         }
       },
     }),
@@ -2621,7 +2622,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           if (error) return `Failed to update the GST/HST setting: ${error.message}`;
           return `✓ GST/HST return set to place each commission by ${GST_HST_COMMISSION_TIMING_SETTING.options[timing].toLowerCase()} (Settings → Tax Filing). ${gstHstCommissionTimingHint(timing)} ${GST_HST_COMMISSION_TIMING_RULE}`;
         } catch {
-          return "Failed to update the GST/HST setting. Please try again.";
+          return unsureWrite("update the GST/HST setting");
         }
       },
     }),
@@ -2646,7 +2647,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Transaction deleted — ${transactionDescription}. Your YTD GCI, pace, and projections will update on refresh.`;
         } catch {
-          return "Failed to delete transaction. Please try again.";
+          return unsureWrite("delete the transaction");
         }
       },
     }),
@@ -2702,7 +2703,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Activity deleted — ${activityDescription}. Note: the client's last contact date is not automatically adjusted — it reflects the most recent remaining activity.`;
         } catch {
-          return "Failed to delete activity. Please try again.";
+          return unsureWrite("delete the activity");
         }
       },
     }),
@@ -2770,7 +2771,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Expense updated:\n${changes.join("\n")}\n\nYour YTD expense totals and tax estimates will reflect this change.`;
         } catch {
-          return "Failed to update expense. Please try again.";
+          return unsureWrite("update the expense");
         }
       },
     }),
@@ -2807,7 +2808,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Task updated: ${changes.join(", ")}`;
         } catch {
-          return "Failed to update task. Please try again.";
+          return unsureWrite("update the task");
         }
       },
     }),
@@ -2833,7 +2834,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ ${clientName}'s communication tone set to **${tone}**. Flight Control will use this tone when generating outreach drafts for them.`;
         } catch {
-          return "Failed to update communication tone. Please try again.";
+          return unsureWrite("update the communication tone");
         }
       },
     }),
@@ -3354,7 +3355,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Flight plan "${name}" created with ${steps.length} steps:\n${stepSummary}${triggerStatus ? `\n\nAuto-triggers when a client moves to **${triggerStatus}** status.` : "\n\nThis plan can be manually assigned to clients from their profile in the **CRM** (/crm)."}`;
         } catch {
-          return "Failed to create flight plan. Please try again.";
+          return unsureWrite("create the flight plan");
         }
       },
     }),
@@ -3399,7 +3400,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Listing appointment updated: ${changed.join(", ")}${status === "sold" ? "\n\nNice work! Consider recording this as a transaction and moving the client to Cruising status." : ""}`;
         } catch {
-          return "Failed to update listing appointment. Please try again.";
+          return unsureWrite("update the listing appointment");
         }
       },
     }),
@@ -3437,7 +3438,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Referral with ${partnerName} updated: ${changed.join(", ")}. View all referrals at **Referrals** (/referrals).`;
         } catch {
-          return "Failed to update referral. Please try again.";
+          return unsureWrite("update the referral");
         }
       },
     }),
@@ -3536,7 +3537,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Recurring expense updated: ${changed.join(", ")}. Year-to-date totals use the updated values for the whole year so far.${endNote}${hstKeptNote}`;
         } catch {
-          return "Failed to update recurring expense. Please try again.";
+          return unsureWrite("update the recurring expense");
         }
       },
     }),
@@ -3561,7 +3562,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ Recurring expense "${expenseName}" deleted. It no longer counts in your expense totals, including for the months already past this year. If it was a real expense that stopped part-way through the year, adding it back with an end date keeps its earlier months in the totals.`;
         } catch {
-          return "Failed to delete recurring expense. Please try again.";
+          return unsureWrite("delete the recurring expense");
         }
       },
     }),
@@ -3596,7 +3597,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ CCA asset updated: ${changed.join(", ")}. View your depreciation schedule at **Overhead** (/overhead).`;
         } catch {
-          return "Failed to update CCA asset. Please try again.";
+          return unsureWrite("update the CCA asset");
         }
       },
     }),
@@ -3621,7 +3622,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           return `✓ CCA asset "${assetDescription}" removed. Your depreciation schedule at **Overhead** (/overhead) will update accordingly.`;
         } catch {
-          return "Failed to delete CCA asset. Please try again.";
+          return unsureWrite("delete the CCA asset");
         }
       },
     }),
@@ -3669,7 +3670,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           if (error) return `Failed to ${action}: ${error.message}`;
           return `✓ Flight plan "${plan.name}" ${isActive ? "activated — it will now trigger for matching clients" : "deactivated — no new clients will receive its steps"}.`;
         } catch {
-          return "Failed to manage flight plan. Please try again.";
+          return unsureWrite("manage the flight plan");
         }
       },
     }),
@@ -4111,7 +4112,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           });
           if (!out.ok) return `Failed to update mileage: ${out.message}`;
           return `✓ Mileage entry updated: ${changed.join(", ")}. The year's km and the logbook figures use the new value.`;
-        } catch { return "Failed to update mileage. Please try again."; }
+        } catch { return unsureWrite("update the mileage"); }
       },
     }),
 
@@ -4133,7 +4134,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           if (error) return `Failed to delete mileage: ${error.message}`;
           return `✓ Mileage entry deleted: ${tripDescription}. The year's km and the logbook figures no longer count it.`;
-        } catch { return "Failed to delete mileage. Please try again."; }
+        } catch { return unsureWrite("delete the mileage"); }
       },
     }),
 
@@ -4155,7 +4156,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           if (error) return `Failed to delete task: ${error.message}`;
           return `✓ Task "${taskTitle}" deleted.`;
-        } catch { return "Failed to delete task. Please try again."; }
+        } catch { return unsureWrite("delete the task"); }
       },
     }),
 
@@ -4177,7 +4178,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           if (error) return `Failed to delete referral: ${error.message}`;
           return `✓ Referral deleted — ${referralDescription}. View remaining referrals at **Referrals** (/referrals).`;
-        } catch { return "Failed to delete referral. Please try again."; }
+        } catch { return unsureWrite("delete the referral"); }
       },
     }),
 
@@ -4199,7 +4200,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           if (error) return `Failed to delete appointment: ${error.message}`;
           return `✓ Listing appointment deleted — ${appointmentDescription}.`;
-        } catch { return "Failed to delete listing appointment. Please try again."; }
+        } catch { return unsureWrite("delete the listing appointment"); }
       },
     }),
 
@@ -4231,7 +4232,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           if (error) return `Failed to update showing: ${error.message}`;
           return `✓ Property showing updated: ${changed.join(", ")}.`;
-        } catch { return "Failed to update property showing. Please try again."; }
+        } catch { return unsureWrite("update the property showing"); }
       },
     }),
 
@@ -4253,7 +4254,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
           if (error) return `Failed to delete showing: ${error.message}`;
           return `✓ Property showing deleted — ${showingDescription}.`;
-        } catch { return "Failed to delete property showing. Please try again."; }
+        } catch { return unsureWrite("delete the property showing"); }
       },
     }),
 

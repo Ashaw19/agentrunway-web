@@ -26,6 +26,7 @@ import {
   workContactRoleLabel,
   workContactSearchFields,
 } from "@agent-runway/core/lib/work-contacts";
+import { unsureWrite } from "@/lib/ai/tool-failure";
 
 export const PEOPLE_TOOL_NAMES = ["searchPeople", "savePerson", "addPersonToDeal"] as const;
 
@@ -121,7 +122,7 @@ export function createPeopleTools(supabase: SupabaseClient, userId: string): Too
             .select("*")
             .maybeSingle();
           if (error?.code === "23505") return "Someone with that email address is already saved. Use searchPeople to find them.";
-          if (error || !data) return "Couldn't save this person. Try again.";
+          if (error || !data) return unsureWrite("save this person");
           return `Saved to People I work with: ${personLine(data as WorkContact)}`;
         }
 
