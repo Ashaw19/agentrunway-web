@@ -25,9 +25,9 @@
   },
   "pipeline": {
     "empty": {
-      "title": "No pipeline deals",
-      "subtitle": "Add deals to track your upcoming commissions",
-      "actionLabel": "Add Deal"
+      "title": "No potential deals",
+      "subtitle": "Add your listing appointments, buyers and referrals to keep track of them here.",
+      "actionLabel": "Add a potential deal"
     },
     "probability": "{{pct}}% probability",
     "estimatedGci": "Est. GCI",
@@ -146,5 +146,45 @@
     "notesOptional": "Optional",
     "save": "Mark lost",
     "saving": "Saving..."
+  },
+  "potential": {
+    "title": "Add a potential deal",
+    "kinds": {
+      "listing_appointment": "Listing appointment",
+      "buyer_prospect": "Buyer",
+      "referral": "Referral"
+    },
+    "buyer": "Buyer",
+    "seller": "Seller (optional)",
+    "clientPlaceholder": "Start typing a client's name",
+    "addressOptional": "Address (optional)",
+    "referredName": "Who was referred to you?",
+    "referrer": "Who referred them? (optional)",
+    "referralType": "They want to",
+    "referralTypes": {
+      "buyer": "Buy",
+      "seller": "Sell",
+      "unknown": "Not sure yet"
+    },
+    "appointmentDate": "Appointment date",
+    "referralDate": "Date referred",
+    "listPrice": "Expected list price",
+    "odds": "Chance it closes (%)",
+    "oddsRow": "Chance it closes",
+    "notes": "Notes",
+    "checkTitle": "Not saved yet",
+    "problems": {
+      "address_missing": "Enter the property's address.",
+      "buyer_missing": "Pick the buyer from your clients. If they're new, add them as a client first.",
+      "client_not_picked": "Tap the buyer's name in the list. If they aren't in it, add them as a client first.",
+      "seller_not_picked": "Tap the seller's name in the list, or clear the Seller box.",
+      "referred_name_missing": "Enter the name of the person who was referred to you.",
+      "price": "Enter the price as a number, up to $100,000,000.",
+      "commission": "Commission must be between 0 and 25%.",
+      "odds": "The chance it closes must be between 0 and 100%."
+    },
+    "referredBy": "Referred by {{name}}",
+    "editOnWeb": "To change this potential deal or move it to the next stage, open Pipeline on the website.",
+    "referrerShort": "Referred by"
   }
 }

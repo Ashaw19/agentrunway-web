@@ -50,6 +50,8 @@ import {
   fmtCompact,
 } from "@/lib/theme";
 import { ADD_CLEARANCE, AddButton } from "@/components/add/AddButton";
+import { PotentialDealSheet } from "@/components/add/PotentialDealSheet";
+import { openOpportunities, opportunityMatches, type OpenOpportunity } from "@/lib/potential-deals";
 import { Card } from "@/components/ui/Card";
 import { Sheet, useSheetDirty } from "@/components/ui/Sheet";
 import { useChangedSince } from "@/hooks/useChangedSince";
@@ -74,6 +76,8 @@ import { closeDateIsExact, expectedCloseText } from "@agent-runway/core/lib/clos
 import { ClientNameField } from "@/components/ClientNameField";
 
 type Tab = "pipeline" | "closed" | "pending";
+/** A listing appointment or referral (`kind`), a pipeline row (`stage`), or a transaction. */
+type DealItem = OpenOpportunity | PipelineDeal | Transaction;
 
 const STAGE_ORDER = ["lead", "showing", "offer", "conditional", "firm", "closed"] as const;
 
@@ -127,6 +131,11 @@ export default function DealsScreen() {
   const {
     transactions,
     pipeline,
+    listings,
+    referrals,
+    clients,
+    pipelineValue,
+    pipelineCount,
     fetchAll,
     addTransaction,
     updateTransaction,
@@ -146,11 +155,13 @@ export default function DealsScreen() {
   const [tab, setTab] = useState<Tab>("pipeline");
   const [refreshing, setRefreshing] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [showAddPotential, setShowAddPotential] = useState(false);
   const [search, setSearch] = useState("");
 
   // Detail sheet state
   const [selectedDeal, setSelectedDeal] = useState<PipelineDeal | null>(null);
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
+  const [selectedOpp, setSelectedOpp] = useState<OpenOpportunity | null>(null);
 
   // Opened from elsewhere: `add=1` (the "+" sheet's Deal) opens the add form;
   // `dealId` / `txId` (a search result) opens that deal. Each param is
@@ -206,27 +217,19 @@ export default function DealsScreen() {
   // ── Filtering & sorting ──
   const q = search.trim().toLowerCase();
 
+  // Everything that could still close: the pipeline, with the listing
+  // appointments and referrals that come before it.
   const filteredPipeline = useMemo(() => {
-    let items = [...pipeline];
+    const rows = pipeline.filter(
+      (d) => !q || d.address?.toLowerCase().includes(q) || d.client_name?.toLowerCase().includes(q)
+    );
+    const opps = openOpportunities(listings, referrals, clients).filter((o) => opportunityMatches(o, q));
 
-    // Filter by search
-    if (q) {
-      items = items.filter(
-        (d) =>
-          (d.address && d.address.toLowerCase().includes(q)) ||
-          (d.client_name && d.client_name.toLowerCase().includes(q))
-      );
-    }
-
-    // Sort by composite score: probability * estimated_price DESC
-    items.sort((a, b) => {
-      const probA = a.probability_override ?? DEFAULT_PROBABILITIES[a.stage] ?? 0.5;
-      const probB = b.probability_override ?? DEFAULT_PROBABILITIES[b.stage] ?? 0.5;
-      return probB * b.estimated_price - probA * a.estimated_price;
-    });
-
-    return items;
-  }, [pipeline, q]);
+    // Highest odds × price first
+    const weight = (i: OpenOpportunity | PipelineDeal) =>
+      "kind" in i ? i.odds * i.price : (i.probability_override ?? DEFAULT_PROBABILITIES[i.stage] ?? 0.5) * i.estimated_price;
+    return [...rows, ...opps].sort((x, y) => weight(y) - weight(x));
+  }, [pipeline, listings, referrals, clients, q]);
 
   const filteredTransactions = useMemo(() => {
     let items = transactions;
@@ -248,15 +251,17 @@ export default function DealsScreen() {
   const totalGci = transactions
     .filter((t) => t.status === "closed")
     .reduce((s, t) => s + computeGCI(t), 0);
-  const pipelineValue = pipeline.reduce((s, d) => s + d.estimated_price, 0);
   const pendingCount = transactions.filter((t) => t.status === "pending").length;
 
   // ── List data for current tab ──
-  const listData: (PipelineDeal | Transaction)[] =
+  const listData: DealItem[] =
     tab === "pipeline" ? filteredPipeline : tab === "closed" ? closed : pending;
 
   const renderItem = useCallback(
-    ({ item }: { item: PipelineDeal | Transaction }) => {
+    ({ item }: { item: DealItem }) => {
+      if ("kind" in item) {
+        return <OpportunityCard opp={item} onPress={() => setSelectedOpp(item)} />;
+      }
       if ("stage" in item) {
         return <PipelineCard deal={item} onPress={() => setSelectedDeal(item)} />;
       }
@@ -265,7 +270,7 @@ export default function DealsScreen() {
     []
   );
 
-  const keyExtractor = useCallback((item: PipelineDeal | Transaction) => item.id, []);
+  const keyExtractor = useCallback((item: DealItem) => item.id, []);
 
   const ListHeader = useMemo(() => {
     if (tab !== "pipeline" || filteredPipeline.length === 0) return undefined;
@@ -293,10 +298,14 @@ export default function DealsScreen() {
               />
             );
           })}
+          {([["listing_appointment", listings.length], ["referral", referrals.length]] as const).map(
+            ([kind, count]) =>
+              count > 0 && <Badge key={kind} label={`${t(`potential.kinds.${kind}`)} \u00b7 ${count}`} color={OPP_COLORS[kind]} size="sm" />
+          )}
         </View>
       </Card>
     );
-  }, [tab, filteredPipeline.length, pipeline, c.textDim]);
+  }, [tab, filteredPipeline.length, pipeline, listings, referrals, c.textDim, t]);
 
   const ListEmpty = useMemo(() => {
     if (q) {
@@ -315,7 +324,7 @@ export default function DealsScreen() {
           title={t("pipeline.empty.title")}
           subtitle={t("pipeline.empty.subtitle")}
           actionLabel={t("pipeline.empty.actionLabel")}
-          onAction={() => setShowAdd(true)}
+          onAction={() => setShowAddPotential(true)}
         />
       );
     }
@@ -389,7 +398,7 @@ export default function DealsScreen() {
         {/* Summary stats */}
         <View style={{ flexDirection: "row", gap: Space.sm, marginTop: Space.lg }}>
           <StatPill label={t("stats.gciClosed")} value={fmtCompact(totalGci)} color={c.success} />
-          <StatPill label={t("stats.pipelineValue")} value={fmtCompact(pipelineValue)} color={c.primary} />
+          <StatPill label={t("stats.pipelineValue")} value={fmtCompact(pipelineValue())} color={c.primary} />
           <StatPill label={t("stats.pendingCount")} value={String(pendingCount)} color={c.warning} />
         </View>
 
@@ -397,7 +406,7 @@ export default function DealsScreen() {
         <View style={{ flexDirection: "row", gap: Space.sm, marginTop: Space.lg, marginBottom: Space.xs }}>
           {(
             [
-              { key: "pipeline", label: t("tabs.pipeline"), count: pipeline.length },
+              { key: "pipeline", label: t("tabs.pipeline"), count: pipelineCount() },
               { key: "closed", label: t("tabs.closed"), count: transactions.filter((tx) => tx.status === "closed").length },
               { key: "pending", label: t("tabs.pending"), count: pendingCount },
             ] as { key: Tab; label: string; count: number }[]
@@ -484,6 +493,9 @@ export default function DealsScreen() {
         }}
       />
 
+      <PotentialDealSheet visible={showAddPotential} onClose={() => setShowAddPotential(false)} />
+      <OpportunitySheet opp={selectedOpp} onClose={() => setSelectedOpp(null)} />
+
       <DealDetailSheet
         deal={selectedDeal}
         onClose={() => setSelectedDeal(null)}
@@ -524,7 +536,7 @@ export default function DealsScreen() {
       />
       {/* ── Voice note ── */}
       {/* ── The "+": add anything, voice notes included (components/add) ── */}
-      {!selectedDeal && !selectedTx && !showAdd && <AddButton />}
+      {!selectedDeal && !selectedTx && !selectedOpp && !showAdd && !showAddPotential && <AddButton />}
     </SafeAreaView>
   );
 }
@@ -587,20 +599,96 @@ function StatPill({
   );
 }
 
+const OPP_COLORS = { listing_appointment: "#0EA5E9", referral: "#A855F7" } as const;
+
+const shortDay = (iso: string) =>
+  new Date(iso + "T12:00:00").toLocaleDateString("en-CA", { month: "short", day: "numeric" });
+
 function PipelineCard({ deal, onPress }: { deal: PipelineDeal; onPress: () => void }) {
+  const c = useColors();
+  const { t } = useTranslation("deals");
+  return (
+    <PotentialDealCard
+      title={deal.address || deal.client_name || t("pipeline.untitledDeal")}
+      subtitle={(deal.address && deal.client_name) || ""}
+      price={deal.estimated_price > 0 ? fmtCompact(deal.estimated_price) : ""}
+      badge={deal.stage.toUpperCase()}
+      color={STAGE_COLORS[deal.stage] ?? c.textDim}
+      // quarter until firm; date-only column, anchor at local noon
+      close={expectedCloseText(deal.expected_close_date, deal.stage, shortDay) ?? ""}
+      pct={Math.round((deal.probability_override ?? DEFAULT_PROBABILITIES[deal.stage] ?? 0.5) * 100)}
+      onPress={onPress}
+    />
+  );
+}
+
+function OpportunityCard({ opp, onPress }: { opp: OpenOpportunity; onPress: () => void }) {
+  const { t } = useTranslation("deals");
+  return (
+    <PotentialDealCard
+      title={opp.title}
+      subtitle={opp.address || (opp.referrer ? t("potential.referredBy", { name: opp.referrer }) : "")}
+      price={opp.price > 0 ? fmtCompact(opp.price) : ""}
+      badge={t(`potential.kinds.${opp.kind}`).toUpperCase()}
+      color={OPP_COLORS[opp.kind]}
+      close={expectedCloseText(opp.expectedClose, "lead", shortDay) ?? ""}
+      pct={Math.round(opp.odds * 100)}
+      onPress={onPress}
+    />
+  );
+}
+
+/** What was entered for a listing appointment or referral. Changing it stays on the website. */
+function OpportunitySheet({ opp, onClose }: { opp: OpenOpportunity | null; onClose: () => void }) {
+  const c = useColors();
+  const { t } = useTranslation("deals");
+  return (
+    <Sheet visible={!!opp} onClose={onClose} title={opp?.title ?? ""}>
+      {opp && (
+        <View style={{ gap: Space.lg, paddingBottom: Space.lg }}>
+          <View style={{ flexDirection: "row" }}>
+            <Badge label={t(`potential.kinds.${opp.kind}`)} color={OPP_COLORS[opp.kind]} size="sm" />
+          </View>
+          {!!opp.address && <InfoRow label={t("addDeal.addressLabel")} value={opp.address} />}
+          {!!opp.referrer && <InfoRow label={t("potential.referrerShort")} value={opp.referrer} />}
+          <InfoRow label={t(opp.kind === "referral" ? "potential.referralDate" : "potential.appointmentDate")} value={formatDateLabel(opp.date)} />
+          {opp.price > 0 && (
+            <InfoRow label={t(opp.kind === "referral" ? "detail.estimatedPrice" : "potential.listPrice")} value={fmtCurrency(opp.price)} />
+          )}
+          <InfoRow label={t("potential.oddsRow")} value={`${Math.round(opp.odds * 100)}%`} />
+          {opp.expectedClose && <InfoRow label={t("edit.expectedQuarterLabel")} value={expectedCloseText(opp.expectedClose, "lead", formatDateLabel) ?? ""} />}
+          {!!opp.notes && <InfoRow label={t("potential.notes")} value={opp.notes} />}
+          <Text style={{ ...Type.caption, color: c.textMuted }}>{t("potential.editOnWeb")}</Text>
+        </View>
+      )}
+    </Sheet>
+  );
+}
+
+function PotentialDealCard({
+  title,
+  subtitle,
+  price,
+  badge,
+  color: sc,
+  close,
+  pct: prob,
+  onPress,
+}: {
+  title: string;
+  subtitle: string;
+  price: string;
+  badge: string;
+  color: string;
+  close: string;
+  pct: number;
+  onPress: () => void;
+}) {
   const c = useColors();
   const { mode } = useTheme();
   const { t } = useTranslation("deals");
   const sh = shadows(mode);
   const scale = useRef(new Animated.Value(1)).current;
-
-  const sc = STAGE_COLORS[deal.stage] ?? c.textDim;
-  const defaultProb =
-    { lead: 10, showing: 25, offer: 50, conditional: 75, firm: 90, closed: 100 }[deal.stage] ?? 50;
-  const prob =
-    deal.probability_override != null
-      ? Math.round(deal.probability_override * 100)
-      : defaultProb;
 
   const handlePressIn = () => {
     Animated.timing(scale, {
@@ -671,33 +759,31 @@ function PipelineCard({ deal, onPress }: { deal: PipelineDeal; onPress: () => vo
                   style={{ ...Type.bodyBold, color: c.text }}
                   numberOfLines={1}
                 >
-                  {deal.address || deal.client_name || t("pipeline.untitledDeal")}
+                  {title}
                 </Text>
-                {!!deal.client_name && !!deal.address && (
+                {!!subtitle && (
                   <Text
                     style={{ ...Type.caption, color: c.textDim, marginTop: 2 }}
                     numberOfLines={1}
                   >
-                    {deal.client_name}
+                    {subtitle}
                   </Text>
                 )}
               </View>
               <View style={{ alignItems: "flex-end", gap: Space.xs }}>
-                <Text
-                  style={{
-                    fontSize: 16,
-                    fontWeight: "800",
-                    color: c.success,
-                    letterSpacing: -0.3,
-                  }}
-                >
-                  {fmtCompact(deal.estimated_price)}
-                </Text>
-                <Badge
-                  label={deal.stage.toUpperCase()}
-                  color={sc}
-                  size="sm"
-                />
+                {!!price && (
+                  <Text
+                    style={{
+                      fontSize: 16,
+                      fontWeight: "800",
+                      color: c.success,
+                      letterSpacing: -0.3,
+                    }}
+                  >
+                    {price}
+                  </Text>
+                )}
+                <Badge label={badge} color={sc} size="sm" />
               </View>
             </View>
 
@@ -709,16 +795,9 @@ function PipelineCard({ deal, onPress }: { deal: PipelineDeal; onPress: () => vo
                 alignItems: "center",
               }}
             >
-              {deal.expected_close_date && (
+              {!!close && (
                 <Text style={{ ...Type.caption, color: c.textDim }}>
-                  {t("pipeline.close")}{" "}
-                  {/* quarter until firm; date-only column, anchor at local noon */}
-                  {expectedCloseText(deal.expected_close_date, deal.stage, (iso) =>
-                    new Date(iso + "T12:00:00").toLocaleDateString("en-CA", {
-                      month: "short",
-                      day: "numeric",
-                    }),
-                  )}
+                  {t("pipeline.close")} {close}
                 </Text>
               )}
               <Text style={{ ...Type.caption, color: sc, fontWeight: "600" }}>

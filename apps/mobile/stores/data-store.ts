@@ -9,7 +9,7 @@ import { create } from "zustand";
 import { supabase } from "../lib/supabase";
 import { storage, isStorageReady } from "../lib/mmkv";
 import { useToastStore } from "./toast-store";
-import { useOfflineQueueStore } from "./offline-queue";
+import { ADD_TABLE, useOfflineQueueStore, type QueuedAdd } from "./offline-queue";
 import { safeDateMs } from "../lib/safe-date";
 import { activitiesOnDay, activityDays, activityStreak, localDayOf } from "../lib/activity-streak";
 import { onNextUpClientChange, useNextUpStore } from "./next-up-store";
@@ -20,6 +20,9 @@ import {
   computeGCI,
   type ClientRecord,
   type ContactTask as CoreContactTask,
+  type ListingAppointment,
+  type OpportunityType,
+  type ReferralOpportunity,
 } from "@agent-runway/core/types/database";
 import { recordPipelineDealClose } from "@agent-runway/core/lib/record-pipeline-deal-close";
 import {
@@ -31,8 +34,9 @@ import {
 import type { ChecklistContactMethod } from "@agent-runway/core/lib/checklist";
 import { markMemoryStale } from "@agent-runway/core/lib/client-memory-stale";
 import type { OpportunityLossReason } from "@agent-runway/core/lib/opportunity-loss-reasons";
-import { activityRow, clientRow, pipelineDealRow, transactionRow } from "@agent-runway/core/lib/write-rows";
+import { activityRow, clientRow, contactTaskRow, pipelineDealRow, transactionRow } from "@agent-runway/core/lib/write-rows";
 import { insertOnce, newRecordId } from "@agent-runway/core/lib/record-writers";
+import { DONE_LISTING_STATUSES, NEW_POTENTIAL_DEAL } from "@agent-runway/core/lib/potential-deal";
 import { whoIsWriting } from "../lib/signed-in-user";
 import { tCommon } from "../lib/say";
 import { withWaitingClients, withWaitingRows, withWaitingStages } from "../lib/waiting-saves";
@@ -437,6 +441,9 @@ interface DataStore {
   // Data
   transactions: Transaction[];
   pipeline: PipelineDeal[];
+  /** Open listing appointments and referrals: potential deals too, each kept in its own table. */
+  listings: ListingAppointment[];
+  referrals: ReferralOpportunity[];
   clients: Client[];
   /**
    * Every deal history row (client_records), read as the web Clients page
@@ -502,6 +509,10 @@ interface DataStore {
   deleteTransaction: (id: string) => Promise<boolean>;
   /** Moves a deal one stage along. Never to 'closed': closing records the sale (closePipelineDeal). */
   advancePipelineStage: (dealId: string, newStage: PipelineDeal["stage"]) => Promise<boolean>;
+  /** Adds a potential deal: `fields` from core potentialDealFields, which has checked them. */
+  addPotentialDeal: (kind: OpportunityType, fields: Record<string, unknown>) => Promise<boolean>;
+  /** Adds a Checklist item. */
+  addTask: (task: Pick<ContactTask, "title" | "due_date" | "client_id" | "priority">) => Promise<boolean>;
   /**
    * Close deal: the closed transaction (linked by pipeline_deal_id, so GCI
    * counts it) and the row kept at stage 'closed', through the same writer
@@ -593,9 +604,9 @@ interface DataStore {
   // Computed methods
   ytdGci: () => number;
   ytdDealCount: () => number;
-  /** Sum of estimated_price for all pipeline deals */
+  /** Sum of the estimated prices of every potential deal: the pipeline, listing appointments and referrals. */
   pipelineValue: () => number;
-  /** Count of all pipeline deals */
+  /** How many potential deals there are, all three lists. */
   pipelineCount: () => number;
   /**
    * 0-100 composite Runway Score.
@@ -722,6 +733,8 @@ interface DataStore {
 //   count offline) and the dashboard's extras: `schedule`, `tripsLoggedToday`,
 //   `recentActivityDates`, `scoreCompare`. Without the bump, a cached copy
 //   would restore with no activity dates and the streak would read 0.
+// 2026-12-19: `listings` and `referrals` added without a bump: a copy saved
+//   before them restores empty lists until the next read fills them.
 // 2026-12-10: `morningList` added without a bump: a copy saved before it
 //   restores null, which shows nothing until the next read fills it.
 const CACHE_VERSION = 10;
@@ -791,6 +804,8 @@ function recordFetchError(err: unknown, failedQueries: string[]) {
   }
 }
 
+const byDueDate = (a: { due_date: string }, b: { due_date: string }) => a.due_date.localeCompare(b.due_date);
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -824,11 +839,11 @@ async function userForWrite(): Promise<{ id: string } | null> {
 }
 
 /**
- * Before a client or deal is changed or removed: one added on this phone and
+ * Before something is changed or removed: one added on this phone and
  * still waiting is sent first. False, with the reason on screen, when it
  * still isn't in the database: changing it there would change nothing.
  */
-async function inDatabase(table: "clients" | "transactions", id: string, userId: string): Promise<boolean> {
+async function inDatabase(table: "clients" | "transactions" | "pipeline_deals" | "contact_tasks", id: string, userId: string): Promise<boolean> {
   const queue = useOfflineQueueStore.getState();
   if (!queue.isRowWaiting(id)) return true;
   await queue.processQueue();
@@ -843,6 +858,13 @@ async function inDatabase(table: "clients" | "transactions", id: string, userId:
   return !!data;
 }
 
+/** The same for a Checklist item, whose own writes don't ask who is signed in. */
+async function taskInDatabase(taskId: string): Promise<boolean> {
+  if (!useOfflineQueueStore.getState().isRowWaiting(taskId)) return true;
+  const user = await userForWrite();
+  return !!user && inDatabase("contact_tasks", taskId, user.id);
+}
+
 /** Longest a save waits for an answer before it is kept on the phone and sent later. */
 const WRITE_TIMEOUT_MS = 8_000;
 
@@ -853,10 +875,9 @@ const WRITE_TIMEOUT_MS = 8_000;
  * nothing twice. "waiting" is as good as saved: the form can close.
  */
 async function addRow(
-  kind: "addClient" | "addTransaction" | "addActivity" | "addReceipt",
-  table: "clients" | "transactions" | "contact_activities" | "receipt_expenses",
+  kind: QueuedAdd,
   build: (userId: string) => Record<string, unknown>,
-  { waitFor }: { waitFor?: string } = {},
+  { waitFor }: { waitFor?: string | null } = {},
 ): Promise<{ status: "saved" | "waiting"; userId: string } | { status: "refused"; error: { code?: string; message?: string } } | { status: "signed_out" }> {
   const { userId, offline } = await whoIsWriting();
   if (!userId) {
@@ -874,7 +895,7 @@ async function addRow(
   if (offline || (waitFor && queue.isClientWaiting(waitFor))) return keep();
   let error: { code?: string; message?: string } | null;
   try {
-    ({ error } = await withTimeout(insertOnce(supabase, table, row, userId), WRITE_TIMEOUT_MS));
+    ({ error } = await withTimeout(insertOnce(supabase, ADD_TABLE[kind], row, userId), WRITE_TIMEOUT_MS));
   } catch (err) {
     error = { message: err instanceof Error ? err.message : String(err) };
   }
@@ -984,6 +1005,15 @@ async function loadSchedule(userId: string, today: string): Promise<ScheduleItem
     ...(appointments.data ?? []).map((r) => ({ kind: "appointment" as const, client_id: (r.client_id as string | null) ?? null, date: String(r.appointment_date) })),
   ];
   return items.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** The schedule, with appointments not in the database yet put in their place. */
+function withAppointments(schedule: ScheduleItem[], listings: ListingAppointment[], today: string): ScheduleItem[] {
+  const last = addDaysISO(today, SCHEDULE_DAYS);
+  const added = listings
+    .filter((l) => l.appointment_date >= today && l.appointment_date <= last)
+    .map((l) => ({ kind: "appointment" as const, client_id: l.client_id, date: l.appointment_date }));
+  return added.length > 0 ? [...schedule, ...added].sort((a, b) => a.date.localeCompare(b.date)) : schedule;
 }
 
 /** How many trips are logged for `today`: a head count, no rows read. */
@@ -1100,6 +1130,8 @@ function saveCache(state: Partial<DataStore>) {
       JSON.stringify({
         transactions: state.transactions,
         pipeline: state.pipeline,
+        listings: state.listings,
+        referrals: state.referrals,
         clients: state.clients,
         clientRecords: state.clientRecords,
         tasks: state.tasks,
@@ -1250,7 +1282,6 @@ export const useDataStore = create<DataStore>((set, get) => {
     // A blank description goes as '' (NOT NULL column).
     const out = await addRow(
       "addActivity",
-      "contact_activities",
       (userId) => activityRow({ ...activity, id, user_id: userId }),
       { waitFor: activity.client_id },
     );
@@ -1299,6 +1330,8 @@ export const useDataStore = create<DataStore>((set, get) => {
   return {
     transactions: (cached.transactions as Transaction[]) ?? [],
     pipeline: (cached.pipeline as PipelineDeal[]) ?? [],
+    listings: (cached.listings as ListingAppointment[] | undefined) ?? [],
+    referrals: (cached.referrals as ReferralOpportunity[] | undefined) ?? [],
     clients: (cached.clients as Client[]) ?? [],
     clientRecords: (cached.clientRecords as ClientRecord[]) ?? [],
     tasks: (cached.tasks as ContactTask[]) ?? [],
@@ -1322,6 +1355,8 @@ export const useDataStore = create<DataStore>((set, get) => {
       set({
         transactions: (c.transactions as Transaction[]) ?? [],
         pipeline: (c.pipeline as PipelineDeal[]) ?? [],
+        listings: (c.listings as ListingAppointment[] | undefined) ?? [],
+        referrals: (c.referrals as ReferralOpportunity[] | undefined) ?? [],
         clients: (c.clients as Client[]) ?? [],
         clientRecords: (c.clientRecords as ClientRecord[]) ?? [],
         tasks: (c.tasks as ContactTask[]) ?? [],
@@ -1341,13 +1376,15 @@ export const useDataStore = create<DataStore>((set, get) => {
       type Loaded = {
         transactions?: Transaction[];
         pipeline?: PipelineDeal[];
+        listings?: ListingAppointment[];
+        referrals?: ReferralOpportunity[];
         clients?: Client[];
         clientRecords?: ClientRecord[];
         tasks?: ContactTask[];
         settings?: UserSettings | null;
       };
 
-      // One pass over the six reads. A read that errors is left out of
+      // One pass over the eight reads. A read that errors is left out of
       // `loaded` and named in `failed`: postgrest-js returns a network
       // failure as { error } instead of throwing, and writing its `[]` over
       // the store and the cache blanked the dashboard and wiped the offline
@@ -1365,7 +1402,7 @@ export const useDataStore = create<DataStore>((set, get) => {
 
         const currentYear = new Date().getFullYear();
 
-        const [txRes, pipeRes, clientRes, recordRes, taskRes, settingsRes] =
+        const [txRes, pipeRes, listingRes, referralRes, clientRes, recordRes, taskRes, settingsRes] =
           await withTimeout(
             Promise.all([
               supabase
@@ -1378,6 +1415,17 @@ export const useDataStore = create<DataStore>((set, get) => {
                 .from("pipeline_deals")
                 .select("*")
                 .eq("user_id", user.id)
+                .order("created_at", { ascending: false }),
+              supabase
+                .from("listing_appointments")
+                .select("*")
+                .eq("user_id", user.id)
+                .order("created_at", { ascending: false }),
+              supabase
+                .from("referral_opportunities")
+                .select("*")
+                .eq("user_id", user.id)
+                .eq("status", "open")
                 .order("created_at", { ascending: false }),
               // Every client, not the first 200: search and the briefing
               // fallback read this list (found 2026-10-14 at 186 clients).
@@ -1420,6 +1468,10 @@ export const useDataStore = create<DataStore>((set, get) => {
         // its transaction) and a lost one at 'lost' (canonical filter).
         if (pipeRes.error) failed.push("pipeline_deals");
         else loaded.pipeline = activePipelineDeals((pipeRes.data ?? []) as PipelineDeal[]);
+        if (listingRes.error) failed.push("listing_appointments");
+        else loaded.listings = ((listingRes.data ?? []) as ListingAppointment[]).filter((l) => !DONE_LISTING_STATUSES.includes(l.status));
+        if (referralRes.error) failed.push("referral_opportunities");
+        else loaded.referrals = (referralRes.data ?? []) as ReferralOpportunity[];
         if (clientRes.error) failed.push("clients");
         else loaded.clients = clientRes.data ?? [];
         if (recordRes.error) failed.push("client_records");
@@ -1433,7 +1485,10 @@ export const useDataStore = create<DataStore>((set, get) => {
         // What is still waiting on this phone stays on screen.
         const { queue } = useOfflineQueueStore.getState();
         if (loaded.transactions) loaded.transactions = withWaitingRows(loaded.transactions, queue, user.id, "addTransaction");
-        if (loaded.pipeline) loaded.pipeline = withWaitingStages(loaded.pipeline, queue, user.id);
+        if (loaded.pipeline) loaded.pipeline = withWaitingStages(withWaitingRows(loaded.pipeline, queue, user.id, "addBuyer"), queue, user.id);
+        if (loaded.listings) loaded.listings = withWaitingRows(loaded.listings, queue, user.id, "addListing");
+        if (loaded.referrals) loaded.referrals = withWaitingRows(loaded.referrals, queue, user.id, "addReferral");
+        if (loaded.tasks) loaded.tasks = withWaitingRows(loaded.tasks, queue, user.id, "addTask").sort(byDueDate);
         if (loaded.clients) loaded.clients = withWaitingClients(loaded.clients, queue, user.id);
         return { loaded, failed };
       };
@@ -1532,7 +1587,10 @@ export const useDataStore = create<DataStore>((set, get) => {
 
         // A part that failed keeps its last value, on screen and in the cache.
         const next: Partial<DataStore> = {};
-        if (schedule.status === "fulfilled") next.schedule = schedule.value;
+        if (schedule.status === "fulfilled") {
+          const waiting = withWaitingRows<ListingAppointment>([], useOfflineQueueStore.getState().queue, user.id, "addListing");
+          next.schedule = withAppointments(schedule.value, waiting, today);
+        }
         if (trips.status === "fulfilled") {
           next.tripsLoggedToday = trips.value;
           next._tripsDay = today;
@@ -1800,7 +1858,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       saveCache(get());
 
       // address, client_name and notes are NOT NULL: a blank one goes as ''.
-      const out = await addRow("addTransaction", "transactions", (userId) =>
+      const out = await addRow("addTransaction", (userId) =>
         transactionRow({ ...tx, id, user_id: userId }, { insert: true }));
       if (out.status === "waiting") return true; // on the phone; the queue sends it
       if (out.status !== "saved") {
@@ -1885,6 +1943,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       if (newStage === "closed") return false;
       const user = await userForWrite();
       if (!user) return false;
+      if (!(await inDatabase("pipeline_deals", dealId, user.id))) return false;
 
       // Optimistic update
       const prevPipeline = get().pipeline;
@@ -1930,6 +1989,67 @@ export const useDataStore = create<DataStore>((set, get) => {
       return true;
     }, false),
 
+    addPotentialDeal: (kind, fields) => withMutationGuard("addPotentialDeal", async () => {
+      const toast = useToastStore.getState();
+      const id = newRecordId();
+      const add = ({ listing_appointment: "addListing", buyer_prospect: "addBuyer", referral: "addReferral" } as const)[kind];
+      const list = ({ addListing: "listings", addBuyer: "pipeline", addReferral: "referrals" } as const)[add];
+      const row = { ...fields, ...NEW_POTENTIAL_DEAL[kind], id };
+      const { client_id, referrer_client_id } = fields as { client_id?: string | null; referrer_client_id?: string | null };
+
+      // On the Deals tab at once, under the id the row is saved with.
+      const put = (rows: { id: string }[]) => {
+        set({ [list]: rows } as unknown as Partial<DataStore>);
+        saveCache(get());
+      };
+      const shown = { ...row, created_at: new Date().toISOString() };
+      put([shown, ...get()[list]]);
+
+      const out = await addRow(
+        add,
+        (userId) => (add === "addBuyer" ? pipelineDealRow({ ...row, user_id: userId }) : { ...row, user_id: userId }),
+        { waitFor: client_id ?? referrer_client_id },
+      );
+      if (out.status === "waiting") {
+        if (kind === "listing_appointment") {
+          set({ schedule: withAppointments(get().schedule, [row as unknown as ListingAppointment], localISODate()) });
+          saveCache(get());
+        }
+        return true; // on the phone; the queue sends it
+      }
+      if (out.status !== "saved") {
+        put(get()[list].filter((r) => r.id !== id));
+        if (out.status === "refused") toast.show(`${tCommon("saves.potentialDealRefused")} ${writeErrorDetail(out.error)}.`, "error");
+        return false;
+      }
+      toast.show(tCommon("saves.potentialDealSaved"), "success");
+      void get().fetchAll();
+      return true;
+    }, false),
+
+    addTask: (task) => withMutationGuard("addTask", async () => {
+      const toast = useToastStore.getState();
+      const id = newRecordId();
+      const now = new Date().toISOString();
+      const row = contactTaskRow({ ...task, notes: null, id });
+      const put = (tasks: ContactTask[]) => {
+        set({ tasks, nextTask: tasks[0] ?? null });
+        saveCache(get());
+      };
+      put([...get().tasks, { ...row, user_id: "", completed_at: null, completed_via: null, created_at: now, updated_at: now }].sort(byDueDate));
+
+      const out = await addRow("addTask", (userId) => ({ ...row, user_id: userId }), { waitFor: task.client_id });
+      if (out.status === "waiting") return true; // on the phone; the queue sends it
+      if (out.status !== "saved") {
+        put(get().tasks.filter((t) => t.id !== id));
+        if (out.status === "refused") toast.show(`${tCommon("saves.taskRefused")} ${writeErrorDetail(out.error)}.`, "error");
+        return false;
+      }
+      toast.show(tCommon("saves.taskSaved"), "success");
+      void get().fetchAll(); // a refresh already running began before this row
+      return true;
+    }, false),
+
     closePipelineDeal: (deal, close) => withMutationGuard(`closeDeal_${deal.id}`, async () => {
       const toast = useToastStore.getState();
       // Two writes that must land together (the writer undoes the first if
@@ -1940,6 +2060,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       }
       const user = await userForWrite();
       if (!user) return false;
+      if (!(await inDatabase("pipeline_deals", deal.id, user.id))) return false;
 
       const closed = await recordPipelineDealClose(supabase, {
         userId: user.id,
@@ -1978,6 +2099,10 @@ export const useDataStore = create<DataStore>((set, get) => {
 
     markPipelineDealLost: (dealId, reason, notes) => withMutationGuard(`lostDeal_${dealId}`, async () => {
       const toast = useToastStore.getState();
+      if (useOfflineQueueStore.getState().isRowWaiting(dealId)) {
+        const user = await userForWrite();
+        if (!user || !(await inDatabase("pipeline_deals", dealId, user.id))) return false;
+      }
       // Web's Lost dialog (pipeline/components/lost-opportunity-dialog.tsx):
       // the same RPC sets stage 'lost', lost_reason and lost_at in one write.
       const { error } = await supabase.rpc("fn_mark_opportunity_lost", {
@@ -2005,6 +2130,7 @@ export const useDataStore = create<DataStore>((set, get) => {
 
     completeTaskWithContact: (task, method, note) => withMutationGuard(`task_${task.id}`, async () => {
       const toast = useToastStore.getState();
+      if (!(await taskInDatabase(task.id))) return false;
       const res = await completeWithContact(supabase, task, method, note);
       if (res.status === "failed") {
         toast.show("That didn't save. Try again.", "error");
@@ -2022,6 +2148,7 @@ export const useDataStore = create<DataStore>((set, get) => {
 
     rescheduleTaskAfterAttempt: (task, method, note) => withMutationGuard(`task_${task.id}`, async () => {
       const toast = useToastStore.getState();
+      if (!(await taskInDatabase(task.id))) return false;
       const res = await logAttemptAndReschedule(supabase, task, method, note);
       if (!res.ok) {
         toast.show("That didn't save. Try again.", "error");
@@ -2039,6 +2166,7 @@ export const useDataStore = create<DataStore>((set, get) => {
 
     markTaskDone: (task) => withMutationGuard(`task_${task.id}`, async () => {
       const toast = useToastStore.getState();
+      if (!(await taskInDatabase(task.id))) return false;
       const done = await markItemDone(supabase, task.id, "done");
       if (!done) {
         toast.show("That didn't save. Try again.", "error");
@@ -2065,6 +2193,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       const toast = useToastStore.getState();
       const user = await userForWrite();
       if (!user) return false;
+      if (!(await inDatabase("pipeline_deals", dealId, user.id))) return false;
 
       // Optimistic update \u2014 mirrors `updateClient` shape exactly.
       const prevPipeline = get().pipeline;
@@ -2202,7 +2331,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       saveCache(get());
 
       // name_search (NOT NULL, no default) follows name, as web's add does.
-      const out = await addRow("addClient", "clients", (userId) => clientRow({ ...merged, id, user_id: userId }));
+      const out = await addRow("addClient", (userId) => clientRow({ ...merged, id, user_id: userId }));
       if (out.status === "waiting") return true; // on the phone; the queue sends it
       if (out.status !== "saved") {
         set({ clients: get().clients.filter((c) => c.id !== id) });
@@ -2228,7 +2357,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       logActivity(activity, "Couldn't log the activity"), false),
 
     addReceipt: (receipt) => withMutationGuard("addReceipt", async () => {
-      const out = await addRow("addReceipt", "receipt_expenses", (userId) => ({ ...receipt, user_id: userId }));
+      const out = await addRow("addReceipt", (userId) => ({ ...receipt, user_id: userId }));
       if (out.status === "refused") {
         useToastStore.getState().show(`Couldn't save the receipt: ${writeErrorDetail(out.error)}`, "error");
       }
@@ -2393,6 +2522,18 @@ export const useDataStore = create<DataStore>((set, get) => {
       const { userId, offline } = await whoIsWriting();
       if (!userId) return false;
 
+      // What the phone has goes up first: a call just logged with no signal
+      // was hidden for the 7 seconds the read below takes to give up.
+      const show = (rows: ContactActivity[]) => set({
+        clientActivities: {
+          ...get().clientActivities,
+          [clientId]: withWaitingRows(
+            rows, useOfflineQueueStore.getState().queue, userId, "addActivity", (a) => a.client_id === clientId,
+          ),
+        },
+      });
+      show(get().clientActivities[clientId] ?? []);
+
       let read: ContactActivity[] | null = null;
       if (!offline) {
         try {
@@ -2414,17 +2555,9 @@ export const useDataStore = create<DataStore>((set, get) => {
         }
       }
 
-      set({
-        clientActivities: {
-          ...get().clientActivities,
-          [clientId]: withWaitingRows(
-            read ?? get().clientActivities[clientId] ?? [],
-            useOfflineQueueStore.getState().queue, userId, "addActivity", (a) => a.client_id === clientId,
-          ),
-        },
-        // Unread, it is asked for again the next time the profile opens.
-        ...(read ? { _clientActivitiesFetchedAt: { ...get()._clientActivitiesFetchedAt, [clientId]: Date.now() } } : {}),
-      });
+      show(read ?? get().clientActivities[clientId] ?? []);
+      // Unread, it is asked for again the next time the profile opens.
+      if (read) set({ _clientActivitiesFetchedAt: { ...get()._clientActivitiesFetchedAt, [clientId]: Date.now() } });
       return read !== null || lastFetchedAt !== undefined;
     },
 
@@ -2488,11 +2621,14 @@ export const useDataStore = create<DataStore>((set, get) => {
     },
 
     pipelineValue: () => {
-      return get().pipeline.reduce((sum, d) => sum + d.estimated_price, 0);
+      const { pipeline, listings, referrals } = get();
+      return pipeline.reduce((sum, d) => sum + d.estimated_price, 0)
+        + listings.reduce((sum, l) => sum + (l.estimated_list_price ?? 0), 0)
+        + referrals.reduce((sum, x) => sum + (x.estimated_price ?? 0), 0);
     },
 
     pipelineCount: () => {
-      return get().pipeline.length;
+      return get().pipeline.length + get().listings.length + get().referrals.length;
     },
 
     /**

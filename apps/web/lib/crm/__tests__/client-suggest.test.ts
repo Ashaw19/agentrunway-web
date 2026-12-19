@@ -158,7 +158,9 @@ describe("the Add Opportunity dialog", () => {
   });
 
   it("stores the picked name on a buyer prospect", () => {
-    expect(code).toMatch(/client_name:\s*bp\.client\.name\.trim\(\)/);
+    // core potentialDealFields writes client_name from it (core's potential-deal.test.ts)
+    expect(code).toMatch(/client:\s*bp\.client,/);
+    expect(code).toContain("potentialDealFields(tab,");
   });
 });
 

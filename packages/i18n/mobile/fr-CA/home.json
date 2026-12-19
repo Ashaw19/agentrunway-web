@@ -31,9 +31,9 @@
     "pipeline": "Pipeline",
     "clients": "Clients",
     "pending": "En attente",
-    "deals_one": "{{count}} transaction",
-    "deals_many": "{{count}} de transactions",
-    "deals_other": "{{count}} transactions",
+    "potentialDeals_one": "{{count}} transaction potentielle",
+    "potentialDeals_many": "{{count}} de transactions potentielles",
+    "potentialDeals_other": "{{count}} transactions potentielles",
     "needFollowUp_one": "{{count}} à relancer",
     "needFollowUp_many": "{{count}} à relancer",
     "needFollowUp_other": "{{count}} à relancer"

@@ -8,8 +8,9 @@
  * included, so a confirmation or an error was never seen (found 2026-12-18).
  */
 
-import React, { createContext, useCallback, useContext, useEffect, useRef } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -17,13 +18,14 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
   useWindowDimensions,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useColors, Space, Radius, Type } from "@/lib/theme";
-import { sheetMaxHeight } from "@/lib/sheet-height";
+import { scrollToShow, sheetMaxHeight } from "@/lib/sheet-height";
 import { confirmDiscard } from "@/lib/confirm-discard";
 import { tCommon } from "@/lib/say";
 import Toast from "@/components/Toast";
@@ -68,6 +70,37 @@ export function Sheet({ visible, onClose, onDismiss, title, dirty = false, maxHe
     else onClose();
   };
 
+  // The keyboard makes the sheet shorter: keep the field being typed in on screen.
+  const scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const offset = useRef(0);
+  const showField = () => {
+    const field = TextInput.State.currentlyFocusedInput();
+    const view = scroller.current?.getNativeScrollRef();
+    if (!field || !view) return;
+    view.measureInWindow((_vx, vy, _vw, vh) =>
+      field.measureInWindow((_x, y, _w, h) => {
+        const to = scrollToShow(offset.current, { y, height: h }, { y: vy, height: vh });
+        if (to !== null) scroller.current?.scrollTo({ y: to, animated: true });
+      }));
+  };
+  const showFieldNow = useRef(showField);
+  showFieldNow.current = showField;
+  const [typing, setTyping] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    // Measured once the keyboard has stopped moving: while it slides up, the
+    // sheet is still changing height.
+    const subs = [
+      Keyboard.addListener("keyboardWillShow", () => setTyping(true)),
+      Keyboard.addListener("keyboardDidShow", () => showFieldNow.current()),
+      Keyboard.addListener("keyboardWillHide", () => setTyping(false)),
+    ];
+    return () => {
+      subs.forEach((sub) => sub.remove());
+      setTyping(false);
+    };
+  }, [visible]);
+
   return (
     <Modal
       visible={visible}
@@ -79,7 +112,7 @@ export function Sheet({ visible, onClose, onDismiss, title, dirty = false, maxHe
     >
       <View style={[styles.backdrop, { backgroundColor: c.overlay }]}>
         {/* Tap backdrop to close */}
-        <Pressable style={styles.backdropPress} onPress={requestClose} />
+        <Pressable style={[styles.backdropPress, { minHeight: insets.top }]} onPress={requestClose} />
 
         <KeyboardAvoidingView
           behavior={Platform.OS === "ios" ? "padding" : "height"}
@@ -91,8 +124,10 @@ export function Sheet({ visible, onClose, onDismiss, title, dirty = false, maxHe
                 backgroundColor: c.bgElevated,
                 borderTopLeftRadius: Radius.xxl,
                 borderTopRightRadius: Radius.xxl,
-                paddingBottom: Math.max(insets.bottom, Space.xxxl),
+                // The keyboard covers the home bar, so no room is kept for it.
+                paddingBottom: typing ? Space.sm : Math.max(insets.bottom, Space.xxxl),
                 maxHeight: sheetMaxHeight(windowHeight, maxHeight),
+                flexShrink: 1,
               },
             ]}
           >
@@ -132,12 +167,18 @@ export function Sheet({ visible, onClose, onDismiss, title, dirty = false, maxHe
 
             {/* Content — scrollable to prevent overflow on smaller screens */}
             <ScrollView
+              ref={scroller}
+              onScroll={(e) => { offset.current = e.nativeEvent.contentOffset.y; }}
+              scrollEventThrottle={16}
               style={styles.content}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
               bounces={false}
             >
-              <ReportDirty.Provider value={report}>{children}</ReportDirty.Provider>
+              {/* Moving to another field with the keyboard already up. */}
+              <View onFocus={() => { if (Keyboard.isVisible()) showField(); }}>
+                <ReportDirty.Provider value={report}>{children}</ReportDirty.Provider>
+              </View>
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
@@ -155,7 +196,10 @@ const styles = StyleSheet.create({
   backdropPress: {
     flex: 1,
   },
+  // With the keyboard up a tall sheet gets shorter and scrolls. Without this it
+  // kept its height and went off the top, close button and all.
   kavWrapper: {
+    flexShrink: 1,
     justifyContent: "flex-end",
   },
   handleRow: {

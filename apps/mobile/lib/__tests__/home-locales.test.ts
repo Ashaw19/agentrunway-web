@@ -282,8 +282,8 @@ describe("no `_plural` key is left in a phone file", () => {
     expect(t("sync.pendingSync", { count: 2 })).toBe("2 changes pending sync");
     expect(t("briefing.itemCount", { count: 1 })).toBe("1 item");
     expect(t("briefing.itemCount", { count: 3 })).toBe("3 items");
-    expect(t("metrics.deals", { count: 1 })).toBe("1 deal");
-    expect(t("metrics.deals", { count: 4 })).toBe("4 deals");
+    expect(t("metrics.potentialDeals", { count: 1 })).toBe("1 potential deal");
+    expect(t("metrics.potentialDeals", { count: 4 })).toBe("4 potential deals");
     expect(t("metrics.needFollowUp", { count: 1 })).toBe("1 needs follow-up");
     expect(t("metrics.needFollowUp", { count: 2 })).toBe("2 need follow-up");
   });

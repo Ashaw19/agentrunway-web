@@ -154,6 +154,9 @@ const SAME_WRITE_FIELDS: Record<string, readonly string[]> = {
   receipt_expenses: ["total_amount", "expense_date", "category_key"],
   transactions: ["date", "address", "sale_price", "gci_override"],
   clients: ["name_search"],
+  pipeline_deals: ["client_id", "address"],
+  listing_appointments: ["property_address", "appointment_date"],
+  referral_opportunities: ["referred_person_name", "referral_date"],
 };
 
 /** Equal as the database returns them: numerics may come back as numbers or strings. */

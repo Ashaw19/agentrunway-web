@@ -2,10 +2,10 @@
  * Checklist — the open contact_tasks items, the same list as web's
  * /checklist, the client profile and Flight Crew.
  *
- * Mobile scope is "respond": tick an item off. A client item opens the
+ * Add a to-do (the form the "+" opens), or tick one off. A client item opens the
  * tick-off sheet (Save to their profile / Couldn't reach them / Just mark
- * done); a general item is done in one tap and can be undone here. Adding,
- * editing and deleting items stays on web. Grouping and day labels are core
+ * done); a general item is done in one tap and can be undone here. Editing
+ * and deleting items stays on web. Grouping and day labels are core
  * helpers (core/lib/checklist), so the phone and web agree on what is
  * overdue.
  */
@@ -19,12 +19,16 @@ import { groupOpenItems, dueLabel, overdueLabel } from "@agent-runway/core/lib/c
 import { localISODate } from "@agent-runway/core/lib/local-date";
 import { useDataStore, type ContactTask } from "@/stores/data-store";
 import { CompleteTaskSheet } from "@/components/CompleteTaskSheet";
+import { TaskSheet } from "@/components/add/TaskSheet";
+import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { useColors, Space, Radius, Type } from "@/lib/theme";
 
 export default function ChecklistScreen() {
   const c = useColors();
   const { t } = useTranslation("profile");
+  const { t: tCommon } = useTranslation("common");
+  const [adding, setAdding] = useState(false);
   const { tasks, clients, fetchAll, markTaskDone, reopenTask } = useDataStore();
   const [refreshing, setRefreshing] = useState(false);
   const [ticking, setTicking] = useState<ContactTask | null>(null);
@@ -75,6 +79,8 @@ export default function ChecklistScreen() {
       contentContainerStyle={{ padding: Space.xl, paddingBottom: 120, gap: Space.xl }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={c.primary} />}
     >
+      <Button variant="secondary" icon="add" label={tCommon("todo.title")} onPress={() => setAdding(true)} />
+
       {openCount === 0 && justDone.length === 0 && (
         <EmptyState
           icon="checkmark-done-outline"
@@ -155,6 +161,7 @@ export default function ChecklistScreen() {
         </View>
       )}
 
+      <TaskSheet visible={adding} onClose={() => setAdding(false)} />
       <CompleteTaskSheet
         task={ticking}
         clientName={clientName(ticking?.client_id ?? null)}

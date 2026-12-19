@@ -1729,7 +1729,7 @@ function ClientDetailSheet({
         <Text style={[Type.label, { color: c.textMuted, marginBottom: Space.md }]}>
           {t("detail.recentActivity")}
         </Text>
-        {activitiesLoading ? (
+        {activitiesLoading && activities.length === 0 ? (
           <View style={{ alignItems: "center", paddingVertical: Space.xl }}>
             <ActivityIndicator size="small" color={c.primary} />
           </View>

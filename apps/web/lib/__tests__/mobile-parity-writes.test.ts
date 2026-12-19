@@ -35,7 +35,7 @@ describe("the phone's writes go through core write-rows", () => {
     expect(queue).toContain('from "@agent-runway/core/lib/write-rows"');
     // Every add carries a row id and goes through insertOnce (2026-12-19), so
     // one sent again after a dropped connection is never saved twice.
-    expect(store).toMatch(/insertOnce\(supabase, table, row, userId\)/);
+    expect(store).toContain("insertOnce(supabase, ADD_TABLE[kind], row, userId)");
     expect(store).toContain("transactionRow({ ...tx, id, user_id: userId }, { insert: true })");
     expect(store).toContain("clientRow({ ...merged, id, user_id: userId })");
     expect(store).toContain("activityRow({ ...activity, id, user_id: userId })");
@@ -43,6 +43,10 @@ describe("the phone's writes go through core write-rows", () => {
     expect(queue).toContain("transactionRow({ ...mutation.payload, user_id: userId }, { insert: true })");
     expect(queue).toContain("clientRow({ ...mutation.payload, user_id: userId })");
     expect(queue).toContain("activityRow({ ...mutation.payload, user_id: userId })");
+    expect(store).toContain("pipelineDealRow({ ...row, user_id: userId })");
+    expect(store).toContain("contactTaskRow({ ...task, notes: null, id })");
+    expect(queue).toContain("pipelineDealRow({ ...mutation.payload, user_id: userId })");
+    expect(queue).toContain("contactTaskRow({ ...mutation.payload, user_id: userId })");
   });
 
   it("no save asks the server who is signed in: with no signal that answered nobody, and the save was lost", () => {

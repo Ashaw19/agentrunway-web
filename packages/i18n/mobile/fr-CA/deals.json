@@ -25,9 +25,9 @@
   },
   "pipeline": {
     "empty": {
-      "title": "Aucune transaction en pipeline",
-      "subtitle": "Ajoutez des transactions pour suivre vos commissions à venir",
-      "actionLabel": "Ajouter une transaction"
+      "title": "Aucune transaction potentielle",
+      "subtitle": "Ajoutez vos rendez-vous d'inscription, vos acheteurs et vos références pour les suivre ici.",
+      "actionLabel": "Ajouter une transaction potentielle"
     },
     "probability": "{{pct}} % de probabilité",
     "estimatedGci": "RBC estimé",
@@ -113,5 +113,45 @@
     "invalidCommission": "La commission doit être entre 0 et 50 %.",
     "invalidProbability": "La probabilité doit être entre 0 et 100 %.",
     "invalidDate": "Utilisez le format AAAA-MM-JJ."
+  },
+  "potential": {
+    "title": "Ajouter une transaction potentielle",
+    "kinds": {
+      "listing_appointment": "Rendez-vous d'inscription",
+      "buyer_prospect": "Acheteur",
+      "referral": "Référence"
+    },
+    "buyer": "Acheteur",
+    "seller": "Vendeur (facultatif)",
+    "clientPlaceholder": "Commencez à taper le nom d'un client",
+    "addressOptional": "Adresse (facultatif)",
+    "referredName": "Qui vous a été référé?",
+    "referrer": "Qui vous l'a référé? (facultatif)",
+    "referralType": "Cette personne veut",
+    "referralTypes": {
+      "buyer": "Acheter",
+      "seller": "Vendre",
+      "unknown": "À confirmer"
+    },
+    "appointmentDate": "Date du rendez-vous",
+    "referralDate": "Date de la référence",
+    "listPrice": "Prix d'inscription prévu",
+    "odds": "Probabilité de conclusion (%)",
+    "oddsRow": "Probabilité de conclusion",
+    "notes": "Remarques",
+    "checkTitle": "Pas encore enregistré",
+    "problems": {
+      "address_missing": "Entrez l'adresse de la propriété.",
+      "buyer_missing": "Choisissez l'acheteur parmi vos clients. Si la personne est nouvelle, ajoutez-la d'abord comme client.",
+      "client_not_picked": "Touchez le nom de l'acheteur dans la liste. S'il n'y est pas, ajoutez-le d'abord comme client.",
+      "seller_not_picked": "Touchez le nom du vendeur dans la liste, ou videz la case Vendeur.",
+      "referred_name_missing": "Entrez le nom de la personne qui vous a été référée.",
+      "price": "Entrez le prix en chiffres, jusqu'à 100 000 000 $.",
+      "commission": "La commission doit être comprise entre 0 et 25 %.",
+      "odds": "La probabilité doit être comprise entre 0 et 100 %."
+    },
+    "referredBy": "De la part de {{name}}",
+    "editOnWeb": "Pour modifier cette transaction potentielle ou la faire passer à l'étape suivante, ouvrez Pipeline sur le site Web.",
+    "referrerShort": "De la part de"
   }
 }

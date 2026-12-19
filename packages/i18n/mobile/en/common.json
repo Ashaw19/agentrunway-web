@@ -45,7 +45,9 @@
     "receipt": "Receipt",
     "trip": "Trip",
     "client": "Client",
-    "deal": "Deal"
+    "todo": "To-do",
+    "potential": "Potential deal",
+    "deal": "Closed or pending deal"
   },
   "money": {
     "expenses": "Expenses",
@@ -53,7 +55,7 @@
     "forecast": "Forecast"
   },
   "saves": {
-    "notSentYet": "This is still waiting to send. You can change it once it's been sent.",
+    "notSentYet": "This is saved on your phone but hasn't been sent yet. You can change it once it's sent.",
     "waiting": "Saved on your phone. It will send when you're back online.",
     "synced": "Everything saved on your phone has been sent.",
     "offline": "No connection, so nothing was saved. Try again when you're back online.",
@@ -68,13 +70,36 @@
     "refusedTitle": "Didn't go through",
     "tryAgain": "Try again",
     "letGo": "Discard",
+    "taskSaved": "Added to your Checklist",
+    "taskRefused": "Couldn't save the to-do:",
+    "potentialDealSaved": "Potential deal added",
+    "potentialDealRefused": "Couldn't save the potential deal:",
     "kind": {
       "addActivity": "Activity",
       "addClient": "New client",
       "addTransaction": "Deal",
       "addReceipt": "Receipt",
       "advanceStage": "Stage",
-      "captureWrite": "Voice note"
+      "captureWrite": "Voice note",
+      "addTask": "To-do",
+      "addBuyer": "Potential buyer",
+      "addListing": "Listing appointment",
+      "addReferral": "Referral"
+    }
+  },
+  "todo": {
+    "title": "Add a to-do",
+    "what": "What needs doing?",
+    "whatPlaceholder": "Order the sign",
+    "due": "Due",
+    "client": "Client (optional)",
+    "clientPlaceholder": "Start typing a name",
+    "clientTitle": "Pick the client",
+    "clientNotPicked": "Tap the client's name in the list, or clear the Client box.",
+    "priority": "Priority",
+    "priorities": {
+      "normal": "Normal",
+      "high": "High"
     }
   },
   "discard": {

@@ -5,6 +5,7 @@
  *   - Voice note: hold to talk, right in the sheet; the note is reviewed on
  *     its card before anything is saved (VoiceCaptureSheet)
  *   - Log a call or text: the quick-log form (QuickCaptureSheet)
+ *   - To-do, Potential deal: their forms (TaskSheet, PotentialDealSheet)
  *   - Receipt, Trip, Client, Deal: open that form or screen (ADD_TARGET)
  *
  * iOS shows one sheet at a time, so the next sheet or screen opens once the
@@ -16,7 +17,7 @@ import { Platform, Pressable, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
-import { Briefcase, Camera, Car, Phone, Plus, UserPlus } from "lucide-react-native";
+import { Briefcase, Camera, Car, ListChecks, Phone, Plus, TrendingUp, UserPlus } from "lucide-react-native";
 import type { CaptureProposal } from "@agent-runway/core/lib/capture/types";
 import { useColors, useTheme, shadows, Space, Radius, Type } from "@/lib/theme";
 import { useT } from "@/lib/useT";
@@ -24,7 +25,9 @@ import { ADD_TARGET, type AddAction } from "@/lib/app-nav";
 import { Sheet } from "@/components/ui/Sheet";
 import { VoiceCaptureButton } from "@/components/voice/VoiceCaptureButton";
 import { VoiceCaptureSheet } from "@/components/voice/VoiceCaptureSheet";
+import { PotentialDealSheet } from "./PotentialDealSheet";
 import { QuickCaptureSheet } from "./QuickCaptureSheet";
+import { TaskSheet } from "./TaskSheet";
 
 export const ADD_BUTTON_SIZE = 56;
 /** Above the tab bar (iOS 26's floating bar, plus its gap). */
@@ -38,12 +41,16 @@ export function addButtonClearance(bottomInset: number): number {
 /** The same, for a list inside a SafeAreaView (which already keeps the bottom inset). */
 export const ADD_CLEARANCE = addButtonClearance(0);
 
-type Next = { kind: "log" } | { kind: "voice"; proposal: CaptureProposal } | { kind: "go"; href: string } | null;
+/** The forms that open over this screen. */
+type Form = "log" | "todo" | "potential";
+type Next = { kind: Form } | { kind: "voice"; proposal: CaptureProposal } | { kind: "go"; href: string } | null;
 
 const TILES: { action: Exclude<AddAction, "voice" | "log">; Icon: typeof Phone }[] = [
   { action: "receipt", Icon: Camera },
   { action: "trip", Icon: Car },
   { action: "client", Icon: UserPlus },
+  { action: "todo", Icon: ListChecks },
+  { action: "potential", Icon: TrendingUp },
   { action: "deal", Icon: Briefcase },
 ];
 
@@ -59,12 +66,12 @@ export function AddButton({ onOpenChange }: { onOpenChange?: (open: boolean) => 
   const [next, setNext] = useState<Next>(null);
   /** A voice note is being recorded or read: the sheet stays until it's done. */
   const [voiceBusy, setVoiceBusy] = useState(false);
-  const [logOpen, setLogOpen] = useState(false);
+  const [form, setForm] = useState<Form | null>(null);
   const [proposal, setProposal] = useState<CaptureProposal | null>(null);
 
   useEffect(() => {
-    onOpenChange?.(menu || logOpen || !!proposal);
-  }, [menu, logOpen, proposal, onOpenChange]);
+    onOpenChange?.(menu || !!form || !!proposal);
+  }, [menu, form, proposal, onOpenChange]);
 
   const open = () => {
     try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); } catch {}
@@ -78,9 +85,9 @@ export function AddButton({ onOpenChange }: { onOpenChange?: (open: boolean) => 
 
   const run = useCallback((picked: Next) => {
     if (!picked) return;
-    if (picked.kind === "log") setLogOpen(true);
-    else if (picked.kind === "voice") setProposal(picked.proposal);
-    else router.push(picked.href as never);
+    if (picked.kind === "voice") setProposal(picked.proposal);
+    else if (picked.kind === "go") router.push(picked.href as never);
+    else setForm(picked.kind);
   }, [router]);
 
   const pick = (picked: Next) => {
@@ -90,7 +97,8 @@ export function AddButton({ onOpenChange }: { onOpenChange?: (open: boolean) => 
   };
 
   const choose = (action: Exclude<AddAction, "voice" | "log">) => {
-    if (!voiceBusy) pick({ kind: "go", href: ADD_TARGET[action] });
+    if (voiceBusy) return;
+    pick(action === "todo" || action === "potential" ? { kind: action } : { kind: "go", href: ADD_TARGET[action] });
   };
 
   // The Add sheet has gone (iOS): open what was picked.
@@ -151,8 +159,8 @@ export function AddButton({ onOpenChange }: { onOpenChange?: (open: boolean) => 
             </View>
             <Text style={{ ...Type.bodyBold, color: c.text }}>{t("add.log")}</Text>
           </Pressable>
-          {/* Two rows of two tiles. */}
-          {[TILES.slice(0, 2), TILES.slice(2, 4)].map((row) => (
+          {/* Two tiles to a row. */}
+          {[TILES.slice(0, 2), TILES.slice(2, 4), TILES.slice(4, 6)].map((row) => (
             <View key={row[0].action} style={{ flexDirection: "row", gap: Space.sm }}>
               {row.map(({ action, Icon }) => (
                 <Pressable
@@ -184,7 +192,9 @@ export function AddButton({ onOpenChange }: { onOpenChange?: (open: boolean) => 
         </View>
       </Sheet>
 
-      <QuickCaptureSheet visible={logOpen} onClose={() => setLogOpen(false)} />
+      <QuickCaptureSheet visible={form === "log"} onClose={() => setForm(null)} />
+      <TaskSheet visible={form === "todo"} onClose={() => setForm(null)} />
+      <PotentialDealSheet visible={form === "potential"} onClose={() => setForm(null)} />
       <VoiceCaptureSheet proposal={proposal} onClose={() => setProposal(null)} />
     </>
   );

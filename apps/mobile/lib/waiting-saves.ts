@@ -21,7 +21,7 @@ export function withWaitingRows<T extends Row>(
   rows: T[],
   queue: WaitingSave[],
   userId: string,
-  type: "addClient" | "addTransaction" | "addActivity" | "addReceipt",
+  type: "addClient" | "addTransaction" | "addActivity" | "addReceipt" | "addTask" | "addBuyer" | "addListing" | "addReferral",
   keep: (payload: any) => boolean = () => true,
 ): T[] {
   const read = new Set(rows.map((r) => r.id));
