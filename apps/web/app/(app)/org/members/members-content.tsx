@@ -100,7 +100,8 @@ export function MembersContent({
     } else {
       toast.success(`Invited ${emails.length} member${emails.length > 1 ? "s" : ""}`);
       setInviteEmail("");
-      if (data) setInvitations((prev) => [...data, ...prev]);
+      // Inviting someone again reuses their row with a new link, so drop the old entry.
+      if (data) setInvitations((prev) => [...data, ...prev.filter((p) => !data.some((d) => d.id === p.id))]);
     }
     setSending(false);
   }

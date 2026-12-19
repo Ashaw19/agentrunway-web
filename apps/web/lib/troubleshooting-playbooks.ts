@@ -1896,11 +1896,11 @@ Generates coaching insights from aggregate data:
 
 **"Member not showing up"**
 1. Check /org/members for pending invitations — they may not have accepted yet
-2. Invite tokens expire after 30 days — re-invite if expired
+2. Invitations expire after 14 days — inviting the same email again sends a new link, and the old one stops working
 3. The invited person must create an Agent Runway account first (or log in) before accepting
 
 **"Invite link not working"**
-- Token may have expired (30-day limit)
+- The invitation may have expired (14 days), or a newer one was sent: only the latest link works
 - Member may need to log in first — the invite page redirects to /login with a return URL
 - Re-send the invite from /org/members
 

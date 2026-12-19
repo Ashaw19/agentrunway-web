@@ -5,9 +5,8 @@
  * performance to team averages. These insights reference the team leader
  * by first name and suggest coaching conversations.
  *
- * Example output:
- *   "Others on your team are spending 12% less quarterly on marketing —
- *    consider discussing your marketing budget with Erin"
+ * Each message claims only what was compared: an agent against an average, or
+ * against their own goal. Never a rank, and never a cause.
  */
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -34,6 +33,11 @@ export interface TeamComparativeInput {
     avg_expense_ratio: number | null;
     avg_ytd_touchpoints: number;
     member_count: number;
+    /**
+     * True when these are the rounded averages of the OTHER members
+     * (fn_org_team_averages), which is all a non-leader can see.
+     */
+    others_rounded?: boolean;
   };
   /** Team leader's first name — used in suggestions */
   leaderFirstName: string;
@@ -67,22 +71,23 @@ export function generateTeamComparativeInsights(
 ): TeamComparativeInsight[] {
   const { agent, team, leaderFirstName, seasonalFraction } = input;
   const insights: TeamComparativeInsight[] = [];
+  const average = team.others_rounded ? "your teammates' average" : "the team average";
 
   // ── 1. Pace comparison ────────────────────────────────────────────────
   if (agent.goal_gci && agent.goal_gci > 0 && seasonalFraction > 0) {
     const expectedGci = agent.goal_gci * seasonalFraction;
     const agentPace = agent.ytd_gci / expectedGci;
     // Note: team goal data (avg_goal_gci) is not available in the input,
-    // so we cannot compute a meaningful team pace. We only flag agents
-    // who are significantly behind their own goal pace.
+    // so we cannot compute a meaningful team pace. These two compare the
+    // agent with their OWN goal, and must not claim anything about the team.
 
     if (agentPace < 0.75) {
       insights.push({
         id: "pace_behind_team",
         category: "pace",
         severity: "warning",
-        title: "Behind team pace",
-        message: `You're at ${Math.round(agentPace * 100)}% of your goal pace. Consider reviewing your pipeline strategy with ${leaderFirstName}.`,
+        title: "Behind your goal pace",
+        message: `Your income so far is ${Math.round(agentPace * 100)}% of what your own goal needs by now. Consider going over your potential deals with ${leaderFirstName}.`,
         priority: 90,
       });
     } else if (agentPace >= 1.25) {
@@ -90,8 +95,8 @@ export function generateTeamComparativeInsights(
         id: "pace_ahead",
         category: "pace",
         severity: "praise",
-        title: "Leading the pack",
-        message: `You're ${Math.round((agentPace - 1) * 100)}% ahead of pace — one of the strongest performances on the team. Keep it up.`,
+        title: "Ahead of your goal pace",
+        message: `Your income so far is ${Math.round((agentPace - 1) * 100)}% above what your own goal needs by now.`,
         priority: 50,
       });
     }
@@ -110,7 +115,7 @@ export function generateTeamComparativeInsights(
         category: "pipeline",
         severity: "warning",
         title: "Pipeline is light",
-        message: `Your pipeline has ${agent.pipeline_count} deal${agent.pipeline_count !== 1 ? "s" : ""} — the team averages ${Math.round(team.avg_pipeline_count)}. Building more pipeline could help secure your year. Worth discussing lead sources with ${leaderFirstName}.`,
+        message: `You have ${agent.pipeline_count} potential deal${agent.pipeline_count !== 1 ? "s" : ""}. ${average[0].toUpperCase()}${average.slice(1)} is ${Math.round(team.avg_pipeline_count * 2) / 2}. Consider talking about lead sources with ${leaderFirstName}.`,
         priority: 85,
       });
     } else if (agentPipelineRatio > 2.0) {
@@ -118,15 +123,16 @@ export function generateTeamComparativeInsights(
         id: "pipeline_strong",
         category: "pipeline",
         severity: "praise",
-        title: "Pipeline depth",
-        message: `Your pipeline is ${Math.round(agentPipelineRatio)}x the team average — you're well-positioned for the coming months.`,
+        title: "More potential deals than average",
+        message: `You have ${agent.pipeline_count} potential deals. That's more than twice ${average}.`,
         priority: 40,
       });
     }
   }
 
   // ── 3. Deal size comparison ───────────────────────────────────────────
-  if (agent.deal_count > 0 && team.avg_deal_count > 0) {
+  // Not from rounded averages: one divided by the other can be off by half.
+  if (!team.others_rounded && agent.deal_count > 0 && team.avg_deal_count > 0) {
     const agentAvgDeal = agent.ytd_gci / agent.deal_count;
     const teamAvgDeal = team.avg_ytd_gci / team.avg_deal_count;
 
@@ -138,7 +144,7 @@ export function generateTeamComparativeInsights(
           id: "deal_size_low",
           category: "deal_size",
           severity: "info",
-          title: "Smaller average deals",
+          title: "Lower commission per deal",
           message: `Your average deal GCI is $${Math.round(agentAvgDeal).toLocaleString()} vs the team average of $${Math.round(teamAvgDeal).toLocaleString()}. Consider whether targeting higher-value listings could boost your earnings — ${leaderFirstName} might have insights on market positioning.`,
           priority: 60,
         });
@@ -147,8 +153,8 @@ export function generateTeamComparativeInsights(
           id: "deal_size_high",
           category: "deal_size",
           severity: "praise",
-          title: "Premium market positioning",
-          message: `Your average deal GCI is ${Math.round((ratio - 1) * 100)}% higher than the team average. Strong market positioning.`,
+          title: "Higher commission per deal",
+          message: `Your average deal GCI is ${Math.round((ratio - 1) * 100)}% higher than the team average.`,
           priority: 35,
         });
       }
@@ -165,7 +171,7 @@ export function generateTeamComparativeInsights(
         category: "activity",
         severity: "warning",
         title: "Low client engagement",
-        message: `You've logged ${agent.ytd_touchpoints} client touchpoints YTD — the team averages ${Math.round(team.avg_ytd_touchpoints)}. Consistent outreach correlates with higher production. Consider reviewing your contact strategy with ${leaderFirstName}.`,
+        message: `You've logged ${agent.ytd_touchpoints} client touchpoints this year. ${average[0].toUpperCase()}${average.slice(1)} is ${Math.round(team.avg_ytd_touchpoints)}. Consider reviewing your contact strategy with ${leaderFirstName}.`,
         priority: 75,
       });
     } else if (ratio > 2.0) {
@@ -173,8 +179,8 @@ export function generateTeamComparativeInsights(
         id: "activity_high",
         category: "activity",
         severity: "praise",
-        title: "Client engagement leader",
-        message: `Your client touchpoints are ${Math.round(ratio)}x the team average. Your outreach consistency is a competitive advantage.`,
+        title: "Above average client contact",
+        message: `You've logged ${agent.ytd_touchpoints} client touchpoints this year. That's more than twice ${average}.`,
         priority: 30,
       });
     }
@@ -197,7 +203,7 @@ export function generateTeamComparativeInsights(
         category: "expense",
         severity: "info",
         title: "Higher expense ratio",
-        message: `Others on your team are spending ${Math.round(Math.abs(diff))}% less relative to GCI. Consider discussing your expense strategy with ${leaderFirstName} — there may be cost-saving opportunities.`,
+        message: `Your expense ratio is ${Math.round(diff)}% higher than ${average}. Consider discussing your expense strategy with ${leaderFirstName} — there may be cost-saving opportunities.`,
         priority: 55,
       });
     } else if (diff < -20) {
@@ -206,7 +212,7 @@ export function generateTeamComparativeInsights(
         category: "expense",
         severity: "praise",
         title: "Efficient operations",
-        message: `Your expense ratio is ${Math.round(Math.abs(diff))}% lower than the team average. You're running a lean operation.`,
+        message: `Your expense ratio is ${Math.round(Math.abs(diff))}% lower than ${average}.`,
         priority: 25,
       });
     }

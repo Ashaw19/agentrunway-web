@@ -1,5 +1,6 @@
 "use server";
 
+import { randomBytes } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { resend, FROM_ADDRESS } from "@/lib/resend";
@@ -75,6 +76,12 @@ async function verifyAdminRole(
   };
 }
 
+/**
+ * Writes the team's audit log with the service role: no signed-in user can
+ * write to it (00219), so an entry is only ever what the server saw happen.
+ * Call it only after checking the caller and after the action succeeded. A
+ * failed write is reported, and doesn't undo the action.
+ */
 async function logAudit(
   orgId: string,
   actorId: string,
@@ -82,14 +89,36 @@ async function logAudit(
   targetUserId?: string | null,
   metadata?: Record<string, unknown>,
 ): Promise<void> {
-  const supabase = await createClient();
-  await supabase.from("security_audit_log").insert({
-    org_id: orgId,
-    actor_id: actorId,
-    action,
-    target_user_id: targetUserId ?? null,
-    metadata: metadata ?? {},
-  });
+  try {
+    const { error } = await createAdminClient().from("security_audit_log").insert({
+      org_id: orgId,
+      actor_id: actorId,
+      action,
+      target_user_id: targetUserId ?? null,
+      metadata: metadata ?? {},
+    });
+    if (error) log.error({ err: error, orgId, action }, "[org-actions] Failed to write the audit log");
+  } catch (err) {
+    log.error({ err, orgId, action }, "[org-actions] Failed to write the audit log");
+  }
+}
+
+/** Matches the column default on organization_invitations.expires_at. */
+const INVITATION_DAYS = 14;
+
+/** The emails in the list that already belong to an active or invited member. */
+async function emailsAlreadyOnTeam(orgId: string, emails: string[]): Promise<string[]> {
+  const admin = createAdminClient();
+  const { data: current } = await admin
+    .from("organization_members")
+    .select("user_id")
+    .eq("org_id", orgId)
+    .in("status", ["active", "pending", "suspended"]);
+  const users = await Promise.all(
+    (current ?? []).map((m: { user_id: string }) => admin.auth.admin.getUserById(m.user_id)),
+  );
+  const taken = new Set(users.map((u) => u.data?.user?.email?.toLowerCase()).filter(Boolean));
+  return emails.filter((e) => taken.has(e));
 }
 
 // ── 1. Create Organization ────────────────────────────────────────────────
@@ -135,8 +164,11 @@ export async function createOrganization(
     };
   }
 
-  // Create the organization
-  const { data: org, error: orgError } = await supabase
+  // Create the organization. On the server's connection: a signed-in user can't
+  // insert an organization (00219), which is what keeps plan, seats and the
+  // beta flag at their defaults. The owner is the checked caller.
+  const admin = createAdminClient();
+  const { data: org, error: orgError } = await admin
     .from("organizations")
     .insert({
       name,
@@ -144,7 +176,7 @@ export async function createOrganization(
       type,
       owner_id: userId,
     })
-    .select()
+    .select(ORG_PUBLIC_COLUMNS)
     .single();
 
   if (orgError || !org) {
@@ -155,7 +187,7 @@ export async function createOrganization(
   }
 
   // Create owner membership
-  await supabase.from("organization_members").insert({
+  const { error: ownerError } = await admin.from("organization_members").insert({
     org_id: org.id,
     user_id: userId,
     role: "owner" as OrgMemberRole,
@@ -166,6 +198,15 @@ export async function createOrganization(
     joined_at: new Date().toISOString(),
   });
 
+  if (ownerError) {
+    // An organization with no owner can't be opened by anyone and would hold
+    // on to its slug, so take back the row just created.
+    log.error({ err: ownerError, orgId: org.id }, "[org-actions] Failed to add the owner to a new organization");
+    const { error: undoError } = await admin.from("organizations").delete().eq("id", org.id).eq("owner_id", userId);
+    if (undoError) log.error({ err: undoError, orgId: org.id }, "[org-actions] Failed to take back an organization with no owner");
+    return { data: null, error: "Failed to create organization" };
+  }
+
   // Audit log
   await logAudit(org.id, userId, "settings_changed", null, {
     detail: "Organization created",
@@ -173,7 +214,7 @@ export async function createOrganization(
     type,
   });
 
-  return { data: org as Organization, error: null };
+  return { data: org as unknown as Organization, error: null };
 }
 
 // ── 2. Invite Members ─────────────────────────────────────────────────────
@@ -194,10 +235,16 @@ export async function inviteMembers(
     return { data: null, error: "Cannot invite someone as owner" };
   }
 
+  const addresses = [...new Set(emails.map((email) => email.toLowerCase().trim()))];
+  const onTeam = await emailsAlreadyOnTeam(orgId, addresses);
+  if (onTeam.length > 0) {
+    return { data: null, error: `Already on the team: ${onTeam.join(", ")}. No invitations were sent.` };
+  }
+
   const supabase = await createClient();
 
   // Check seat limit (count both active members AND outstanding invitations)
-  const [{ count: memberCount }, { count: pendingInviteCount }] = await Promise.all([
+  const [{ count: memberCount }, { data: openInvites }] = await Promise.all([
     supabase
       .from("organization_members")
       .select("*", { count: "exact", head: true })
@@ -205,7 +252,7 @@ export async function inviteMembers(
       .in("status", ["active", "pending"]),
     supabase
       .from("organization_invitations")
-      .select("*", { count: "exact", head: true })
+      .select("email")
       .eq("org_id", orgId)
       .is("accepted_at", null)
       .gt("expires_at", new Date().toISOString()),
@@ -217,20 +264,30 @@ export async function inviteMembers(
     .eq("id", orgId)
     .single();
 
-  const totalUsed = (memberCount ?? 0) + (pendingInviteCount ?? 0);
-  if (org && totalUsed + emails.length > org.max_seats) {
+  // An open invitation being sent again is in `addresses`, so don't count it twice.
+  const otherInvites = (openInvites ?? []).filter((i: { email: string }) => !addresses.includes(i.email));
+  const totalUsed = (memberCount ?? 0) + otherInvites.length;
+  if (org && totalUsed + addresses.length > org.max_seats) {
     return {
       data: null,
       error: `This would exceed the ${org.max_seats} seat limit. ${totalUsed} seats currently used (including pending invitations).`,
     };
   }
 
-  // Create invitations (upsert to handle re-invites)
-  const invitations = emails.map((email) => ({
+  // Create invitations. There is one row per email, so inviting someone again
+  // (expired, or removed from the team) reopens theirs with a new link and a
+  // new expiry. Any earlier link stops working.
+  const expiresAt = new Date(Date.now() + INVITATION_DAYS * 86_400_000).toISOString();
+  const invitations = addresses.map((email) => ({
     org_id: orgId,
-    email: email.toLowerCase().trim(),
+    email,
     role,
     invited_by: userId,
+    token: randomBytes(32).toString("hex"),
+    expires_at: expiresAt,
+    accepted_at: null,
+    // When it was last sent. acceptInvitation compares it with when someone left.
+    created_at: new Date().toISOString(),
   }));
 
   const { data: created, error } = await supabase
@@ -241,11 +298,8 @@ export async function inviteMembers(
   if (error) return { data: null, error: error.message };
 
   // Audit each invitation
-  for (const email of emails) {
-    await logAudit(orgId, userId, "member_invited", null, {
-      email: email.toLowerCase().trim(),
-      role,
-    });
+  for (const email of addresses) {
+    await logAudit(orgId, userId, "member_invited", null, { email, role });
   }
 
   // Send invitation emails (fire-and-forget, non-fatal)
@@ -339,6 +393,25 @@ export async function acceptInvitation(
     return { data: null, error: "This invitation was sent to a different email address" };
   }
 
+  // Nobody joins on an invitation they wrote themselves. Without this, a leader
+  // could invite their own email, be removed, and let themselves back in.
+  if (invitation.invited_by === userId) {
+    return { data: null, error: "You can't accept an invitation you sent yourself. Ask another team leader to invite you." };
+  }
+
+  // An invitation is only as good as its sender: once they no longer lead the
+  // team, their unaccepted invitations stop working.
+  const { data: inviter } = await admin
+    .from("organization_members")
+    .select("role")
+    .eq("org_id", invitation.org_id)
+    .eq("user_id", invitation.invited_by)
+    .eq("status", "active")
+    .maybeSingle();
+  if (!isOrgLeader(inviter?.role)) {
+    return { data: null, error: "The person who sent this invitation no longer leads the team. Ask a team leader to send you a new one." };
+  }
+
   // Check multi-org limit: 1 brokerage + 1 team max
   const { data: existingMemberships } = await admin
     .from("organization_members")
@@ -359,18 +432,48 @@ export async function acceptInvitation(
     };
   }
 
-  // Create membership (pending until consent is granted)
-  const { data: member, error: memberError } = await admin
+  // Create membership (pending until consent is granted). Someone who left or
+  // was removed still has their old row, so it is reopened as a new invitee's:
+  // the invited role, Basic Sharing, and no consent until they give it again.
+  // Only an invitation sent since then counts: an older link still lying around
+  // can't undo a removal.
+  const { data: previous, error: previousError } = await admin
     .from("organization_members")
-    .insert({
-      org_id: invitation.org_id,
-      user_id: userId,
-      role: invitation.role,
-      status: "pending",
-      data_sharing_tier: "tier1" as DataSharingTier,
-    })
-    .select()
-    .single();
+    .select("status, updated_at")
+    .eq("org_id", invitation.org_id)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (previousError) return { data: null, error: previousError.message };
+  if (previous?.status === "departed" && Date.parse(invitation.created_at) < Date.parse(previous.updated_at)) {
+    return { data: null, error: "This invitation is from before you left the team. Ask a team leader to send you a new one." };
+  }
+
+  const joining = {
+    role: invitation.role,
+    status: "pending" as const,
+    data_sharing_tier: "tier1" as DataSharingTier,
+  };
+  const { data: rejoined, error: rejoinError } = previous?.status === "departed"
+    ? await admin
+        .from("organization_members")
+        .update({ ...joining, consent_granted_at: null, consent_version: null, joined_at: null })
+        .eq("org_id", invitation.org_id)
+        .eq("user_id", userId)
+        .eq("status", "departed")
+        // Still the row whose date was checked above.
+        .eq("updated_at", previous.updated_at)
+        .select()
+        .maybeSingle()
+    : { data: null, error: null };
+  if (rejoinError) return { data: null, error: rejoinError.message };
+
+  const { data: member, error: memberError } = rejoined
+    ? { data: rejoined, error: null }
+    : await admin
+        .from("organization_members")
+        .insert({ org_id: invitation.org_id, user_id: userId, ...joining })
+        .select()
+        .single();
 
   if (memberError) {
     if (memberError.code === "23505") {
@@ -385,12 +488,10 @@ export async function acceptInvitation(
     .update({ accepted_at: new Date().toISOString() })
     .eq("id", invitation.id);
 
-  // Audit log (use admin client since user may not have RLS access yet)
-  await admin.from("security_audit_log").insert({
-    org_id: invitation.org_id,
-    actor_id: userId,
-    action: "member_joined",
-    metadata: { email: invitation.email, role: invitation.role },
+  await logAudit(invitation.org_id, userId, "member_joined", null, {
+    email: invitation.email,
+    role: invitation.role,
+    ...(rejoined ? { rejoined: true } : {}),
   });
 
   // Sync Stripe seat count (fire-and-forget, non-fatal)
@@ -513,20 +614,25 @@ export async function removeMember(
     .select("role")
     .eq("org_id", orgId)
     .eq("user_id", targetUserId)
-    .single();
+    .neq("status", "departed")
+    .maybeSingle();
 
-  if (targetMember?.role === "owner") {
+  if (!targetMember) return { data: null, error: "Not a member of this organization" };
+  if (targetMember.role === "owner") {
     return { data: null, error: "Cannot remove the organization owner" };
   }
 
   // Set status to departed (soft delete — keeps audit trail)
-  const { error } = await supabase
+  const { data: removed, error } = await supabase
     .from("organization_members")
     .update({ status: "departed" as const })
     .eq("org_id", orgId)
-    .eq("user_id", targetUserId);
+    .eq("user_id", targetUserId)
+    .neq("status", "departed")
+    .select("user_id")
+    .maybeSingle();
 
-  if (error) return { data: null, error: error.message };
+  if (error || !removed) return { data: null, error: error?.message ?? "Failed to remove this member" };
 
   await logAudit(orgId, userId, "member_removed", targetUserId);
 
@@ -599,7 +705,11 @@ export async function updateConsent(
     .eq("user_id", userId)
     .maybeSingle();
 
-  const becomingActive = current?.status === "pending";
+  if (current?.status !== "pending" && current?.status !== "active") {
+    return { data: null, error: "Not a member of this organization" };
+  }
+
+  const becomingActive = current.status === "pending";
   if (becomingActive) {
     updates.status = "active";
     updates.joined_at = new Date().toISOString();
@@ -610,6 +720,7 @@ export async function updateConsent(
     .update(updates)
     .eq("org_id", orgId)
     .eq("user_id", userId)
+    .eq("status", current.status)
     .select()
     .single();
 
@@ -733,7 +844,8 @@ export async function leaveOrganization(
     .select("role")
     .eq("org_id", orgId)
     .eq("user_id", userId)
-    .single();
+    .neq("status", "departed")
+    .maybeSingle();
 
   if (!membership) return { data: null, error: "Not a member of this organization" };
   if (membership.role === "owner") {
@@ -741,22 +853,18 @@ export async function leaveOrganization(
   }
 
   // Set status to departed
-  const { error } = await supabase
+  const { data: left, error } = await supabase
     .from("organization_members")
     .update({ status: "departed" as const })
     .eq("org_id", orgId)
-    .eq("user_id", userId);
+    .eq("user_id", userId)
+    .neq("status", "departed")
+    .select("user_id")
+    .maybeSingle();
 
-  if (error) return { data: null, error: error.message };
+  if (error || !left) return { data: null, error: error?.message ?? "Failed to leave this organization" };
 
-  // Server-side: they are no longer an active member, so their own session
-  // can't write to the team's audit log any more.
-  await createAdminClient().from("security_audit_log").insert({
-    org_id: orgId,
-    actor_id: userId,
-    action: "member_departed",
-    target_user_id: userId,
-  });
+  await logAudit(orgId, userId, "member_departed", userId);
 
   // Sync Stripe seat count (fire-and-forget, non-fatal)
   void syncOrgSeats(orgId);
