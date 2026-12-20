@@ -355,5 +355,143 @@
       "not_found": "Personne ou transaction introuvable.",
       "failed": "Ce n'est pas enregistré. Réessayez."
     }
+  },
+  "offers": {
+    "title": "OFFRES",
+    "logOffer": "Noter une offre",
+    "logShowing": "Noter une visite",
+    "seeAll": "Tout voir ({{n}} de plus)",
+    "showFewer": "Voir moins",
+    "none": "Aucune offre notée pour l'instant.",
+    "loadFailed": "Impossible de charger les offres. Rouvrez ce profil quand vous serez de nouveau en ligne.",
+    "fellThroughBadge": "Tombée à l'eau",
+    "noCivicNumber": "Cette adresse n'a pas de numéro civique. Ajoutez-le (par exemple 12, rue King) pour que cette propriété puisse être retrouvée plus tard.",
+    "offline": "Pas de connexion. Votre offre est toujours ici; réessayez quand vous serez de nouveau en ligne.",
+    "showingOffline": "Pas de connexion. Votre visite est toujours ici; réessayez quand vous serez de nouveau en ligne.",
+    "changeOffline": "Pas de connexion, donc rien n'a changé. Réessayez quand vous serez de nouveau en ligne.",
+    "signedOut": "Vous avez été déconnecté. Reconnectez-vous, puis enregistrez.",
+    "saved": "Offre enregistrée.",
+    "savedWithStage": "Offre enregistrée. La transaction potentielle est passée à l'étape {{stage}}.",
+    "stages": {
+      "offer": "Offre",
+      "conditional": "Conditionnelle",
+      "firm": "Ferme"
+    },
+    "sides": {
+      "buyer": "Mon acheteur",
+      "listing": "Mon inscription"
+    },
+    "sideLong": {
+      "buyer": "Offre pour mon acheteur",
+      "listing": "Offre sur mon inscription"
+    },
+    "results": {
+      "pending": "En attente",
+      "countered": "Contre-offre",
+      "accepted": "Acceptée",
+      "lost": "Perdue",
+      "withdrawn": "Retirée"
+    },
+    "lostReasons": {
+      "price": "Prix",
+      "terms": "Modalités (dates, dépôt, inclusions)",
+      "conditions": "Conditions",
+      "competing_offer": "Une autre offre avec moins de conditions",
+      "seller_declined": "Le vendeur l'a refusée",
+      "other": "Autre"
+    },
+    "interests": {
+      "none": "Pas intéressé",
+      "some": "Un peu intéressé",
+      "strong": "Très intéressé"
+    },
+    "conditions": {
+      "inspection": "Inspection de la maison",
+      "financing": "Financement",
+      "insurance": "Assurance",
+      "appraisal": "Évaluation",
+      "water": "Analyse de l'eau",
+      "septic": "Inspection de la fosse septique",
+      "wett": "Inspection WETT",
+      "radon": "Test de radon",
+      "condo_documents": "Documents du condo",
+      "survey": "Certificat de localisation",
+      "lawyer_review": "Révision par l'avocat",
+      "sale_of_buyer_property": "Vente de la propriété de l'acheteur",
+      "other": "Autre condition"
+    },
+    "form": {
+      "title": "Noter une offre",
+      "side": "À qui est l'offre",
+      "address": "Adresse de la propriété",
+      "addressPlaceholder": "12, rue King, Saint John",
+      "listPrice": "Prix demandé",
+      "offerPrice": "Prix offert",
+      "pricePlaceholder": "450000",
+      "escalationCap": "Plafond d'escalade (facultatif)",
+      "offerDate": "Date de l'offre",
+      "competingOffers": "Autres offres sur la propriété (facultatif)",
+      "conditions": "Conditions",
+      "result": "Résultat",
+      "lostReason": "Pourquoi elle a été perdue (facultatif)",
+      "winningPrice": "Prix gagnant (facultatif)",
+      "notes": "Remarques",
+      "save": "Enregistrer l'offre",
+      "saving": "Enregistrement...",
+      "cancel": "Annuler"
+    },
+    "detail": {
+      "title": "Offre",
+      "result": "Résultat",
+      "listPrice": "Demandé {{amount}}",
+      "escalation": "Jusqu'à {{amount}}",
+      "others": "Autres offres : {{n}}",
+      "noConditions": "Aucune condition",
+      "winning": "Prix gagnant {{amount}}",
+      "fellThrough": "Tombée à l'eau",
+      "fellThroughHelp": "Seule une offre acceptée peut tomber à l'eau.",
+      "fellThroughOn": "Jour où elle est tombée à l'eau",
+      "fellThroughCondition": "Condition qui l'a fait tomber",
+      "fellThroughLine": "Tombée à l'eau le {{date}} : {{condition}}",
+      "save": "Enregistrer les changements",
+      "saving": "Enregistrement...",
+      "delete": "Supprimer l'offre",
+      "deleting": "Suppression...",
+      "deleteTitle": "Supprimer cette offre?",
+      "deleteBody": "Elle sera retirée des offres et du bilan de ce client. C'est définitif.",
+      "deleteConfirm": "Supprimer",
+      "cancel": "Annuler",
+      "updated": "Offre mise à jour.",
+      "deleted": "Offre supprimée."
+    },
+    "showing": {
+      "title": "Noter une visite",
+      "of": "Une visite de {{address}}",
+      "ofListing": "Une visite de l'inscription",
+      "date": "Date de la visite",
+      "agent": "Courtier qui fait visiter",
+      "brokerage": "Agence",
+      "interest": "Intérêt (facultatif)",
+      "feedback": "Commentaires",
+      "save": "Enregistrer la visite",
+      "saving": "Enregistrement...",
+      "saved": "Visite enregistrée."
+    },
+    "lookback": {
+      "title": "BILAN",
+      "buyer": "Comme courtier de l'acheteur",
+      "seller": "Comme courtier inscripteur",
+      "homesShown": "Maisons visitées : {{n}}",
+      "offersWritten": "Offres présentées : {{n}}",
+      "wonLost": "Gagnées {{won}}, perdues {{lost}}",
+      "winRate": "Taux de réussite : {{pct}} %",
+      "daysToAccepted": "Jours avant une offre acceptée : {{n}}",
+      "daysOnMarket": "Jours sur le marché : {{n}}",
+      "daysOnMarketSoFar": "Jours sur le marché jusqu'ici : {{n}}",
+      "listingShowings": "Visites : {{n}}",
+      "offersReceived": "Offres reçues : {{n}}",
+      "saleToList": "Prix de vente par rapport au prix demandé : {{pct}} %",
+      "web": "Le bilan complet est sur le profil de ce client à agentrunway.ca."
+    }
   }
 }

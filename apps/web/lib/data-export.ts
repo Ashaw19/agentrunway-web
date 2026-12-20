@@ -91,6 +91,9 @@ const EXPORT_TABLES: readonly ExportTable[] = [
   // ── Listings, showings, properties ────────────────────────────────────────
   { table: "listing_appointments", filename: "listing-appointments.csv", description: "Listing presentation appointments" },
   { table: "property_showings", filename: "property-showings.csv", description: "Property showings" },
+  { table: "offers", filename: "offers.csv", description: "Offers on your buyers' homes and on your listings: price, result, why it lost, conditions, and any that fell through" },
+  { table: "listing_showings", filename: "listing-showings.csv", description: "Showings of your listings by other agents, with their interest and feedback" },
+  { table: "listing_price_changes", filename: "listing-price-changes.csv", description: "Changes to the asking price of your listings" },
   { table: "property_analyses", filename: "property-analyses.csv", description: "Property valuations and analyses" },
 
   // ── Calendar, email, document sync (integrations & content) ──────────────

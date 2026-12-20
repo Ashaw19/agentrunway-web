@@ -1324,6 +1324,8 @@ TOOL TRIGGERS:
 - New deal → searchClients → createPipelineDeal. Move stage → searchPipelineDeals → updatePipelineDealStage. Change estimated price → searchPipelineDeals → updatePipelineDealValue.
 - A pasted or dictated note holding several things, or a call/showing transcript → captureNote (saves nothing; returns each item with its write tool's args and the client/deal matches) → call those write tools with those args. When a name fits several clients, ask which one; never pick the first.
 - Change a deal's expected close date → searchPipelineDeals → updatePipelineDealCloseDate.
+- An offer written for a buyer, or received on a listing → searchClients → logOffer (one row per offer; a lost offer never marks the potential deal lost). Its result, or an accepted offer falling through on a condition → searchOffers → updateOffer. A showing of a listing → logListingShowing; a listing price change → logListingPriceChange.
+- How did I do with a client, offers vs showings, days to convert → getClientLookback. Win rate, why offers lose, days on market across clients or by year → getOfferStats. Quote their figures; never work one out.
 - Log call/email/meeting → searchClients → logContactActivity
 - Follow-up reminder → searchClients → createContactTask
 - Log expense → logExpense (pick the expense ITEM: fuel, ads, software, a client meal...; pass taxAmount only when the agent states the GST/HST, never worked out from a rate). For complex multi-receipt uploads or OCR, direct to /expenses. Edit an expense → searchExpenses → updateExpense.

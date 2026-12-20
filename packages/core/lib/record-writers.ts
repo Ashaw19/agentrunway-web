@@ -99,7 +99,8 @@ export function isOfflineError(error: DbError | null | undefined): boolean {
   return NETWORK_WORDS.test(error.message ?? "");
 }
 
-function refused(what: string, error: DbError): WriteOutcome {
+/** A refusal from the database, in plain words. */
+export function refused(what: string, error: DbError): WriteOutcome {
   const detail =
     error.code === "23514" ? "a value is out of the allowed range"
     : error.code === "23505" ? "it is already on file"
@@ -114,7 +115,8 @@ function refused(what: string, error: DbError): WriteOutcome {
   };
 }
 
-function thrown(what: string, err: unknown): WriteOutcome {
+/** A thrown error, in plain words. */
+export function thrown(what: string, err: unknown): WriteOutcome {
   const message = err instanceof Error ? err.message : String(err);
   return { ok: false, message: `Couldn't ${what}: ${message || "something went wrong"}.`, offline: NETWORK_WORDS.test(message) };
 }
@@ -157,6 +159,9 @@ const SAME_WRITE_FIELDS: Record<string, readonly string[]> = {
   pipeline_deals: ["client_id", "address"],
   listing_appointments: ["property_address", "appointment_date"],
   referral_opportunities: ["referred_person_name", "referral_date"],
+  offers: ["client_id", "offer_date", "offer_price", "property_address"],
+  listing_showings: ["client_id", "showing_date"],
+  listing_price_changes: ["client_id", "changed_on", "new_price"],
 };
 
 /** Equal as the database returns them: numerics may come back as numbers or strings. */

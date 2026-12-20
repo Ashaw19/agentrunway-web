@@ -204,6 +204,7 @@ import {
 } from "@/lib/ai/statement-import-tools";
 import { createAssistantTools, describeContactTrust } from "@/lib/ai/assistant-tools";
 import { createPeopleTools } from "@/lib/ai/people-tools";
+import { createOfferTools } from "@/lib/ai/offer-tools";
 import { unsureWrite } from "@/lib/ai/tool-failure";
 
 /**
@@ -274,6 +275,12 @@ export const NEEDS_APPROVAL_TOOLS = new Set([
   "updateListingAppointment",
   "deleteListingAppointment",
   "deletePropertyShowing",
+  // Offers, listing showings and price changes (lib/ai/offer-tools.ts)
+  "logOffer",
+  "updateOffer",
+  "deleteOffer",
+  "logListingShowing",
+  "logListingPriceChange",
   // CASL consent ledger (00183): only the agent records consent
   "recordConsent",
   "withdrawConsent",
@@ -471,6 +478,36 @@ export const APPROVAL_DESCRIPTIONS: Record<string, (args: Record<string, unknown
       : `Add ${a.name ?? "someone"} to People I work with${a.role === "co_op_agent" ? " as a realtor" : ""}${a.company ? ` (${a.company})` : ""}`,
   addPersonToDeal: (a) =>
     `Put this person on the deal${a.agentSide === "listing" ? " as the listing agent" : a.agentSide === "buyer" ? " as the buyer's agent" : ""}`,
+  // Offers (lib/ai/offer-tools.ts). The card names the client and the offer
+  // from the database (describeApproval), never the model's words.
+  logOffer: (a) => {
+    const where = typeof a.propertyAddress === "string" && a.propertyAddress ? ` on ${a.propertyAddress}` : "";
+    const price = typeof a.offerPrice === "number" ? ` at $${a.offerPrice.toLocaleString("en-CA")}` : "";
+    const who = a.clientName ? ` for ${a.clientName}` : "";
+    const result = typeof a.result === "string" && a.result !== "pending" ? `, ${a.result}` : "";
+    return a.side === "listing"
+      ? `Record an offer received${where}${price}${who}${result}`
+      : `Record a buyer's offer${where}${price}${who}${result}`;
+  },
+  updateOffer: (a) => {
+    const changes: string[] = [];
+    if (typeof a.result === "string") changes.push(`result → ${a.result}`);
+    if (typeof a.lostReason === "string") changes.push(`reason it lost → ${a.lostReason.replace(/_/g, " ")}`);
+    if (typeof a.winningPrice === "number") changes.push(`winning price → $${a.winningPrice.toLocaleString("en-CA")}`);
+    if (typeof a.collapsedOn === "string") {
+      const on = typeof a.collapseCondition === "string" ? ` on ${a.collapseCondition.replace(/_/g, " ")}` : "";
+      changes.push(`fell through ${a.collapsedOn}${on}`);
+    }
+    if (typeof a.offerPrice === "number") changes.push(`offer price → $${a.offerPrice.toLocaleString("en-CA")}`);
+    const shown = ["offerId", "address", "result", "lostReason", "winningPrice", "collapsedOn", "collapseCondition", "offerPrice"];
+    if (Object.keys(a).some((k) => !shown.includes(k) && a[k] !== undefined)) changes.push("other details");
+    return `Update the offer${a.address ? ` on ${a.address}` : ""}${changes.length ? `: ${changes.join(", ")}` : ""}`;
+  },
+  deleteOffer: (a) => `Delete the offer${a.address ? ` on ${a.address}` : ""}`,
+  logListingShowing: (a) =>
+    `Record a showing of ${a.clientName ? `${a.clientName}'s` : "the"} listing on ${a.showingDate}${a.interest ? ` (${a.interest} interest)` : ""}`,
+  logListingPriceChange: (a) =>
+    `Record ${a.clientName ? `${a.clientName}'s` : "the"} listing price change to $${Number(a.newPrice).toLocaleString("en-CA")} on ${a.changedOn}`,
   // Statement imports
   ...STATEMENT_IMPORT_APPROVAL_DESCRIPTIONS,
 };
@@ -482,6 +519,9 @@ const APPROVAL_NAMES_FROM_DB = new Set([
   "skipSuggestedClient",
   "snoozeSuggestedClient",
   "stopSuggestingClient",
+  "logOffer",
+  "logListingShowing",
+  "logListingPriceChange",
 ]);
 
 /**
@@ -500,6 +540,16 @@ export async function describeApproval(
   if (!fn) return `Execute ${toolName}`;
   if (toolName === "answerContactTrust") {
     return describeContactTrust(userId, typeof args.contactId === "string" ? args.contactId : "", args.trust === true);
+  }
+  if (toolName === "updateOffer" || toolName === "deleteOffer") {
+    // The offer's own address, read for the offerId that will be changed.
+    const offerId = typeof args.offerId === "string" ? args.offerId : "";
+    const { data } = offerId
+      ? await supabase.from("offers").select("property_address").eq("id", offerId).eq("user_id", userId).maybeSingle()
+      : { data: null };
+    const address = (data?.property_address as string | null | undefined)?.trim();
+    if (!address) return "This offer isn't in your records. Approving will change nothing.";
+    return fn({ ...args, address });
   }
   if (!APPROVAL_NAMES_FROM_DB.has(toolName)) return fn(args);
   const clientId = typeof args.clientId === "string" ? args.clientId : "";
@@ -4837,7 +4887,8 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
     ...createAssistantTools(supabase, userId),
     // People I work with: realtors, lawyers, lenders (lib/ai/people-tools.ts).
     ...createPeopleTools(supabase, userId),
-
+    // Offers, listing showings and price changes (lib/ai/offer-tools.ts).
+    ...createOfferTools(supabase, userId),
   };
 }
 
@@ -5029,6 +5080,16 @@ export function createPersonaAgentTools(
     searchPeople: all.searchPeople,
     savePerson: all.savePerson,
     addPersonToDeal: all.addPersonToDeal,
+    // Offers won or lost, listing showings and price changes, the client
+    // look-back and the offer totals (lib/ai/offer-tools.ts).
+    logOffer: all.logOffer,
+    updateOffer: all.updateOffer,
+    deleteOffer: all.deleteOffer,
+    logListingShowing: all.logListingShowing,
+    logListingPriceChange: all.logListingPriceChange,
+    searchOffers: all.searchOffers,
+    getClientLookback: all.getClientLookback,
+    getOfferStats: all.getOfferStats,
     // Reads
     searchClients: all.searchClients,
     searchClientsByFilter: all.searchClientsByFilter,

@@ -24,6 +24,7 @@ import type {
 import { computeSourceFunnel } from "@/lib/engines/crm-analytics-engine";
 import { repeatClientStats, type ClientGroup, type SourceStat } from "@/lib/crm/client-groups";
 import { CockpitStrip, CockpitStat, SEMANTIC, GOLD, magnitudePct } from "@/components/cockpit-ui";
+import { OffersTotalsCard } from "../offers/offers-totals-card";
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -38,6 +39,8 @@ interface InsightsTabProps {
   sourceStats: SourceStat[];
   topSource: SourceStat | null;
   listingAppointments: ListingAppointment[];
+  /** The signed-in user; the offers card reads with it. */
+  userId?: string;
 }
 
 // ── Component ───────────────────────────────────────────────────────────────
@@ -51,6 +54,7 @@ export function InsightsTab({
   sourceStats,
   topSource,
   listingAppointments,
+  userId,
 }: InsightsTabProps) {
   // ── Source Funnel ─────────────────────────────────────────────────────────
   const funnel = useMemo(
@@ -121,6 +125,9 @@ export function InsightsTab({
 
   return (
     <div className="space-y-6">
+      {/* Offers and finished clients (offers, migration 00220) */}
+      {userId && <OffersTotalsCard userId={userId} />}
+
       {/* ═══════════════════════════════════════════════════════════════════ */}
       {/* NEW: Source Funnel Report                                          */}
       {/* ═══════════════════════════════════════════════════════════════════ */}

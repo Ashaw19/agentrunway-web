@@ -105,6 +105,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { ShowingsSection } from "./showings-section";
+import { ClientOffersSection } from "./offers/client-offers-section";
+import { ClientLookbackPanel } from "./offers/client-lookback-panel";
 import { fmtCurrency, fmtCompact } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
 import { toNameSearch } from "@/lib/crm/client-identity";
@@ -227,11 +229,12 @@ import { buildClientGciSpark } from "@/lib/charts/client-gci-spark";
 // ── Props ─────────────────────────────────────────────────────────────────────
 
 /** Client profile tabs (Andrew, 2026-10-09): the profile was ~20 sections in one scroll. */
-type ProfileTab = "overview" | "activity" | "deals" | "crew";
+type ProfileTab = "overview" | "activity" | "deals" | "lookback" | "crew";
 const PROFILE_TABS: { id: ProfileTab; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "activity", label: "Activity" },
   { id: "deals",    label: "Deals" },
+  { id: "lookback", label: "Look back" },
   { id: "crew",     label: "Flight Crew" },
 ];
 
@@ -4202,6 +4205,7 @@ export function ClientsContent({
           sourceStats={sourceStats}
           topSource={topSource}
           listingAppointments={localListingAppointments}
+          userId={userId}
         />
       )}
 
@@ -5829,6 +5833,18 @@ export function ClientsContent({
                       }}
                     />
 
+                    {/* Offers, and for a seller: showings of the listing and price changes */}
+                    <ClientOffersSection
+                      key={selectedClient.id}
+                      clientId={selectedClient.id}
+                      userId={userId}
+                      listings={selectedClientListingAppointments}
+                      onPipelineStageChanged={(dealId, stage) =>
+                        setLinkedPipelineDeals((prev) => prev.map((d) => (d.id === dealId ? { ...d, stage } : d)))}
+                      onListingPriceChanged={(listingId, price) =>
+                        setLocalListingAppointments((prev) => prev.map((a) => (a.id === listingId ? { ...a, actual_list_price: price } : a)))}
+                    />
+
                     {/* Listing Appointments */}
                     <div className={CRM_SECTION_CARD}>
                       <div className="flex items-center justify-between">
@@ -6020,6 +6036,11 @@ export function ClientsContent({
                         </div>
                       </div>
                     )}
+                </div>
+
+                <div role="tabpanel" id="profile-panel-lookback" aria-labelledby="profile-tab-lookback" hidden={panelTab !== "lookback"} className="space-y-3">
+                    {/* Loads each time the tab opens, so it shows what was just logged. */}
+                    {panelTab === "lookback" && <ClientLookbackPanel key={selectedClient.id} clientId={selectedClient.id} userId={userId} />}
                 </div>
 
                 <div role="tabpanel" id="profile-panel-crew" aria-labelledby="profile-tab-crew" hidden={panelTab !== "crew"} className="space-y-3">

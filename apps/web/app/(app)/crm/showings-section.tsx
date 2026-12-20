@@ -55,6 +55,7 @@ import { createClient } from "@/lib/supabase/client";
 import { toast } from "sonner";
 import type { PropertyShowing, BuyerDNA } from "@/lib/types/database";
 import { localISODate } from "@agent-runway/core/lib/local-date";
+import { hasCivicNumber, NO_CIVIC_NUMBER_WARNING } from "@agent-runway/core/lib/offers";
 
 // ── Props ────────────────────────────────────────────────────────────────────
 
@@ -582,6 +583,9 @@ export function ShowingsSection({ clientId, clientName, showings, onShowingsChan
                       onChange={(e) => setAddress(e.target.value)}
                       className="h-8 text-sm"
                     />
+                    {address.trim() && !hasCivicNumber(address) && (
+                      <p className="text-xs text-amber-600 dark:text-amber-500">{NO_CIVIC_NUMBER_WARNING}</p>
+                    )}
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div className="space-y-1">
