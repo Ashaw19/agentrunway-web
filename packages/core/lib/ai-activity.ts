@@ -209,6 +209,16 @@ export const UNDO_TABLES: ReadonlySet<string> = new Set([
   "listing_appointments",
   "mileage_logs",
   "newsletter_queue",
+  // Offers, showings of the agent's listing and its price changes (00220):
+  // one row per record, own-row RLS, no trigger but updated_at on the same
+  // row, and no table points at them. An offer or price change also moves
+  // another row (the buyer's potential deal stage, the listing's list price)
+  // through a PostgREST update on pipeline_deals / listing_appointments,
+  // both undoable here, so the ledger records the pair in the same tool call
+  // and one undo puts both back (or refuses both if either changed since).
+  "offers",
+  "listing_showings",
+  "listing_price_changes",
   "outreach_queue",
   "pipeline_deals",
   "property_showings",
@@ -568,6 +578,9 @@ const TABLE_LABELS: Readonly<Record<string, [singular: string, plural: string]>>
   newsletter_queue: ["newsletter draft", "newsletter drafts"],
   outreach_queue: ["outreach draft", "outreach drafts"],
   pipeline_deals: ["potential deal", "potential deals"],
+  offers: ["offer", "offers"],
+  listing_showings: ["showing of a listing", "showings of a listing"],
+  listing_price_changes: ["listing price change", "listing price changes"],
   property_showings: ["showing", "showings"],
   receipt_expenses: ["expense", "expenses"],
   filed_receipts: ["filed receipt", "filed receipts"],
@@ -689,6 +702,11 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
   answerContactTrust: "Answered who may update closing dates",
   savePerson: "Saved someone in People I work with",
   addPersonToDeal: "Put someone on a deal",
+  logOffer: "Recorded an offer",
+  updateOffer: "Updated an offer",
+  deleteOffer: "Deleted an offer",
+  logListingShowing: "Recorded a showing of a listing",
+  logListingPriceChange: "Recorded a listing price change",
   dismissAssistantNote: "Dismissed a morning list note",
   markMorningListDone: "Marked the morning list done",
   getFiledReceipts: "Read the receipt files",

@@ -355,5 +355,143 @@
       "not_found": "That person or deal wasn't found.",
       "failed": "That didn't save. Try again."
     }
+  },
+  "offers": {
+    "title": "OFFERS",
+    "logOffer": "Log an Offer",
+    "logShowing": "Log a Showing",
+    "seeAll": "See All ({{n}} more)",
+    "showFewer": "Show Fewer",
+    "none": "No offers logged yet.",
+    "loadFailed": "Couldn't load offers. Open this profile again when you're back online.",
+    "fellThroughBadge": "Fell through",
+    "noCivicNumber": "This address has no civic number. Add it (for example 12 King St) so this property can be matched later.",
+    "offline": "No connection. Your offer is still here; try again when you're back online.",
+    "showingOffline": "No connection. Your showing is still here; try again when you're back online.",
+    "changeOffline": "No connection, so nothing changed. Try again when you're back online.",
+    "signedOut": "You were signed out. Sign in again, then save.",
+    "saved": "Offer saved.",
+    "savedWithStage": "Offer saved. The potential deal moved to {{stage}}.",
+    "stages": {
+      "offer": "Offer",
+      "conditional": "Conditional",
+      "firm": "Firm"
+    },
+    "sides": {
+      "buyer": "My buyer",
+      "listing": "My listing"
+    },
+    "sideLong": {
+      "buyer": "Offer for my buyer",
+      "listing": "Offer on my listing"
+    },
+    "results": {
+      "pending": "Waiting",
+      "countered": "Countered",
+      "accepted": "Accepted",
+      "lost": "Lost",
+      "withdrawn": "Withdrawn"
+    },
+    "lostReasons": {
+      "price": "Price",
+      "terms": "Terms (dates, deposit, inclusions)",
+      "conditions": "Conditions",
+      "competing_offer": "Another offer with fewer conditions",
+      "seller_declined": "Seller turned it down",
+      "other": "Other"
+    },
+    "interests": {
+      "none": "Not interested",
+      "some": "Some interest",
+      "strong": "Strong interest"
+    },
+    "conditions": {
+      "inspection": "Home inspection",
+      "financing": "Financing",
+      "insurance": "Insurance",
+      "appraisal": "Appraisal",
+      "water": "Water test",
+      "septic": "Septic inspection",
+      "wett": "WETT inspection",
+      "radon": "Radon test",
+      "condo_documents": "Condo documents",
+      "survey": "Survey",
+      "lawyer_review": "Lawyer's review",
+      "sale_of_buyer_property": "Sale of buyer's property",
+      "other": "Other condition"
+    },
+    "form": {
+      "title": "Log an Offer",
+      "side": "Whose offer",
+      "address": "Property address",
+      "addressPlaceholder": "12 King St, Saint John",
+      "listPrice": "List price",
+      "offerPrice": "Offer price",
+      "pricePlaceholder": "450000",
+      "escalationCap": "Escalation cap (optional)",
+      "offerDate": "Offer date",
+      "competingOffers": "Other offers on it (optional)",
+      "conditions": "Conditions",
+      "result": "Result",
+      "lostReason": "Why it lost (optional)",
+      "winningPrice": "Winning price (optional)",
+      "notes": "Notes",
+      "save": "Save Offer",
+      "saving": "Saving...",
+      "cancel": "Cancel"
+    },
+    "detail": {
+      "title": "Offer",
+      "result": "Result",
+      "listPrice": "List {{amount}}",
+      "escalation": "Up to {{amount}}",
+      "others": "Other offers: {{n}}",
+      "noConditions": "No conditions",
+      "winning": "Winning price {{amount}}",
+      "fellThrough": "Fell Through",
+      "fellThroughHelp": "Only an accepted offer can fall through.",
+      "fellThroughOn": "Day it fell through",
+      "fellThroughCondition": "Condition it fell through on",
+      "fellThroughLine": "Fell through on {{date}}: {{condition}}",
+      "save": "Save Changes",
+      "saving": "Saving...",
+      "delete": "Delete Offer",
+      "deleting": "Deleting...",
+      "deleteTitle": "Delete this offer?",
+      "deleteBody": "It comes off this client's offers and look-back. This can't be undone.",
+      "deleteConfirm": "Delete",
+      "cancel": "Cancel",
+      "updated": "Offer updated.",
+      "deleted": "Offer deleted."
+    },
+    "showing": {
+      "title": "Log a Showing",
+      "of": "A showing of {{address}}",
+      "ofListing": "A showing of the listing",
+      "date": "Showing date",
+      "agent": "Showing agent",
+      "brokerage": "Brokerage",
+      "interest": "Interest (optional)",
+      "feedback": "Feedback",
+      "save": "Save Showing",
+      "saving": "Saving...",
+      "saved": "Showing saved."
+    },
+    "lookback": {
+      "title": "LOOK-BACK",
+      "buyer": "As their buyer's agent",
+      "seller": "As their listing agent",
+      "homesShown": "Homes shown: {{n}}",
+      "offersWritten": "Offers written: {{n}}",
+      "wonLost": "Won {{won}}, lost {{lost}}",
+      "winRate": "Win rate: {{pct}}%",
+      "daysToAccepted": "Days to an accepted offer: {{n}}",
+      "daysOnMarket": "Days on market: {{n}}",
+      "daysOnMarketSoFar": "Days on market so far: {{n}}",
+      "listingShowings": "Showings: {{n}}",
+      "offersReceived": "Offers received: {{n}}",
+      "saleToList": "Sale price to list price: {{pct}}%",
+      "web": "The full look-back is on this client's profile at agentrunway.ca."
+    }
   }
 }

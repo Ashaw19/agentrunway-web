@@ -156,6 +156,14 @@ describe("updateOffer", () => {
     expect(tables.offers[0].lost_reason).toBeNull();
     expect(tables.offers[0].winning_price).toBeNull();
   });
+  it("refuses a lost reason sent with a result that isn't lost", async () => {
+    const { db, tables } = fakeDb(seed());
+    await writeOffer(db, USER, offer(), { id: "o-1" });
+    const out = await updateOffer(db, USER, "o-1", { result: "accepted", lostReason: "price" });
+    expect(out.ok).toBe(false);
+    expect(out.message).toContain("A reason it lost only goes on a lost offer.");
+    expect(tables.offers[0].result).toBe("pending");
+  });
   it("records a collapse on an accepted offer", async () => {
     const { db, tables } = fakeDb(seed());
     await writeOffer(db, USER, offer({ result: "accepted", conditions: ["financing"] }), { id: "o-1" });

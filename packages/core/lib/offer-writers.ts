@@ -142,8 +142,16 @@ export async function updateOffer(
     if (readError) return refused("find the offer", readError);
     if (!saved) return fail("That offer wasn't found.");
     const merged: OfferInput = { ...offerInputFromRow(saved), ...changes };
-    if (merged.result !== "lost") { merged.lostReason = null; merged.winningPrice = null; }
-    if (merged.result !== "accepted") { merged.collapsedOn = null; merged.collapseCondition = null; }
+    // Saved values that no longer fit the new result are cleared. Values sent
+    // in this change are kept, so checkOffer refuses a mismatch out loud.
+    if (merged.result !== "lost") {
+      if (changes.lostReason === undefined) merged.lostReason = null;
+      if (changes.winningPrice === undefined) merged.winningPrice = null;
+    }
+    if (merged.result !== "accepted") {
+      if (changes.collapsedOn === undefined) merged.collapsedOn = null;
+      if (changes.collapseCondition === undefined) merged.collapseCondition = null;
+    }
     const problems = checkOffer(merged);
     if (problems.length) return fail(problems.join(" "));
     const linkProblem = await checkLinks(db, userId, {

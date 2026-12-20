@@ -52,7 +52,7 @@ Andrew asked for this on 2026-12-20 and handed the build to Claude ("Just procee
 
 - `lib/offers.ts`: the lists and labels (results, lost reasons, condition kinds reused from `deal-documents/conditions.ts`, listing interest); `offerRow()` / `listingShowingRow()` / `priceChangeRow()` shapers; `checkOffer()` validation; `hasCivicNumber(address)`.
 - `lib/offer-writers.ts`:
-  - `writeOffer` (insert once with a caller-made id; logs an `offer` activity on the client);
+  - `writeOffer` (insert once with a caller-made id). Claude's call: it does not also log an `offer` activity, so the offer appears once (in Offers) and an Undo removes all of it;
   - `setOfferResult`;
   - `writeListingShowing`;
   - `writePriceChange` (also updates `listing_appointments.actual_list_price`).
@@ -90,7 +90,7 @@ Andrew asked for this on 2026-12-20 and handed the build to Claude ("Just procee
   - set the result;
   - "Log a showing" for a seller's listing;
   - a short look-back card.
-  - Offline saves use `addRow` like the rest of the phone.
+  - Offline: the save is not queued (Claude's call). The offer list comes from the server, so a queued offer wouldn't show and could be logged twice. The phone says there's no connection and keeps the form filled.
 - **Flight Crew** (Dispatcher):
   - writes, approval-gated: `logOffer`, `updateOfferResult`, `logListingShowing`, `logListingPriceChange`;
   - reads: `getClientLookback`, `getOfferStats`.
@@ -98,6 +98,12 @@ Andrew asked for this on 2026-12-20 and handed the build to Claude ("Just procee
 - **Data quality:**
   - an address with no civic number gets a warning in the offer, showing and listing-showing forms;
   - the phone and AI tools pass that warning back.
+
+## Calls made while building
+
+- A lost offer's reason is optional. The figures show "Not recorded" so an unknown reason never turns into a made-up one.
+- One loader (`lib/client-lookback-loader.ts`) gathers every record for the look-back, so web, phone and Flight Crew read the same rows.
+- Each listing gets its own seller look-back. An offer, showing or price change that isn't tied to a listing goes with the client's latest listing.
 
 ## Left out on purpose
 

@@ -95,6 +95,7 @@ import type { CaptureProposal } from "@agent-runway/core/lib/capture/types";
 import { VoiceCaptureButton } from "@/components/voice/VoiceCaptureButton";
 import { VoiceCaptureCard } from "@/components/voice/VoiceCaptureCard";
 import { ConsentCard } from "@/components/ConsentCard";
+import { ClientOfferPanel, ClientOffersSection, offerModeTitleKey, type OfferMode } from "@/components/offers";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -1328,6 +1329,8 @@ function ClientDetailSheet({
   const [consentOpen, setConsentOpen] = useState(false);
   // A to-do for this client, on its own form in place (no second sheet).
   const [addingTask, setAddingTask] = useState(false);
+  // An offer or a listing showing, logged or opened in place (no second sheet).
+  const [offerMode, setOfferMode] = useState<OfferMode | null>(null);
 
   const [activitiesLoading, setActivitiesLoading] = useState(true);
   const [activitiesUnread, setActivitiesUnread] = useState(false);
@@ -1420,7 +1423,7 @@ function ClientDetailSheet({
   const editChanged = useChangedSince(`${client.id}:${editing}`, [editForm, editStatus, editArchived, editArchiveReason]);
 
   // Anything half done on the profile comes first; the prompt waits for it.
-  const asking = !!logPrompt && !editing && !voiceProposal && !consentOpen && !addingTask;
+  const asking = !!logPrompt && !editing && !voiceProposal && !consentOpen && !addingTask && !offerMode;
   if (asking) {
     return (
       <Sheet visible onClose={onSkipLog} title={logTitle} maxHeight="95%">
@@ -1429,8 +1432,16 @@ function ClientDetailSheet({
     );
   }
 
-  const sheetTitle = editing ? t("editClient.title") : voiceProposal ? "Review your note" : addingTask ? t("detail.followUp") : client.name;
-  const editButton = editing || voiceProposal || addingTask ? undefined : (
+  const sheetTitle = editing
+    ? t("editClient.title")
+    : voiceProposal
+      ? "Review your note"
+      : addingTask
+        ? t("detail.followUp")
+        : offerMode
+          ? t(offerModeTitleKey(offerMode))
+          : client.name;
+  const editButton = editing || voiceProposal || addingTask || offerMode ? undefined : (
     <Pressable onPress={() => setEditing(true)} hitSlop={8} accessibilityRole="button" style={[styles.editBtn, { backgroundColor: c.primaryDim }]}>
       <Ionicons name="create-outline" size={16} color={c.primary} />
       <Text style={[Type.caption, { color: c.primary, fontWeight: "700" }]}>{t("editClient.edit")}</Text>
@@ -1603,6 +1614,8 @@ function ClientDetailSheet({
             <Text style={[Type.bodyBold, { color: c.textMuted, textAlign: "center" }]}>{tCommon("nav.cancel")}</Text>
           </Pressable>
         </>
+      ) : offerMode ? (
+        <ClientOfferPanel clientId={client.id} mode={offerMode} onDone={() => setOfferMode(null)} />
       ) : (
         /* ── View Mode (existing) ── */
         <>
@@ -1766,6 +1779,9 @@ function ClientDetailSheet({
           </Text>
         </View>
       )}
+
+      {/* ── Offers, listing showings and a short look-back (00220) ── */}
+      <ClientOffersSection clientId={client.id} onOpen={setOfferMode} />
 
       {/* ── Activity Timeline ── */}
       <View style={{ marginTop: Space.xl }}>
