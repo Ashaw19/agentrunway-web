@@ -249,6 +249,51 @@ describe("loadClientLookback", () => {
   });
 });
 
+describe("review fixes", () => {
+  it("doesn't take a repeat buyer's old purchase as this search's closing", async () => {
+    const { db } = fakeDb(seed({
+      clients: [{ ...BUYER, created_at: "2019-05-01T15:00:00Z", first_contacted_at: "2019-05-01T15:00:00Z" }, SELLER],
+      pipeline_deals: [{ ...DEAL, created_at: "2026-03-01T15:00:00Z" }],
+      property_showings: [{ id: "s1", user_id: USER, client_id: "c-b", showing_date: "2026-03-10" }],
+      client_records: [{ id: "r1", user_id: USER, client_id: "c-b", side: "buyer", close_date: "2021-06-30" }],
+      contact_activities: [
+        { id: "a1", user_id: USER, client_id: "c-b", activity_date: "2020-01-10T15:00:00Z" },
+        { id: "a2", user_id: USER, client_id: "c-b", activity_date: "2026-02-20T15:00:00Z" },
+      ],
+    }));
+    const lb = await loadClientLookback(db, USER, "c-b", "2026-12-20");
+    expect(lb.buyer!.closed).toBeNull();
+    expect(lb.buyer!.finished).toBe(false);
+    expect(lb.buyer!.firstContact).toBe("2026-02-20");
+  });
+  it("gives each listing only the sale that closed during it", async () => {
+    const older = { ...LISTING, id: "l-0", appointment_date: "2022-01-10", listing_agreement_date: "2022-01-12", status: "sold", actual_sale_price: 250000 };
+    const { db } = fakeDb(seed({
+      listing_appointments: [older, LISTING],
+      client_records: [{ id: "r1", user_id: USER, client_id: "c-s", side: "seller", close_date: "2022-04-01" }],
+    }));
+    const lb = await loadClientLookback(db, USER, "c-s", "2026-12-20");
+    const byId = Object.fromEntries(lb.sellers.map((s) => [s.listingId, s.lookback]));
+    expect(byId["l-0"].closed).toBe("2022-04-01");
+    expect(byId["l-1"].closed).toBeNull();
+    expect(byId["l-1"].stillForSale).toBe(true);
+  });
+  it("keeps the estimate as the old price when the listing has no asking price yet", async () => {
+    const { db, tables } = fakeDb(seed({ listing_appointments: [{ ...LISTING, actual_list_price: null, estimated_list_price: 400000 }] }));
+    await writePriceChange(db, USER, { clientId: "c-s", listingAppointmentId: "l-1", changedOn: "2026-05-01", newPrice: 380000 });
+    expect(tables.listing_price_changes[0].old_price).toBe(400000);
+  });
+  it("never rolls the listing back with a backdated change", async () => {
+    const { db, tables } = fakeDb(seed());
+    await writePriceChange(db, USER, { clientId: "c-s", listingAppointmentId: "l-1", changedOn: "2026-12-01", newPrice: 290000 });
+    const out = await writePriceChange(db, USER, { clientId: "c-s", listingAppointmentId: "l-1", changedOn: "2026-11-01", newPrice: 300000 });
+    expect(out.ok).toBe(true);
+    expect(tables.listing_appointments[0].actual_list_price).toBe(290000);
+    const backdated = tables.listing_price_changes.find((c) => c.changed_on === "2026-11-01")!;
+    expect(backdated.old_price).toBe(310000);
+  });
+});
+
 describe("loadLookbackTotals", () => {
   it("totals every client with records, by year", async () => {
     const { db } = fakeDb(seed({

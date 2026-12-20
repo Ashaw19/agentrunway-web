@@ -7,6 +7,7 @@
  */
 
 import { useMemo, useState } from "react";
+import { newRecordId } from "@agent-runway/core/lib/record-writers";
 import { Eye, Loader2, Plus, Tag, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -93,12 +94,12 @@ export function ListingRecordsCards({ clientId, userId, listings, showings, pric
 
   // ── Showings of the listing ──────────────────────────────────────────────
   const [showForm, setShowForm] = useState(false);
-  const [showing, setShowing] = useState({ listingId: "", date: "", agent: "", brokerage: "", interest: "" as ListingInterest | "", feedback: "" });
+  const [showing, setShowing] = useState({ rowId: "", listingId: "", date: "", agent: "", brokerage: "", interest: "" as ListingInterest | "", feedback: "" });
   const [savingShowing, setSavingShowing] = useState(false);
   const [deletingShowing, setDeletingShowing] = useState<ListingShowing | null>(null);
 
   function openShowingForm() {
-    setShowing({ listingId: latestListing, date: localISODate(), agent: "", brokerage: "", interest: "", feedback: "" });
+    setShowing({ rowId: newRecordId(), listingId: latestListing, date: localISODate(), agent: "", brokerage: "", interest: "", feedback: "" });
     setShowForm((v) => !v);
   }
 
@@ -112,7 +113,7 @@ export function ListingRecordsCards({ clientId, userId, listings, showings, pric
       brokerage: showing.brokerage,
       interest: showing.interest || null,
       feedback: showing.feedback,
-    });
+    }, { id: showing.rowId || undefined });
     setSavingShowing(false);
     if (!outcome.ok) { toast.error(outcome.message); return; }
     toast.success(outcome.message);
@@ -135,7 +136,7 @@ export function ListingRecordsCards({ clientId, userId, listings, showings, pric
 
   // ── Price changes ────────────────────────────────────────────────────────
   const [priceForm, setPriceForm] = useState(false);
-  const [price, setPrice] = useState({ listingId: "", date: "", newPrice: "", oldPrice: "", notes: "" });
+  const [price, setPrice] = useState({ rowId: "", listingId: "", date: "", newPrice: "", oldPrice: "", notes: "" });
   const [savingPrice, setSavingPrice] = useState(false);
   const [deletingPrice, setDeletingPrice] = useState<ListingPriceChange | null>(null);
 
@@ -145,7 +146,7 @@ export function ListingRecordsCards({ clientId, userId, listings, showings, pric
   };
 
   function openPriceForm() {
-    setPrice({ listingId: latestListing, date: localISODate(), newPrice: "", oldPrice: askingFor(latestListing), notes: "" });
+    setPrice({ rowId: newRecordId(), listingId: latestListing, date: localISODate(), newPrice: "", oldPrice: askingFor(latestListing), notes: "" });
     setPriceForm((v) => !v);
   }
 
@@ -159,7 +160,7 @@ export function ListingRecordsCards({ clientId, userId, listings, showings, pric
       oldPrice: money(price.oldPrice),
       newPrice: newPrice ?? 0,
       notes: price.notes,
-    });
+    }, { id: price.rowId || undefined });
     setSavingPrice(false);
     if (!outcome.ok) { toast.error(outcome.message); return; }
     toast.success(outcome.message);

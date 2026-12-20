@@ -44,6 +44,7 @@ import {
   type OfferInput,
 } from "@agent-runway/core/lib/offers";
 import { updateOffer, writeOffer, type OfferWriteOutcome } from "@agent-runway/core/lib/offer-writers";
+import { newRecordId } from "@agent-runway/core/lib/record-writers";
 import { localISODate } from "@agent-runway/core/lib/local-date";
 import {
   buyerDealChoices,
@@ -98,6 +99,8 @@ export function OfferDialog({
   const [form, setForm] = useState<OfferForm>(initial);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // One row id per open dialog: saving again after a lost reply saves once.
+  const [rowId] = useState(() => newRecordId());
   const set = <K extends keyof OfferForm>(key: K, value: OfferForm[K]) => setForm((f) => ({ ...f, [key]: value }));
 
   const dealChoices = buyerDealChoices(buyerDeals, initial.pipelineDealId || null);
@@ -170,7 +173,7 @@ export function OfferDialog({
     if (mode === "full") {
       outcome = offerId
         ? await updateOffer(supabase, userId, offerId, input)
-        : await writeOffer(supabase, userId, input);
+        : await writeOffer(supabase, userId, input, { id: rowId });
     } else if (mode === "result" && offerId) {
       outcome = await updateOffer(supabase, userId, offerId, {
         result: input.result,

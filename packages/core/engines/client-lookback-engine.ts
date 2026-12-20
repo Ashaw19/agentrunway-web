@@ -276,10 +276,15 @@ export interface SellerLookback {
 
 const SOLD_STATUSES = new Set(["sold"]);
 const ENDED_STATUSES = new Set(["sold", "expired", "withdrawn", "lost"]);
+/** Statuses that mean the home went on the market. A booked appointment ("scheduled") or a lost one didn't. */
+const LISTED_STATUSES = new Set(["active", "sold", "expired", "withdrawn"]);
 
 export function sellerLookback(input: SellerLookbackInput): SellerLookback {
   const listing = input.listing;
-  const listed = listing ? dayOf(listing.listing_agreement_date) ?? dayOf(listing.appointment_date) : null;
+  // On the market once there's a listing agreement or a listed status. A
+  // booked appointment never counts days on market.
+  const onMarket = !!listing && (!!listing.listing_agreement_date || LISTED_STATUSES.has(listing.status));
+  const listed = onMarket ? dayOf(listing!.listing_agreement_date) ?? dayOf(listing!.appointment_date) : null;
   const winner = [...input.offers]
     .filter(heldAccepted)
     .sort((a, b) => (a.result_date ?? a.offer_date).localeCompare(b.result_date ?? b.offer_date))
@@ -287,12 +292,17 @@ export function sellerLookback(input: SellerLookbackInput): SellerLookback {
   const acceptedOffer = winner ? winner.result_date ?? winner.offer_date : null;
   const closed = dayOf(input.closeDate);
   const status = listing?.status ?? "";
-  const stillForSale = !!listing && !acceptedOffer && !closed && !ENDED_STATUSES.has(status);
+  const stillForSale = onMarket && !acceptedOffer && !closed && !ENDED_STATUSES.has(status);
 
   const changes = [...input.priceChanges].sort((a, b) => a.changed_on.localeCompare(b.changed_on));
   const firstChange = changes[0];
   const lastChange = changes[changes.length - 1];
-  const firstListPrice = firstChange?.old_price != null ? num(firstChange.old_price) : num(listing?.actual_list_price) ?? num(listing?.estimated_list_price);
+  // The asking price before any change. Once a change is saved the listing's
+  // own price is the new one, so with no old price on the first change the
+  // estimate comes before it.
+  const firstListPrice = firstChange
+    ? num(firstChange.old_price) ?? num(listing?.estimated_list_price) ?? num(listing?.actual_list_price)
+    : num(listing?.actual_list_price) ?? num(listing?.estimated_list_price);
   const finalListPrice = lastChange ? num(lastChange.new_price) : num(listing?.actual_list_price);
   const salePrice = num(listing?.actual_sale_price) ?? (winner ? num(winner.offer_price) : null);
   const sold = !!salePrice && (SOLD_STATUSES.has(status) || !!winner || !!closed);
@@ -340,9 +350,8 @@ export interface YearTotals {
 }
 
 /**
- * Totals by year. A finished client counts in the year they finished (the
- * closing date, else the accepted offer, else the year now). Offers count in
- * the year they were written.
+ * Totals by year. A finished client counts in the year they finished (see
+ * yearOf below). Offers count in the year they were written.
  */
 export function lookbackTotalsByYear(args: {
   buyers: readonly BuyerLookback[];
@@ -351,19 +360,23 @@ export function lookbackTotalsByYear(args: {
   listingOffers: readonly Offer[];
   today: string;
 }): YearTotals[] {
-  const thisYear = Number(args.today.slice(0, 4));
-  const yearOf = (d: string | null) => (d ? Number(d.slice(0, 4)) : thisYear);
+  // A client counts in the year they finished: the closing, else the accepted
+  // offer; a listing that ended unsold counts in the year it was listed. With
+  // none of those dates it is left out, never put in the year it's viewed.
+  const yearOf = (d: string | null) => (d ? Number(d.slice(0, 4)) : null);
+  const buyerYear = (b: BuyerLookback) => yearOf(b.closed ?? b.acceptedOffer);
+  const sellerYear = (s: SellerLookback) => yearOf(s.closed ?? s.acceptedOffer ?? s.listed);
   const years = new Set<number>();
-  const finishedBuyers = args.buyers.filter((b) => b.finished);
-  const finishedSellers = args.sellers.filter((s) => s.finished);
-  for (const b of finishedBuyers) years.add(yearOf(b.closed ?? b.acceptedOffer));
-  for (const s of finishedSellers) years.add(yearOf(s.closed ?? s.acceptedOffer));
+  const finishedBuyers = args.buyers.filter((b) => b.finished && buyerYear(b) !== null);
+  const finishedSellers = args.sellers.filter((s) => s.finished && sellerYear(s) !== null);
+  for (const b of finishedBuyers) years.add(buyerYear(b)!);
+  for (const s of finishedSellers) years.add(sellerYear(s)!);
   for (const o of [...args.buyerOffers, ...args.listingOffers]) years.add(Number(o.offer_date.slice(0, 4)));
 
   const r1 = (n: number | null) => (n === null ? null : round1(n));
   return [...years].sort((a, b) => b - a).map((year) => {
-    const buyers = finishedBuyers.filter((b) => yearOf(b.closed ?? b.acceptedOffer) === year);
-    const sellers = finishedSellers.filter((s) => yearOf(s.closed ?? s.acceptedOffer) === year);
+    const buyers = finishedBuyers.filter((b) => buyerYear(b) === year);
+    const sellers = finishedSellers.filter((s) => sellerYear(s) === year);
     return {
       year,
       buyersFinished: buyers.length,

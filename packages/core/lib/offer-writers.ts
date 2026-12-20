@@ -215,9 +215,13 @@ export async function writeListingShowing(
 }
 
 /**
- * Save a change to the listing's asking price. With a listing, its
- * actual_list_price becomes the new price, and when no old price was given
- * the listing's price before the change is kept as the old price.
+ * Save a change to the listing's asking price. With a listing:
+ * - when no old price is given, it is the price in force just before this
+ *   change (the latest earlier change, else the listing's asking price,
+ *   else its estimate);
+ * - the listing's actual_list_price becomes the new price, unless a change
+ *   dated later is already saved (a backdated change never rolls the
+ *   current price back).
  */
 export async function writePriceChange(
   db: DbClient,
@@ -233,19 +237,38 @@ export async function writePriceChange(
     if (linkProblem) return linkProblem;
     let oldPrice = input.oldPrice ?? null;
     let warnings: string[] = [];
+    let laterChangeSaved = false;
     if (input.listingAppointmentId) {
-      const { data: listing } = await db
-        .from("listing_appointments")
-        .select("id, actual_list_price, property_address")
-        .eq("id", input.listingAppointmentId)
-        .eq("user_id", userId)
-        .maybeSingle();
-      if (oldPrice === null && listing?.actual_list_price != null) oldPrice = Number(listing.actual_list_price);
+      const [{ data: listing }, { data: changes }] = await Promise.all([
+        db.from("listing_appointments")
+          .select("id, actual_list_price, estimated_list_price, property_address")
+          .eq("id", input.listingAppointmentId)
+          .eq("user_id", userId)
+          .maybeSingle(),
+        db.from("listing_price_changes")
+          .select("id, changed_on, old_price, new_price")
+          .eq("listing_appointment_id", input.listingAppointmentId)
+          .eq("user_id", userId),
+      ]);
+      const others = ((changes ?? []) as Array<{ id: string; changed_on: string; old_price: unknown; new_price: unknown }>)
+        .filter((c) => c.id !== id)
+        .sort((x, y) => x.changed_on.localeCompare(y.changed_on));
+      const earlier = others.filter((c) => c.changed_on <= input.changedOn);
+      const later = others.filter((c) => c.changed_on > input.changedOn);
+      laterChangeSaved = later.length > 0;
+      if (oldPrice === null) {
+        const priceOf = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+        oldPrice = earlier.length
+          ? priceOf(earlier[earlier.length - 1].new_price)
+          : later.length
+            ? priceOf(later[0].old_price)
+            : priceOf(listing?.actual_list_price) ?? priceOf(listing?.estimated_list_price);
+      }
       if (listing && !hasCivicNumber(listing.property_address as string | null)) warnings = [NO_CIVIC_NUMBER_WARNING];
     }
     const { error, alreadySaved } = await insertOnce(db, "listing_price_changes", priceChangeRow({ ...input, oldPrice }, userId, id), userId);
     if (error) return refused("save the price change", error);
-    if (input.listingAppointmentId && !alreadySaved) {
+    if (input.listingAppointmentId && !alreadySaved && !laterChangeSaved) {
       const { error: listError } = await db
         .from("listing_appointments")
         .update({ actual_list_price: input.newPrice, updated_at: new Date().toISOString() })
@@ -255,7 +278,10 @@ export async function writePriceChange(
         return { ok: true, id, message: "Price change saved, but the listing's price couldn't be updated. Change it on the listing.", warnings };
       }
     }
-    return { ok: true, message: "Price change saved.", id, alreadySaved, warnings };
+    const message = laterChangeSaved
+      ? "Price change saved. A later change is already on file, so the listing's current price stays as it is."
+      : "Price change saved.";
+    return { ok: true, message, id, alreadySaved, warnings };
   } catch (err) {
     return thrown("save the price change", err);
   }

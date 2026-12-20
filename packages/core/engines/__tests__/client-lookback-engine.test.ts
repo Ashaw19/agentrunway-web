@@ -136,6 +136,46 @@ describe("sellerLookback", () => {
   });
 });
 
+describe("sellerLookback, review fixes", () => {
+  const booked = { appointment_date: "2026-10-01", listing_agreement_date: null, actual_list_price: null, estimated_list_price: 350000, actual_sale_price: null, status: "scheduled" };
+  it("never counts days on market for a booked appointment that didn't list", () => {
+    const lb = sellerLookback({ listing: booked, showings: [], offers: [], priceChanges: [], today: "2026-12-20" });
+    expect(lb.listed).toBeNull();
+    expect(lb.daysOnMarket).toBeNull();
+    expect(lb.stillForSale).toBe(false);
+  });
+  it("counts from the listing agreement even while the status still says scheduled", () => {
+    const lb = sellerLookback({ listing: { ...booked, listing_agreement_date: "2026-12-01" }, showings: [], offers: [], priceChanges: [], today: "2026-12-20" });
+    expect(lb.daysOnMarket).toBe(19);
+    expect(lb.stillForSale).toBe(true);
+  });
+  it("takes the estimate as the first price when the first change has no old price", () => {
+    const lb = sellerLookback({
+      listing: { ...booked, status: "active", actual_list_price: 380000, estimated_list_price: 400000 },
+      showings: [], offers: [],
+      priceChanges: [{ changed_on: "2026-11-01", old_price: null, new_price: 380000 }],
+      today: "2026-12-20",
+    });
+    expect(lb.firstListPrice).toBe(400000);
+    expect(lb.totalPriceChange).toBe(-20000);
+  });
+});
+
+describe("lookbackTotalsByYear, review fixes", () => {
+  it("puts an ended listing with no closing in the year it listed, never the year it's viewed", () => {
+    const expired = sellerLookback({
+      listing: { appointment_date: "2023-03-01", listing_agreement_date: "2023-03-05", actual_list_price: 300000, status: "expired" },
+      showings: [], offers: [], priceChanges: [], today: "2026-12-20",
+    });
+    const neverListed = sellerLookback({
+      listing: { appointment_date: "2023-03-01", status: "lost" }, showings: [], offers: [], priceChanges: [], today: "2026-12-20",
+    });
+    const years = lookbackTotalsByYear({ buyers: [], sellers: [expired, neverListed], buyerOffers: [], listingOffers: [], today: "2026-12-20" });
+    expect(years.map((y) => y.year)).toEqual([2023]);
+    expect(years[0].sellersFinished).toBe(1);
+  });
+});
+
 describe("median", () => {
   it("handles odd, even and empty lists", () => {
     expect(median([3, 1, 2])).toBe(2);

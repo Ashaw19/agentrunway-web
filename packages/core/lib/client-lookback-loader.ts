@@ -17,6 +17,7 @@
 
 import type { DbClient } from "./db-client";
 import type { ListingPriceChange, ListingShowing, Offer } from "../types/database";
+import { atlanticISODate } from "./local-date";
 import {
   buyerLookback,
   lookbackTotalsByYear,
@@ -27,7 +28,8 @@ import {
   type YearTotals,
 } from "../engines/client-lookback-engine";
 
-const ROW_CAP = 5000;
+/** The most rows read from one table (a safety stop, far above one agent's records). */
+const ROW_CAP = 20000;
 
 interface ListingRow extends SellerListing {
   id: string;
@@ -53,42 +55,66 @@ export interface ClientLookback {
 
 interface RawData {
   clients: Array<{ id: string; created_at: string; first_contacted_at: string | null }>;
-  firstActivity: Map<string, string>;
+  /** Each client's activity days, oldest first. */
+  activityDays: Map<string, string[]>;
   propertyShowings: Array<{ client_id: string; showing_date: string }>;
   offers: Offer[];
   listingShowings: ListingShowing[];
   priceChanges: ListingPriceChange[];
   listings: ListingRow[];
   records: Array<{ client_id: string | null; side: string | null; close_date: string | null }>;
-  buyerDeals: Array<{ id: string; client_id: string | null }>;
+  buyerDeals: Array<{ id: string; client_id: string | null; created_at: string }>;
   dealCloses: Array<{ pipeline_deal_id: string | null; date: string; status: string | null }>;
 }
 
-async function rows<T>(query: PromiseLike<{ data: unknown; error: { message?: string } | null }>, what: string): Promise<T[]> {
-  const { data, error } = await query;
-  if (error) throw new Error(`Couldn't read ${what}: ${error.message ?? "something went wrong"}`);
-  return (data as T[] | null) ?? [];
+type Query = PromiseLike<{ data: unknown; error: { message?: string } | null }> & {
+  range: (from: number, to: number) => Query;
+};
+
+/** PostgREST returns at most 1,000 rows a request: read page by page. */
+const PAGE = 1000;
+async function allRows<T>(make: () => Query, what: string): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; out.length < ROW_CAP; from += PAGE) {
+    const { data, error } = await make().range(from, from + PAGE - 1);
+    if (error) throw new Error(`Couldn't read ${what}: ${error.message ?? "something went wrong"}`);
+    const page = (data as T[] | null) ?? [];
+    out.push(...page);
+    if (page.length < PAGE) break;
+  }
+  return out;
+}
+
+/** An .in() filter in chunks, so a long id list never makes a URL too long. */
+async function inChunks<T>(ids: string[], make: (chunk: string[]) => Query, what: string): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += 100) out.push(...(await allRows<T>(() => make(ids.slice(i, i + 100)), what)));
+  return out;
 }
 
 async function loadRaw(db: DbClient, userId: string, clientIds: string[] | null): Promise<RawData> {
-  const scoped = (q: any) => (clientIds ? q.in("client_id", clientIds) : q); // eslint-disable-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const scoped = (q: any): Query => (clientIds ? q.in("client_id", clientIds) : q);
   const [offers, listingShowings, priceChanges, listings, propertyShowings, records, buyerDeals] = await Promise.all([
-    rows<Offer>(scoped(db.from("offers").select("*").eq("user_id", userId)).limit(ROW_CAP), "offers"),
-    rows<ListingShowing>(scoped(db.from("listing_showings").select("*").eq("user_id", userId)).limit(ROW_CAP), "listing showings"),
-    rows<ListingPriceChange>(scoped(db.from("listing_price_changes").select("*").eq("user_id", userId)).limit(ROW_CAP), "price changes"),
-    rows<ListingRow>(
-      scoped(db.from("listing_appointments")
+    allRows<Offer>(() => scoped(db.from("offers").select("*").eq("user_id", userId).order("id")), "offers"),
+    allRows<ListingShowing>(() => scoped(db.from("listing_showings").select("*").eq("user_id", userId).order("id")), "listing showings"),
+    allRows<ListingPriceChange>(() => scoped(db.from("listing_price_changes").select("*").eq("user_id", userId).order("id")), "price changes"),
+    allRows<ListingRow>(
+      () => scoped(db.from("listing_appointments")
         .select("id, client_id, property_address, appointment_date, listing_agreement_date, estimated_list_price, actual_list_price, actual_sale_price, status")
-        .eq("user_id", userId)).limit(ROW_CAP),
+        .eq("user_id", userId).order("id")),
       "listings",
     ),
-    rows<{ client_id: string; showing_date: string }>(scoped(db.from("property_showings").select("client_id, showing_date").eq("user_id", userId)).limit(ROW_CAP), "showings"),
-    rows<{ client_id: string | null; side: string | null; close_date: string | null }>(
-      scoped(db.from("client_records").select("client_id, side, close_date").eq("user_id", userId)).limit(ROW_CAP),
+    allRows<{ client_id: string; showing_date: string }>(
+      () => scoped(db.from("property_showings").select("client_id, showing_date").eq("user_id", userId).order("id")),
+      "showings",
+    ),
+    allRows<{ client_id: string | null; side: string | null; close_date: string | null }>(
+      () => scoped(db.from("client_records").select("client_id, side, close_date").eq("user_id", userId).order("id")),
       "deal history",
     ),
-    rows<{ id: string; client_id: string | null }>(
-      scoped(db.from("pipeline_deals").select("id, client_id").eq("user_id", userId).eq("side", "buyer")).limit(ROW_CAP),
+    allRows<{ id: string; client_id: string | null; created_at: string }>(
+      () => scoped(db.from("pipeline_deals").select("id, client_id, created_at").eq("user_id", userId).eq("side", "buyer").order("id")),
       "potential deals",
     ),
   ]);
@@ -103,39 +129,40 @@ async function loadRaw(db: DbClient, userId: string, clientIds: string[] | null)
 
   const dealIds = buyerDeals.map((d) => d.id);
   const [clients, activities, dealCloses] = await Promise.all([
-    ids.length
-      ? rows<{ id: string; created_at: string; first_contacted_at: string | null }>(
-          db.from("clients").select("id, created_at, first_contacted_at").eq("user_id", userId).in("id", ids),
-          "clients",
-        )
-      : Promise.resolve([]),
-    ids.length
-      ? rows<{ client_id: string; activity_date: string }>(
-          db.from("contact_activities").select("client_id, activity_date").eq("user_id", userId).in("client_id", ids)
-            .order("activity_date", { ascending: true }).limit(ROW_CAP),
-          "activities",
-        )
-      : Promise.resolve([]),
-    dealIds.length
-      ? rows<{ pipeline_deal_id: string | null; date: string; status: string | null }>(
-          db.from("transactions").select("pipeline_deal_id, date, status").eq("user_id", userId).in("pipeline_deal_id", dealIds),
-          "closed deals",
-        )
-      : Promise.resolve([]),
+    inChunks<{ id: string; created_at: string; first_contacted_at: string | null }>(
+      ids, (chunk) => db.from("clients").select("id, created_at, first_contacted_at").eq("user_id", userId).in("id", chunk).order("id"), "clients",
+    ),
+    inChunks<{ client_id: string; activity_date: string }>(
+      ids, (chunk) => db.from("contact_activities").select("client_id, activity_date").eq("user_id", userId).in("client_id", chunk).order("id"), "activities",
+    ),
+    inChunks<{ pipeline_deal_id: string | null; date: string; status: string | null }>(
+      dealIds, (chunk) => db.from("transactions").select("pipeline_deal_id, date, status").eq("user_id", userId).in("pipeline_deal_id", chunk).order("id"), "closed deals",
+    ),
   ]);
 
-  const firstActivity = new Map<string, string>();
+  const activityDays = new Map<string, string[]>();
   for (const a of activities) {
-    const seen = firstActivity.get(a.client_id);
-    if (!seen || a.activity_date < seen) firstActivity.set(a.client_id, a.activity_date);
+    const day = dayOf(a.activity_date);
+    if (!day) continue;
+    const list = activityDays.get(a.client_id) ?? [];
+    list.push(day);
+    activityDays.set(a.client_id, list);
   }
+  for (const list of activityDays.values()) list.sort();
 
-  return { clients, firstActivity, propertyShowings, offers, listingShowings, priceChanges, listings, records, buyerDeals, dealCloses };
+  return { clients, activityDays, propertyShowings, offers, listingShowings, priceChanges, listings, records, buyerDeals, dealCloses };
 }
 
-function latestDay(days: Array<string | null | undefined>): string | null {
-  const real = days.filter((d): d is string => !!d).sort();
-  return real.length ? real[real.length - 1] : null;
+/** A stored date or timestamp as its Atlantic calendar day. */
+function dayOf(v: string | null | undefined): string | null {
+  if (!v) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : atlanticISODate(d);
+}
+
+function sortedDays(days: Array<string | null | undefined>): string[] {
+  return days.filter((d): d is string => !!d).sort();
 }
 
 function buildForClient(raw: RawData, clientId: string, today: string): ClientLookback {
@@ -150,46 +177,69 @@ function buildForClient(raw: RawData, clientId: string, today: string): ClientLo
   const records = raw.records.filter((r) => r.client_id === clientId);
   const buyerOffers = offers.filter((o) => o.side === "buyer");
   const listingOffers = offers.filter((o) => o.side === "listing");
-  const buyerDealIds = new Set(raw.buyerDeals.filter((d) => d.client_id === clientId).map((d) => d.id));
+  const buyerDeals = raw.buyerDeals.filter((d) => d.client_id === clientId);
+  const buyerDealIds = new Set(buyerDeals.map((d) => d.id));
 
   let buyer: BuyerLookback | null = null;
-  if (client && (buyerOffers.length || showings.length || buyerDealIds.size)) {
-    const recordClose = latestDay(records.filter((r) => r.side === "buyer" || r.side === "both").map((r) => r.close_date));
-    const dealClose = latestDay(
-      raw.dealCloses.filter((t) => t.pipeline_deal_id && buyerDealIds.has(t.pipeline_deal_id) && t.status !== "fallen").map((t) => t.date),
-    );
+  if (client && (buyerOffers.length || showings.length || buyerDeals.length)) {
+    // This search starts at its first showing, offer or potential deal. A
+    // repeat client's earlier purchase closed before that: it isn't this
+    // search's closing, and contact before it isn't this search's first contact.
+    const cycleStart = sortedDays([
+      ...showings.map((s) => s.showing_date),
+      ...buyerOffers.map((o) => o.offer_date),
+      ...buyerDeals.map((d) => dayOf(d.created_at)),
+    ])[0] ?? null;
+    const closes = sortedDays([
+      ...records.filter((r) => r.side === "buyer" || r.side === "both").map((r) => r.close_date),
+      ...raw.dealCloses
+        .filter((t) => t.pipeline_deal_id && buyerDealIds.has(t.pipeline_deal_id) && t.status !== "fallen")
+        .map((t) => t.date),
+    ]);
+    const before = cycleStart ? closes.filter((d) => d < cycleStart) : [];
+    const previousClose = before.length ? before[before.length - 1] : null;
+    const thisClose = cycleStart ? closes.find((d) => d >= cycleStart) ?? null : closes[closes.length - 1] ?? null;
+    const activities = raw.activityDays.get(clientId) ?? [];
     buyer = buyerLookback({
-      client,
-      firstActivityAt: raw.firstActivity.get(clientId) ?? null,
+      client: previousClose
+        ? { created_at: cycleStart!, first_contacted_at: null }
+        : client,
+      firstActivityAt: previousClose ? activities.find((d) => d > previousClose) ?? null : activities[0] ?? null,
       showings,
       offers: buyerOffers,
-      closeDate: recordClose ?? dealClose,
+      closeDate: thisClose,
       today,
     });
   }
 
   const sellers: SellerLookbackForListing[] = [];
   if (listings.length || listingOffers.length || listingShowings.length || priceChanges.length) {
-    const sellerClose = latestDay(records.filter((r) => r.side === "seller" || r.side === "both").map((r) => r.close_date));
+    const sellerCloses = sortedDays(records.filter((r) => r.side === "seller" || r.side === "both").map((r) => r.close_date));
     const latest = listings[listings.length - 1]?.id ?? null;
     const belongs = (listingId: string | null, target: string | null) => (listingId ?? latest) === target;
     const targets: Array<ListingRow | null> = listings.length ? listings : [null];
-    for (const listing of targets) {
+    targets.forEach((listing, i) => {
       const target = listing?.id ?? null;
+      const theseOffers = listingOffers.filter((o) => belongs(o.listing_appointment_id, target));
+      // A sale closes after its own listing began and before the next one did.
+      const from = listing?.appointment_date ?? sortedDays(theseOffers.map((o) => o.offer_date))[0] ?? null;
+      const until = targets[i + 1]?.appointment_date ?? null;
+      const closeDate = from
+        ? sellerCloses.find((d) => d >= from && (!until || d < until)) ?? null
+        : null;
       sellers.push({
         listingId: target,
-        propertyAddress: listing?.property_address ?? listingOffers[0]?.property_address ?? null,
+        propertyAddress: listing?.property_address ?? theseOffers[0]?.property_address ?? null,
         lookback: sellerLookback({
           listing,
           showings: listingShowings.filter((s) => belongs(s.listing_appointment_id, target)),
-          offers: listingOffers.filter((o) => belongs(o.listing_appointment_id, target)),
+          offers: theseOffers,
           priceChanges: priceChanges.filter((p) => belongs(p.listing_appointment_id, target)),
-          // The closing date belongs to the latest listing only.
-          closeDate: target === latest ? sellerClose : null,
+          closeDate,
           today,
         }),
       });
-    }
+    });
   }
 
   return { clientId, buyer, sellers, offers, listingShowings, priceChanges };
