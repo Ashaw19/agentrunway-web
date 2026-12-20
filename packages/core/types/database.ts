@@ -2560,6 +2560,73 @@ export interface DealCondition {
   updated_at:               string;
 }
 
+// ── Offers, listing showings, price changes (migration 00220) ──────────────
+// Lists, labels and checks: packages/core/lib/offers.ts. Writers:
+// lib/offer-writers.ts. Figures: engines/client-lookback-engine.ts.
+
+/** buyer = an offer Andrew wrote for his buyer; listing = an offer received on his listing. */
+export type OfferSide = "buyer" | "listing";
+export type OfferResult = "pending" | "countered" | "accepted" | "lost" | "withdrawn";
+export type OfferLostReason = "price" | "terms" | "conditions" | "competing_offer" | "seller_declined" | "other";
+export type ListingInterest = "none" | "some" | "strong";
+
+export interface Offer {
+  id:                     string;
+  user_id:                string;
+  side:                   OfferSide;
+  client_id:              string | null;
+  pipeline_deal_id:       string | null;
+  listing_appointment_id: string | null;
+  transaction_id:         string | null;
+  property_address:       string;
+  list_price:             number | null;
+  offer_price:            number | null;
+  escalation_cap:         number | null;
+  offer_date:             string;            // YYYY-MM-DD
+  /** The number of OTHER offers on the property; null = not known. */
+  competing_offers:       number | null;
+  conditions:             DealConditionKind[];
+  other_party:            string | null;
+  result:                 OfferResult;
+  result_date:            string | null;
+  lost_reason:            OfferLostReason | null;
+  winning_price:          number | null;
+  /** An accepted offer that fell through: the day, and the condition it fell through on. */
+  collapsed_on:           string | null;
+  collapse_condition:     DealConditionKind | null;
+  notes:                  string;
+  created_at:             string;
+  updated_at:             string;
+}
+
+/** A showing of Andrew's listing by another agent. */
+export interface ListingShowing {
+  id:                     string;
+  user_id:                string;
+  client_id:              string | null;
+  listing_appointment_id: string | null;
+  showing_date:           string;
+  showing_agent:          string | null;
+  brokerage:              string | null;
+  feedback:               string;
+  interest:               ListingInterest | null;
+  created_at:             string;
+  updated_at:             string;
+}
+
+export interface ListingPriceChange {
+  id:                     string;
+  user_id:                string;
+  client_id:              string | null;
+  listing_appointment_id: string | null;
+  changed_on:             string;
+  old_price:              number | null;
+  new_price:              number;
+  notes:                  string;
+  created_at:             string;
+  updated_at:             string;
+}
+
 export interface WorkContact {
   id:          string;
   user_id:     string;
