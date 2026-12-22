@@ -104,7 +104,7 @@
     "checklistOverdue_one": "{{count}} élément de votre liste de tâches est en retard.",
     "checklistOverdue_many": "{{count}} d'éléments de votre liste de tâches sont en retard.",
     "checklistOverdue_other": "{{count}} éléments de votre liste de tâches sont en retard.",
-    "noUrgentItems": "Aucun élément urgent pour le moment. Revenez plus tard ou continuez à développer votre pipeline.",
+    "noUrgentItems": "Rien ici ne demande votre attention pour le moment.",
     "footerTip": "Votre briefing se met à jour au fil de la journée lorsque vous enregistrez des activités et concluez des transactions. Tirez vers le bas pour actualiser.",
     "score": "Score",
     "ytdGci": "RBC cumul",
@@ -112,7 +112,11 @@
     "goalProgress": "Progression de l'objectif · Jour {{day}}/365",
     "percentOfGoal": "{{percent}} % de l'objectif",
     "aheadOfPace": "En avance sur le rythme",
-    "behindPace": "{{amount}} en retard sur le rythme"
+    "behindPace": "{{amount}} en retard sur le rythme",
+    "cardTitle": "Briefing du matin",
+    "cardLoading": "Chargement de votre briefing...",
+    "cardToday": "AU DOSSIER",
+    "cardAlerts": "ALERTES"
   },
   "search": {
     "placeholder": "Nom, adresse ou téléphone",

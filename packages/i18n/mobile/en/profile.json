@@ -111,7 +111,7 @@
     "nothingNew": "Nothing new in your briefing",
     "checklistOverdue_one": "{{count}} checklist item is overdue.",
     "checklistOverdue_other": "{{count}} checklist items are overdue.",
-    "noUrgentItems": "No urgent items right now. Check back later or keep building your pipeline.",
+    "noUrgentItems": "Nothing here needs you right now.",
     "footerTip": "Your briefing updates throughout the day as you log activities and close deals. Pull down to refresh.",
     "score": "Score",
     "ytdGci": "YTD GCI",
@@ -119,7 +119,11 @@
     "goalProgress": "Goal progress · Day {{day}}/365",
     "percentOfGoal": "{{percent}}% of goal",
     "aheadOfPace": "Ahead of pace",
-    "behindPace": "{{amount}} behind pace"
+    "behindPace": "{{amount}} behind pace",
+    "cardTitle": "Morning Briefing",
+    "cardLoading": "Loading your briefing...",
+    "cardToday": "ON RECORD",
+    "cardAlerts": "ALERTS"
   },
   "search": {
     "placeholder": "Search names, addresses, phone numbers",

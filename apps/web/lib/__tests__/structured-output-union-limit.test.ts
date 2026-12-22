@@ -16,7 +16,6 @@ import { mailUnderstandingSchema, mailUnderstandingWireSchema } from "../mail/un
 import { documentReadingSchema } from "../deals/document-reader";
 import { PdfStatementSchema } from "../statement-import/pdf-extract";
 import { ModelClassificationSchema } from "../statement-import/classify-model";
-import { MorningBriefingSchema } from "../ai/precompute";
 import * as aiOutputs from "@agent-runway/core/schemas/ai-outputs";
 
 /** Claude's limit, from the API's own error message. */
@@ -40,7 +39,6 @@ const SCHEMAS: Record<string, z.ZodType> = {
   documentReadingSchema,
   PdfStatementSchema,
   ModelClassificationSchema,
-  MorningBriefingSchema,
   ...(Object.fromEntries(
     Object.entries(aiOutputs).filter(([k, v]) => k.endsWith("Schema") && typeof (v as z.ZodType)?.safeParse === "function"),
   ) as Record<string, z.ZodType>),

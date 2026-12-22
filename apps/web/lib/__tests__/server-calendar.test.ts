@@ -360,10 +360,6 @@ describe("REGRESSION — a timestamp column is never range-filtered with a bare 
       bounds: ["days.from", "days.to"],
       why: "atlanticDays(): atlanticDayStart instants for the period's first and last day",
     },
-    "apps/web/lib/ai/briefing-metrics.ts": {
-      bounds: ["dates.fourteenDaysAgo"],
-      why: "briefingDateRanges(): now minus 14 days, toISOString()",
-    },
     "apps/web/lib/mail/sync.ts": {
       bounds: ["claimedBefore", "since", "state.started_at"],
       why: "runMailSync passes instants: now minus 15 minutes toISOString(), and atlanticDayStart(today).toISOString(); listUnapplied bounds by mail_sync_state.started_at, a timestamptz read back from the database",

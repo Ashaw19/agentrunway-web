@@ -76,7 +76,6 @@ import { addDaysISO, atlanticISODate, atlanticMonth, atlanticNoon, atlanticYear 
 import { nextBirthdayDate } from "@/lib/crm/next-birthday";
 import {
   quietLeadCandidates,
-  sphereCandidates,
   scanCallCardScore,
   callReasonFor,
   callCardCopy,
@@ -1372,25 +1371,8 @@ export async function detectAndDraftForUser(
       });
     }
 
-    // 9b. Buyer inventory match: active buyer with known areas of interest
-    if (
-      facts.areas_of_interest &&
-      facts.goal?.toLowerCase().includes("buy") &&
-      (client.status === "boarding" || client.status === "scheduled")
-    ) {
-      inserts.push({
-        user_id:          userId,
-        client_id:        client.id,
-        opportunity_type: "buyer_inventory_match",
-        trigger_date:     triggerDateStr,
-        context: enrichContext(
-          { areas_of_interest: facts.areas_of_interest, budget_context: facts.budget_context, goal: facts.goal },
-          "buyer_inventory_match", facts,
-          `Active buyer interested in ${facts.areas_of_interest} — proactive inventory update`,
-        ),
-        status: "draft",
-      });
-    }
+    // No "new listings match" outreach for a buyer: nothing here reads the
+    // listings, so the match was never checked (2026-12-22).
 
     // 9c. Seller timing hesitation: known objection or hesitation for potential sellers
     if (
@@ -1436,23 +1418,6 @@ export async function detectAndDraftForUser(
           status: "draft",
         });
       }
-    }
-
-    // 9e. Educational value for inactive: client has a known interest topic and is idle
-    if (facts.last_key_topic && isIdle && !facts.pain_point) {
-      // Don't double-fire if pain_point_inactive already covers this client
-      inserts.push({
-        user_id:          userId,
-        client_id:        client.id,
-        opportunity_type: "educational_value_inactive",
-        trigger_date:     triggerDateStr,
-        context: enrichContext(
-          { last_key_topic: facts.last_key_topic, areas_of_interest: facts.areas_of_interest },
-          "educational_value_inactive", facts,
-          `Idle client with known interest in "${facts.last_key_topic}" — educational touchpoint`,
-        ),
-        status: "draft",
-      });
     }
   }
 
@@ -2431,6 +2396,12 @@ export interface TopOpportunityOptions {
   now?:              Date;
   /** Clients done for today (contacted, skipped, stopped or archived): not picked again today. */
   excludeClientIds?: readonly string[];
+  /**
+   * Keep only candidates this accepts, before the slots are filled, so one it
+   * refuses never takes a place. The morning briefing passes its own test of
+   * a real reason (core lib/morning-briefing.ts).
+   */
+  accept?: (c: { opportunity_type: string; trigger_date: string; context: Record<string, unknown> }) => boolean;
 }
 
 /**
@@ -2745,12 +2716,6 @@ export async function getTopOpportunities(
         trigger_date: triggerMonthKey, context: enrichContext({ pain_point: facts.pain_point }, "pain_point_inactive", facts, inactiveReason),
       });
     }
-    if (facts.areas_of_interest && facts.goal?.toLowerCase().includes("buy") && (client.status === "boarding" || client.status === "scheduled")) {
-      inserts.push({
-        user_id: userId, client_id: clientId, opportunity_type: "buyer_inventory_match",
-        trigger_date: triggerMonthKey, context: enrichContext({ areas_of_interest: facts.areas_of_interest, budget: facts.budget_context }, "buyer_inventory_match", facts, "Active buyer with target areas"),
-      });
-    }
     if (facts.objection && (facts.goal?.toLowerCase().includes("sell") || facts.motivation?.toLowerCase().includes("sell"))) {
       inserts.push({
         user_id: userId, client_id: clientId, opportunity_type: "seller_timing_hesitation",
@@ -2785,11 +2750,10 @@ export async function getTopOpportunities(
       : { ...c.context, identity_missing: sender.reason, identity_missing_label: CONSENT_SENDER_GAP_LABEL[sender.missing as ConsentSenderGap] ?? "Needs your sender details" },
   })));
 
-  // Call cards (2026-10-07): active leads going quiet, and a capped sphere
-  // rotation for contacts Scan otherwise can't see. Scan-only, call-first;
-  // see lib/crm/scan-call-cards.ts.
+  // Call cards: active leads going quiet (lib/crm/scan-call-cards.ts).
+  // Contacts with no deal and nothing on record get no card: being in the
+  // database is not a reason to reach out (Andrew, 2026-12-22).
   inserts.push(...quietLeadCandidates(clients, recentlyContactedIds));
-  inserts.push(...sphereCandidates(clients, new Set(lastCloseByClient.keys()), recentlyContactedIds));
 
   // ── Score + filter ──────────────────────────────────────────────────────────
   for (const insert of inserts) {
@@ -2819,7 +2783,7 @@ export async function getTopOpportunities(
       inserts as { client_id: string; opportunity_type: string; trigger_date: string; context: Record<string, unknown> }[],
       dismissals,
       now,
-    ).filter((c) => !excluded.has(c.client_id)),
+    ).filter((c) => !excluded.has(c.client_id) && (opts.accept?.(c) ?? true)),
     clientLifetimeGci(records),
     limit,
     opts.pinnedClientIds ?? [],

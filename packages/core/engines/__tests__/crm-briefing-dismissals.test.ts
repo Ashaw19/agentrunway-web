@@ -11,8 +11,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { briefingDismissKey, computeIntelligenceBriefing } from "../crm-analytics-engine";
-import type { Client, ContactActivity } from "../../types/database";
+import { briefingDismissKey, computeIntelligenceBriefing as compute } from "../crm-analytics-engine";
+import type { Client, ClientRecord, ContactActivity } from "../../types/database";
 
 const NOW = new Date(2026, 10, 17, 12, 0, 0);
 
@@ -89,8 +89,17 @@ function makeActivity(clientId: string, daysAgo: number, id = `a_${clientId}_${d
   };
 }
 
-/** n long-term contacts with no contact logged, named so they sort c01, c02, ... */
-function longTermContacts(n: number): Client[] {
+/** A closing old enough that no anniversary, milestone or renewal rule fires (12.5 years ago). */
+function oldClosing(clientId: string): ClientRecord {
+  return { ...({} as ClientRecord), id: `r_${clientId}`, user_id: "u1", client_id: clientId, close_date: iso(4565).slice(0, 10) };
+}
+
+/** Check-ins are for past clients only, so every client here has one old closing. */
+const computeIntelligenceBriefing = (...[clients, activities, , ...rest]: Parameters<typeof compute>) =>
+  compute(clients, activities, clients.map((c) => oldClosing(c.id)), ...rest);
+
+/** n past clients with no contact logged, named so they sort c01, c02, ... */
+function pastClients(n: number): Client[] {
   return Array.from({ length: n }, (_, i) => {
     const id = `c${String(i + 1).padStart(2, "0")}`;
     return makeClient({ id, name: `Contact ${id}`, first_contacted_at: null });
@@ -101,7 +110,7 @@ const checkIns = (items: { type: string }[]) => items.filter((i) => i.type === "
 
 describe("briefing dismissKey", () => {
   it("a check-in with no contact logged is keyed to 'none'", () => {
-    const [c] = longTermContacts(1);
+    const [c] = pastClients(1);
     const { items } = computeIntelligenceBriefing([c], [], []);
     expect(checkIns(items)).toHaveLength(1);
     expect(items[0].dismissKey).toBe(`checkin_${c.id}@none`);
@@ -121,7 +130,7 @@ describe("briefing dismissKey", () => {
   });
 
   it("with nothing dismissed every item carries a key and the list is unchanged", () => {
-    const clients = longTermContacts(3);
+    const clients = pastClients(3);
     const a = computeIntelligenceBriefing(clients, [], []);
     const b = computeIntelligenceBriefing(clients, [], [], undefined, new Date(), { dismissedKeys: new Set() });
     expect(a.items.every((i) => i.dismissKey.length > 0)).toBe(true);
@@ -131,7 +140,7 @@ describe("briefing dismissKey", () => {
 
 describe("dismissed briefing items stay dismissed", () => {
   it("a dismissed check-in is left out, and the counts follow", () => {
-    const clients = longTermContacts(3);
+    const clients = pastClients(3);
     const first = computeIntelligenceBriefing(clients, [], []);
     const gone = first.items[0].dismissKey;
     const after = computeIntelligenceBriefing(clients, [], [], undefined, new Date(), { dismissedKeys: new Set([gone]) });
@@ -141,7 +150,7 @@ describe("dismissed briefing items stay dismissed", () => {
   });
 
   it("with more than ten check-ins waiting, dismissing the ten shown moves the next ones up", () => {
-    const clients = longTermContacts(15);
+    const clients = pastClients(15);
     const first = computeIntelligenceBriefing(clients, [], []);
     expect(checkIns(first.items)).toHaveLength(10);
     const shown = new Set(first.items.map((i) => i.dismissKey));
@@ -152,7 +161,7 @@ describe("dismissed briefing items stay dismissed", () => {
   });
 
   it("when every check-in is dismissed the briefing is empty", () => {
-    const clients = longTermContacts(4);
+    const clients = pastClients(4);
     const keys = new Set(computeIntelligenceBriefing(clients, [], []).items.map((i) => i.dismissKey));
     const after = computeIntelligenceBriefing(clients, [], [], undefined, new Date(), { dismissedKeys: keys });
     expect(after.totalCount).toBe(0);
@@ -173,7 +182,7 @@ describe("dismissed briefing items stay dismissed", () => {
 
 describe("Dismiss all check-ins", () => {
   it("checkInsDue lists every check-in due, past the ten shown", () => {
-    const clients = longTermContacts(15);
+    const clients = pastClients(15);
     const r = computeIntelligenceBriefing(clients, [], []);
     expect(checkIns(r.items)).toHaveLength(10);
     expect(r.checkInsDue).toHaveLength(15);
@@ -181,7 +190,7 @@ describe("Dismiss all check-ins", () => {
   });
 
   it("dismissing every key in checkInsDue leaves no check-ins", () => {
-    const clients = longTermContacts(15);
+    const clients = pastClients(15);
     const keys = new Set(computeIntelligenceBriefing(clients, [], []).checkInsDue.map((t) => t.dismissKey));
     const after = computeIntelligenceBriefing(clients, [], [], undefined, new Date(), { dismissedKeys: keys });
     expect(checkIns(after.items)).toHaveLength(0);
@@ -190,7 +199,7 @@ describe("Dismiss all check-ins", () => {
 
   it("checkInsDue holds only check-ins", () => {
     const vip = makeClient({ id: "v1", name: "VIP", tags: ["VIP"], status: "boarding" });
-    const r = computeIntelligenceBriefing([vip, ...longTermContacts(2)], [], []);
+    const r = computeIntelligenceBriefing([vip, ...pastClients(2)], [], []);
     expect(r.items.some((i) => i.type === "vip_overdue")).toBe(true);
     expect(r.checkInsDue.map((t) => t.clientId).sort()).toEqual(["c01", "c02"]);
   });
