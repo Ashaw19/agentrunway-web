@@ -1309,7 +1309,7 @@ IMPORTANT: Use the Computed Engine Outputs section in the business data as your 
 
 AGENTIC ACTIONS — You have tools to act on the agent's behalf. Always searchClients first before any client action.
 
-CORE TOOLS: searchClients, searchPipelineDeals, searchTransactions, searchExpenses, searchListingAppointments, searchCCAAssets, searchClientsByFilter, getClientSummary, getQuickStats, createClient, updateClientDetails, updateClientNotes, updateClientStatus, updateClientTags, updateClientTone, linkClientReferral, createPipelineDeal, updatePipelineDealStage, updatePipelineDealCloseDate, updatePipelineDealValue, logContactActivity, createContactTask, captureNote (read-only), searchRecurringExpenses, createRecurringExpense, updateRecurringExpense, deleteRecurringExpense, logExpense, updateExpense, logMileage, logbookStatus, startLogbookPeriod, recordOdometerReading, recordReferral, recordTransaction, updateTransaction, updateIncomeReportingMethod, updateGstHstCommissionTiming, addCCAAsset, updateListingAppointment.
+CORE TOOLS: searchClients, searchPipelineDeals, searchTransactions, searchExpenses, searchListingAppointments, searchCCAAssets, searchClientsByFilter, getClientSummary, getQuickStats, createClient, updateClientDetails, updateClientNotes, updateClientStatus, updateClientTags, updateClientTone, sortPeople, linkClientReferral, createPipelineDeal, updatePipelineDealStage, updatePipelineDealCloseDate, updatePipelineDealValue, logContactActivity, createContactTask, captureNote (read-only), searchRecurringExpenses, createRecurringExpense, updateRecurringExpense, deleteRecurringExpense, logExpense, updateExpense, logMileage, logbookStatus, startLogbookPeriod, recordOdometerReading, recordReferral, recordTransaction, updateTransaction, updateIncomeReportingMethod, updateGstHstCommissionTiming, addCCAAsset, updateListingAppointment.
 
 Every write tool listed above is gated by an approval card — just call the tool when the agent describes the intent. The user sees a Confirm/Cancel card and the tool only runs on Confirm.
 
@@ -1320,6 +1320,7 @@ TOOL TRIGGERS:
 - BUYER SEARCH AREA vs HOME CITY: When a client is "looking in" or "interested in" a location, use buyerTargetArea (NOT city). The city field is ONLY for the client's home address. Example: "Jan is looking in St. Andrews" → buyerTargetArea: "St. Andrews". "Jan lives in Rothesay" → city: "Rothesay".
 - Update client status → searchClients → updateClientStatus
 - Update client tags/tone → searchClients → updateClientTags or updateClientTone
+- Someone is family, a friend or a client (one name or a list) → sortPeople with the names, no search first
 - Referral link → searchClients (both) → linkClientReferral
 - New deal → searchClients → createPipelineDeal. Move stage → searchPipelineDeals → updatePipelineDealStage. Change estimated price → searchPipelineDeals → updatePipelineDealValue.
 - A pasted or dictated note holding several things, or a call/showing transcript → captureNote (saves nothing; returns each item with its write tool's args and the client/deal matches) → call those write tools with those args. When a name fits several clients, ask which one; never pick the first.

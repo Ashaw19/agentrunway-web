@@ -25,7 +25,10 @@ import {
   type TextPurpose,
   AGENT_RUNWAY_VOICE,
   TEXT_PURPOSES,
+  buildPersonalTextPrompt,
   buildTextMessagePrompt,
+  mentionsWork,
+  personalContext,
 } from "@/lib/outreach-prompts";
 import { extractFirstName } from "@/lib/ai/draft-services";
 import { excludeCollapsedDeals } from "@/lib/crm/contactable-records";
@@ -36,7 +39,8 @@ import {
   consentRequestWindow,
   readClientConsent,
 } from "@/lib/crm/consent-gate";
-import { atlanticISODate, atlanticNoon } from "@agent-runway/core/lib/local-date";
+import { APP_TIME_ZONE, atlanticISODate, atlanticNoon } from "@agent-runway/core/lib/local-date";
+import { circleOf } from "@agent-runway/core/lib/people-groups";
 
 export const TEXT_OPPORTUNITY_TYPE = "text_message" as const;
 
@@ -173,7 +177,7 @@ export async function draftTextForClient(input: {
   const { data: client } = await supabase
     .from("clients")
     .select(
-      "id, name, first_name, last_name, city, communication_tone, notes, tags, last_contact_at, phone, phone_type, secondary_phone, secondary_phone_type",
+      "id, name, first_name, last_name, city, communication_tone, personal_circle, notes, tags, last_contact_at, phone, phone_type, secondary_phone, secondary_phone_type",
     )
     .eq("id", clientId)
     .eq("user_id", userId)
@@ -289,24 +293,35 @@ export async function draftTextForClient(input: {
   const clientFirst = (client.first_name as string | null)?.trim() || clientName.split(/\s+/)[0] || clientName;
   const latest = records[0] as { address?: string | null; close_date?: string | null; side?: string | null } | undefined;
 
-  const prompt = buildTextMessagePrompt({
+  // Family and friends get a personal hello whoever asked for the check-in
+  // (the phone, Flight Crew, the background drafts): no real estate, no
+  // brokerage and no opt-out line on it.
+  const circle = purpose === "check_in" ? circleOf(client as { personal_circle?: string | null }) : null;
+  const tone = (client.communication_tone as Tone | null) ?? "friendly";
+  const monthsSinceContact = monthsSince(client.last_contact_at as string | null, atlanticNoon());
+
+  const prompt = circle ? buildPersonalTextPrompt({
+    agentFirst, firstName: clientFirst, circle, tone, monthsSinceContact,
+    today: new Date().toLocaleDateString("en-CA", { timeZone: APP_TIME_ZONE, month: "long", day: "numeric" }),
+  }) : buildTextMessagePrompt({
     agentFirst,
     clientFirst,
     purpose,
     note,
-    tone: ((client.communication_tone as Tone | null) ?? "friendly"),
+    tone,
     city: (client.city as string | null) ?? null,
     lastDeal: latest ? { address: latest.address ?? null, closeDate: latest.close_date ?? null, side: latest.side ?? null } : null,
-    monthsSinceContact: monthsSince(client.last_contact_at as string | null, atlanticNoon()),
+    monthsSinceContact,
   });
   const clientNotes = (client.notes as string | null)?.trim();
   const tags = (client.tags as string[] | null) ?? [];
-  const fullPrompt = [
+  const aboutThem = clientNotes || tags.length
+    ? `Client context (use it to keep the tone right; never quote it back): ${[tags.length ? `tags: ${tags.join(", ")}` : null, clientNotes ? `notes: "${clientNotes}"` : null].filter(Boolean).join("; ")}. If it signals a sensitive situation, keep the text gentle and make no assumptions.`
+    : null;
+  const fullPrompt = circle ? [prompt, personalContext(aboutThem, settings?.ai_voice_guide ?? null)].filter(Boolean).join("\n\n") : [
     prompt,
     AGENT_RUNWAY_VOICE,
-    clientNotes || tags.length
-      ? `Client context (use it to keep the tone right; never quote it back): ${[tags.length ? `tags: ${tags.join(", ")}` : null, clientNotes ? `notes: "${clientNotes}"` : null].filter(Boolean).join("; ")}. If it signals a sensitive situation, keep the text gentle and make no assumptions.`
-      : null,
+    aboutThem,
     settings?.ai_voice_guide
       ? `AGENT VOICE GUIDE (the text must sound like the agent wrote it):\n${settings.ai_voice_guide}`
       : null,
@@ -319,6 +334,7 @@ export async function draftTextForClient(input: {
     const { text } = await generateText({ model: models.default, prompt: fullPrompt, maxOutputTokens: 200, temperature: 0.8, headers });
     raw = text.trim();
     if (!raw) throw new Error("Empty response");
+    if (circle && mentionsWork(raw)) throw new Error("A personal text mentioned work");
   } catch (primaryErr) {
     console.warn("[draft-text] Primary model failed, using fallback:", primaryErr);
     try {
@@ -328,6 +344,7 @@ export async function draftTextForClient(input: {
       console.error("[draft-text] Fallback model failed:", fallbackErr);
     }
   }
+  if (circle && mentionsWork(raw)) raw = "";
   if (!raw) {
     return { status: "skipped", clientId, clientName, reason: "Flight Crew couldn't write this text. Try again in a minute." };
   }
@@ -337,14 +354,14 @@ export async function draftTextForClient(input: {
   // footer setting.
   const body = consentSignOff?.ok
     ? withTextFooter(withConsentLine(finalizeTextBody(raw, null, agentFirst)), consentSignOff.footer)
-    : finalizeTextBody(raw, signOff, agentFirst);
+    : finalizeTextBody(raw, circle ? null : signOff, agentFirst);
   const row = {
     user_id: userId,
     client_id: clientId,
     opportunity_type: TEXT_OPPORTUNITY_TYPE,
     channel: "sms",
     trigger_date: today,
-    context: { purpose, note, phone, ...(input.source ? { source: input.source } : {}) },
+    context: { purpose, note, phone, ...(circle ? { circle } : {}), ...(input.source ? { source: input.source } : {}) },
     status: "ready",
     ai_subject: null,
     ai_body: body,

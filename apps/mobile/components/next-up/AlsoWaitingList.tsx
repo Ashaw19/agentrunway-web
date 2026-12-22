@@ -1,8 +1,8 @@
 /**
  * "Also waiting": one row per section with something no stack card covers,
  * with its count and a chevron. Tapping a row hands it to `onOpen`, which
- * opens its section (or, for the handful row, brings the handful into the
- * stack: lib/next-up-view rowTap).
+ * opens its section (or, for the handful and the family and friends rows,
+ * brings their cards into the stack: lib/next-up-view rowTap).
  *
  * A Checklist row holding exactly one task (swipeTaskId) can be marked done
  * in place: swipe it left (react-native-gesture-handler's ReanimatedSwipeable,
@@ -18,7 +18,7 @@ import { useRef, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import ReanimatedSwipeable, { type SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 import { useTranslation } from "react-i18next";
-import { Briefcase, Check, ChevronRight, Clock, Mail, Phone, Receipt, UserPlus } from "lucide-react-native";
+import { Briefcase, Check, ChevronRight, Clock, Heart, Mail, Phone, Receipt, UserPlus } from "lucide-react-native";
 import type { AlsoWaitingRow, SectionKey } from "@agent-runway/core/lib/next-up/build";
 import { Radius, Space, shadows, useColors, useTheme } from "@/lib/theme";
 import { rowCopy } from "@/lib/next-up-copy";
@@ -39,6 +39,7 @@ const SECTION_ICONS: Readonly<Record<SectionKey, Icon>> = {
   new_leads: UserPlus,
   deals: Briefcase,
   handful: Phone,
+  check_ins: Heart,
   messages: Mail,
   receipts: Receipt,
 };
@@ -59,6 +60,7 @@ export function AlsoWaitingList({ rows, onOpen, onSwipeDone, checklistOverdue = 
       // Theme tokens, so both read in dark mode as in light (a neutral for deals).
       case "deals":     return { fg: c.textMuted, bg: c.cardHighBorder };
       case "handful":   return { fg: c.cyan, bg: c.cyanDim };
+      case "check_ins": return { fg: c.primary, bg: c.primaryDim };
       case "messages":  return { fg: c.purple, bg: c.purpleDim };
       case "receipts":  return { fg: c.success, bg: c.successDim };
     }

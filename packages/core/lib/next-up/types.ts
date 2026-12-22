@@ -61,6 +61,12 @@ export interface NextUpPayload {
   generated_at: string;
   /** Flight Control order, at most `target`. */
   handful:      HandfulItem[];
+  /**
+   * Family and friends due their quarterly check-in (lib/personal-check-ins),
+   * at most 2, apart from the handful: never in `target` or `done_today`.
+   * Missing on a payload saved before 2026-12-22.
+   */
+  check_ins?:   HandfulItem[];
   /** Handful clients on Later: hidden until `until` (ISO instant), holding their slot. */
   snoozed:      { client_id: string; client_name: string; until: string; phone: string | null }[];
   /** The always-on-top counts, by the rules in ./rules. */

@@ -9,6 +9,8 @@
     "./lib/local-date": "./lib/local-date.ts",
     "./lib/listing-go-live": "./lib/listing-go-live.ts",
     "./lib/morning-briefing": "./lib/morning-briefing.ts",
+    "./lib/people-groups": "./lib/people-groups.ts",
+    "./lib/personal-check-ins": "./lib/personal-check-ins.ts",
     "./lib/filed-receipts": "./lib/filed-receipts.ts",
     "./lib/close-quarter": "./lib/close-quarter.ts",
     "./lib/potential-deal": "./lib/potential-deal.ts",

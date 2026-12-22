@@ -34,6 +34,7 @@ import {
   pickTextPhone,
   withConsentLine,
 } from "../draft-text";
+import { mentionsWork } from "@/lib/outreach-prompts";
 import { CONSENT_REQUEST_TEXT_LINE } from "@/lib/crm/consent-gate";
 import { fakeSupabase, type Row } from "./helpers/fake-supabase";
 
@@ -407,5 +408,53 @@ describe("finalizeTextBody", () => {
     expect(body.endsWith(".")).toBe(true);
     expect(name).toBe(signOff);
     expect(optOut).toBe(TEXT_OPT_OUT_LINE);
+  });
+});
+
+describe("family and friends (00222)", () => {
+  const friend = (over: Row = {}) => tables({ clients: [clientRow({ personal_circle: "friend", ...over })] });
+  const prompts = () => mockGenerate.mock.calls.map((c) => String((c[0] as { prompt: string }).prompt));
+  const say = (text: string) => mockGenerate.mockResolvedValueOnce({ text } as Awaited<ReturnType<typeof generateText>>);
+
+  it("get a personal hello: no agent voice, brokerage or opt-out line", async () => {
+    say("Hey Sam, it's been a while. How are you doing?");
+    const { client, writes } = fakeSupabase(friend());
+    const r = await draftTextForClient({ supabase: client, userId: USER, clientId: CLIENT, purpose: "check_in", source: "next_up" });
+    expect(r).toMatchObject({ status: "created", body: "Hey Sam, it's been a while. How are you doing?" });
+    expect(prompts()[0]).toMatch(/to a friend\. Not an agent writing to a client/);
+    expect(prompts()[0]).toMatch(/October 14/);
+    expect(prompts()[0]).not.toMatch(/REAL Broker/);
+    const row = writes.find((w) => w.table === "outreach_queue" && w.op === "upsert")?.payload as Row;
+    expect(row.context).toMatchObject({ circle: "friend", source: "next_up" });
+  });
+
+  it("never see a draft that brought up work: one more try, then none", async () => {
+    say("Hi Sam, how are you? The housing market is busy!");
+    say("Hi Sam, how have you been?");
+    const second = await draftTextForClient({ supabase: fakeSupabase(friend()).client, userId: USER, clientId: CLIENT, purpose: "check_in" });
+    expect(second.body).toBe("Hi Sam, how have you been?");
+
+    say("Thinking of selling? My listings are moving.");
+    say("Call me about your mortgage.");
+    const { client, writes } = fakeSupabase(friend());
+    const none = await draftTextForClient({ supabase: client, userId: USER, clientId: CLIENT, purpose: "check_in" });
+    expect(none.status).toBe("skipped");
+    expect(writes).toEqual([]);
+  });
+
+  it("still get nothing after opting out of texts", async () => {
+    const { client } = fakeSupabase(friend({ sms_opt_out_at: "2026-09-01T12:00:00Z" }));
+    expect((await draftTextForClient({ supabase: client, userId: USER, clientId: CLIENT, purpose: "check_in" })).status).toBe("call_only");
+  });
+
+  it("a message the agent asked for in their own words keeps the usual form", async () => {
+    const { client } = fakeSupabase(friend());
+    const r = await draftTextForClient({ supabase: client, userId: USER, clientId: CLIENT, purpose: "custom", note: "the open house Sunday" });
+    expect(r.body).toContain(TEXT_OPT_OUT_LINE);
+  });
+
+  it("everyday words aren't work", () => {
+    for (const ok of ["Home for Christmas?", "Let me buy you a coffee", "See you at the City Market", "How's the new house?"]) expect(mentionsWork(ok)).toBe(false);
+    for (const no of ["real estate", "a new listing", "Your mortgage", "property values"]) expect(mentionsWork(no)).toBe(true);
   });
 });

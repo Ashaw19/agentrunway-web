@@ -202,7 +202,9 @@ import {
 import { PipelineTab } from "./tabs/pipeline-tab";
 import { useVoiceDraft } from "@/lib/voice/voice-draft-context";
 import type { VoiceDraft } from "@/lib/voice/types";
+import Link from "next/link";
 import { toast } from "sonner";
+import { PersonGroupPicker } from "./components/person-group-picker";
 import { markMemoryStaleClient } from "@/lib/ai/mark-memory-stale";
 import { dealFieldFeedsMemory } from "@/lib/ai/client-memory-deals";
 import { CompleteItemDialog } from "@/components/checklist/complete-item-dialog";
@@ -3618,6 +3620,12 @@ export function ClientsContent({
             <Upload className="h-3.5 w-3.5" />
             Import CSV
           </Button>
+          <Button variant="outline" size="sm" asChild className="gap-1.5 bg-white border-slate-300 text-slate-600 hover:text-slate-900 hover:border-slate-400">
+            <Link href="/crm/sort">
+              <Users className="h-3.5 w-3.5" />
+              Sort people
+            </Link>
+          </Button>
           {duplicateReviewCount > 0 && (
             <Button
               variant="outline"
@@ -4729,6 +4737,12 @@ export function ClientsContent({
                           placeholder="Add birthday…"
                         />
                       </div>
+                      <PersonGroupPicker
+                        clientId={selectedClient.id}
+                        circle={selectedClient.personal_circle}
+                        isClient={selectedClient.is_client === true}
+                        onSaved={(labels) => setLocalClients((prev) => prev.map((c) => (c.id === selectedClient.id ? { ...c, ...labels } : c)))}
+                      />
                       <div className="flex items-center gap-3">
                         <div className="flex-1">
                           <span className="text-[10px] text-muted-foreground block mb-1">Preferred Contact</span>

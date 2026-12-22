@@ -8,6 +8,9 @@
  * Atlantic hour). Calendar days stay YYYY-MM-DD strings, compared as text or
  * with daysBetweenISO; none is ever made into a Date.
  *
+ * Family and friends' quarterly check-ins are their own cards and row, never
+ * counted in the day's progress and not hidden when the handful is done.
+ *
  * The stack, in order (both read from the constants):
  *   1 always on top (ALWAYS_ON_TOP): new leads newest first, deal deadlines
  *     soonest first, then one card for every overdue task
@@ -59,8 +62,8 @@ import {
 import type { HandfulTextStatus, NextUpPayload } from "./types";
 
 export type NextUpKind = "new_lead" | "deal_deadline" | "overdue_tasks" | "briefing" | "schedule" | "tasks_today"
-  | "handful_client" | "messages_ready" | "voice_note" | "undated_receipts" | "trips";
-export type SectionKey = "checklist" | "new_leads" | "deals" | "handful" | "messages" | "receipts";
+  | "handful_client" | "personal_check_in" | "messages_ready" | "voice_note" | "undated_receipts" | "trips";
+export type SectionKey = "checklist" | "new_leads" | "deals" | "handful" | "check_ins" | "messages" | "receipts";
 export type NextUpAction = "call" | "text" | "later" | "dismiss" | "open_client" | "open_checklist" | "mark_one_done"
   | "open_briefing" | "open_deals" | "open_messages" | "open_receipts" | "open_mileage" | "record_voice_note";
 
@@ -81,6 +84,7 @@ export interface NextUpCard {
    *   deal_deadline               address, days to go, label "close" (a pipeline deal's
    *                               expected close) or "conditions" (a deal's condition date)
    *   handful_client              the server's label and why_now; returning when back from Later
+   *   personal_check_in           the server's label ("Family" or "Friend") and why_now
    *   schedule, voice_note, trips today's showings and listing appointments
    *   messages_ready              textsOnly: every message waiting is a text
    */
@@ -132,7 +136,7 @@ export interface NextUpInput {
   schedule: readonly { kind: "showing" | "appointment"; client_id: string | null; date: string }[]; // today..+14
   tripsLoggedToday: number; briefingCount: number;
   localSnoozes: Readonly<Record<string, string>>; voiceNoteDoneOn: string | null;
-  /** The "Today's handful" row was tapped: its cards join the stack in any band (R33). */
+  /** The "Today's handful" or "Family and friends" row was tapped: their cards join the stack in any band (R33). */
   forceHandful?: boolean;
 }
 
@@ -140,10 +144,10 @@ export const STACK_LIMIT = 7;
 export const ALWAYS_ON_TOP: readonly NextUpKind[] = ["new_lead", "deal_deadline", "overdue_tasks"];
 export const BAND_KINDS: Readonly<Record<TimeBand, readonly NextUpKind[]>> = {
   morning: ["briefing", "schedule", "tasks_today"],
-  midday:  ["handful_client", "messages_ready"],
+  midday:  ["handful_client", "personal_check_in", "messages_ready"],
   evening: ["voice_note", "undated_receipts", "trips"],
 };
-export const SECTION_ORDER: readonly SectionKey[] = ["checklist", "new_leads", "deals", "handful", "messages", "receipts"];
+export const SECTION_ORDER: readonly SectionKey[] = ["checklist", "new_leads", "deals", "handful", "check_ins", "messages", "receipts"];
 
 type Client = NextUpInput["clients"][number];
 type Task = NextUpInput["tasks"][number];
@@ -205,7 +209,8 @@ export function cardActions(card: NextUpCard): NextUpAction[] {
     case "new_lead":
       if (textable && phone) return ["call", "text", "later"];
       return phone ? ["call", "later"] : ["open_client", "later"];
-    case "handful_client": {
+    case "handful_client":
+    case "personal_check_in": {
       if (textable && phone) return ["call", "text", "later", "dismiss"];
       return phone ? ["call", "later", "dismiss"] : ["open_client", "later", "dismiss"];
     }
@@ -252,12 +257,14 @@ export function buildNextUp(input: NextUpInput): NextUpView {
     .filter((h) => !archived(h.client_id) && !onLater.has(h.client_id))
     .map((h) => ({ clientId: h.client_id, clientName: h.client_name, phone: h.phone, item: h }));
   const handful = [...returning, ...picks];
+  const inHandful = new Set([...onLater, ...picks.map((h) => h.clientId)]);
+  const checkIns = (payload?.check_ins ?? []).filter((h) => !archived(h.client_id) && !inHandful.has(h.client_id));
   // A new lead's text status, as the server checked it under CASL. A payload
   // from before new_leads has none: every lead is call only.
   const leadTexts = new Map((payload?.new_leads ?? []).map((l) => [l.client_id, l.text]));
   // A text waiting for a handful client or a new lead is that card's Text.
   const cardTextClientIds = new Set(
-    [...(payload?.handful ?? []), ...(payload?.snoozed ?? []), ...(payload?.new_leads ?? [])].map((h) => h.client_id),
+    [...(payload?.handful ?? []), ...(payload?.check_ins ?? []), ...(payload?.snoozed ?? []), ...(payload?.new_leads ?? [])].map((h) => h.client_id),
   );
   const messages = messagesReadyCount(input.outreachReady, cardTextClientIds);
   // The messages waiting are all texts (the Texts tab holds them), or not.
@@ -331,6 +338,12 @@ export function buildNextUp(input: NextUpInput): NextUpView {
       : { detail: { returning: true } }),
   }));
 
+  const checkInCards = checkIns.map((h) => make("personal_check_in", h.client_id, {
+    clientId: h.client_id, clientName: h.client_name, phone: h.phone, itemIds: [h.client_id],
+    detail: { label: h.label, whyNow: h.why_now }, text: h.text,
+    occurrence: { opportunity_type: h.opportunity_type, trigger_date: h.trigger_date },
+  }));
+
   // Each kind's cards, made only when its kind is in today's order.
   const cardsOf: Record<NextUpKind, () => NextUpCard[]> = {
     new_lead:       () => newLeadCards,
@@ -345,12 +358,13 @@ export function buildNextUp(input: NextUpInput): NextUpView {
       : []),
     tasks_today:    () => taskCard("tasks_today", dueToday),
     handful_client: () => handfulCards,
+    personal_check_in: () => checkInCards,
     messages_ready: () => (messages > 0 ? [make("messages_ready", today, { count: messages, detail: { textsOnly } })] : []),
     voice_note:     () => (hadSchedule && input.voiceNoteDoneOn !== today ? [make("voice_note", today, { detail: scheduleDetail })] : []),
     undated_receipts: () => (input.undatedReceipts > 0 ? [make("undated_receipts", today, { count: input.undatedReceipts })] : []),
     trips:          () => (hadSchedule && input.tripsLoggedToday === 0 ? [make("trips", today, { detail: scheduleDetail })] : []),
   };
-  const forced: NextUpKind[] = input.forceHandful ? ["handful_client"] : [];
+  const forced: NextUpKind[] = input.forceHandful ? ["handful_client", "personal_check_in"] : [];
   const order = [...new Set<NextUpKind>([...ALWAYS_ON_TOP, ...forced, ...BAND_KINDS[band]])];
   const candidates = order.flatMap((kind) => cardsOf[kind]());
 
@@ -391,6 +405,7 @@ export function buildNextUp(input: NextUpInput): NextUpView {
     ...deadlines.map((d) => ({ id: d.id, name: d.card.clientName, date: d.date })),
   ], (d) => d.id);
   const restOfHandful = left(handful, (h) => h.clientId);
+  const restOfCheckIns = left(checkIns, (h) => h.client_id);
 
   // A row holding one item names it; only the checklist's one task swipes.
   const only = <T>(items: readonly T[]) => (items.length === 1 ? items[0] : undefined);
@@ -406,6 +421,7 @@ export function buildNextUp(input: NextUpInput): NextUpView {
       ? { count: 1, firstName: firstName(soleDeal.name), days: daysBetweenISO(today, soleDeal.date) }
       : { count: deals.length },
     handful:  { count: restOfHandful.length, firstName: firstName(only(restOfHandful)?.clientName) },
+    check_ins: { count: restOfCheckIns.length, firstName: firstName(only(restOfCheckIns)?.client_name) },
     messages: { count: messages - onStack("messages_ready"), textsOnly },
     receipts: { count: input.undatedReceipts - onStack("undated_receipts") },
   };

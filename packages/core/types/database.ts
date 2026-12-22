@@ -364,6 +364,9 @@ export interface UserSettings {
   // AI Voice Guide (migration 00046) — personal writing style for AI outreach drafts
   ai_voice_guide: string | null;
 
+  /** Last names that make a newly added person family (migration 00222). */
+  family_last_names?: string[];
+
   // AI Voice Profile (migration 00052)
   communication_profile: CommunicationProfile | null;
   business_identity: BusinessIdentity | null;
@@ -1185,6 +1188,11 @@ export interface Client {
 
   // Communication tone for AI Flight Control (migration 00041)
   communication_tone: CommunicationTone;
+
+  // Family, friends and clients (migration 00222, lib/people-groups.ts). One
+  // person can be both: a relative who is selling a home is family and a client.
+  personal_circle?: "family" | "friend" | null;
+  is_client?:       boolean;
 
   // Buyer profile (migration 00049)
   buyer_pre_approved:        boolean | null;

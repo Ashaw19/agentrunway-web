@@ -162,6 +162,9 @@ export interface Client {
   secondary_phone_type: "mobile" | "home" | "work" | "other";
   preferred_contact: "phone" | "email" | "text";
   communication_tone: "casual" | "friendly" | "professional" | "formal";
+  /** Family or friend (migration 00222), separate from is_client: someone can be both. */
+  personal_circle?: "family" | "friend" | null;
+  is_client?: boolean;
   status: string;
   tags: string[];
   lead_source: string | null;

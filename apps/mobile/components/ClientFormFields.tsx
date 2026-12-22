@@ -22,6 +22,7 @@
  * `validateClient` confirms email + phone shape.
  */
 
+import { PERSONAL_CIRCLES, circleOf } from "@agent-runway/core/lib/people-groups";
 import { useState } from "react";
 import { View, Text, Pressable } from "react-native";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
@@ -34,6 +35,8 @@ import { Input } from "@/components/ui/Input";
 
 export const PREFERRED_CONTACT_OPTIONS = ["phone", "email", "text"] as const;
 export const PHONE_TYPE_OPTIONS = ["mobile", "home", "work", "other"] as const;
+const PERSONAL_CIRCLE_OPTIONS = ["none", ...PERSONAL_CIRCLES] as const;
+const IS_CLIENT_OPTIONS = ["no", "yes"] as const;
 export const COMMUNICATION_TONE_OPTIONS = [
   "casual",
   "friendly",
@@ -119,6 +122,9 @@ export interface ClientFormState {
   secondary_phone_type: (typeof PHONE_TYPE_OPTIONS)[number];
   preferred_contact: (typeof PREFERRED_CONTACT_OPTIONS)[number];
   communication_tone: (typeof COMMUNICATION_TONE_OPTIONS)[number];
+  /** Family or friend, separate from client: someone can be both. */
+  personal_circle: (typeof PERSONAL_CIRCLE_OPTIONS)[number];
+  is_client: (typeof IS_CLIENT_OPTIONS)[number];
   lead_source: string;
   notes: string;
   birthdate: string; // YYYY-MM-DD
@@ -155,6 +161,8 @@ export const EMPTY_CLIENT_FORM: ClientFormState = {
   secondary_phone_type: "mobile",
   preferred_contact: "phone",
   communication_tone: "friendly",
+  personal_circle: "none",
+  is_client: "no",
   lead_source: "",
   notes: "",
   birthdate: "",
@@ -513,6 +521,20 @@ export function ClientFormFields({ state, setState }: ClientFormFieldsProps) {
       {/* ── Preferences (communication tone, property interest, timeframe) ── */}
       <Section title={t("form.sections.preferences")}>
         <PillRow
+          label={t("form.personalCircle")}
+          value={state.personal_circle}
+          options={PERSONAL_CIRCLE_OPTIONS}
+          optionLabel={(o) => t(`form.personalCircleOptions.${o}`)}
+          onChange={(v) => setState({ personal_circle: v })}
+        />
+        <PillRow
+          label={t("form.isClient")}
+          value={state.is_client}
+          options={IS_CLIENT_OPTIONS}
+          optionLabel={(o) => t(`form.isClientOptions.${o}`)}
+          onChange={(v) => setState({ is_client: v })}
+        />
+        <PillRow
           label={t("form.communicationTone")}
           value={state.communication_tone}
           options={COMMUNICATION_TONE_OPTIONS}
@@ -624,6 +646,8 @@ export function buildClientPayload(state: ClientFormState) {
     secondary_phone_type: state.secondary_phone_type,
     preferred_contact: state.preferred_contact,
     communication_tone: state.communication_tone,
+    personal_circle: state.personal_circle === "none" ? null : state.personal_circle,
+    is_client: state.is_client === "yes",
     lead_source: orNull(state.lead_source),
     notes: orNull(state.notes),
     birthdate: orNull(state.birthdate),
@@ -648,6 +672,23 @@ export function buildClientPayload(state: ClientFormState) {
   };
 }
 
+/**
+ * An edit saves the whole form, so it leaves out a family, friend or client
+ * label the agent didn't touch: this phone's copy may be older than a sort
+ * just done on the web, and saving it back would undo that.
+ */
+export function changedLabelsOnly(
+  payload: ReturnType<typeof buildClientPayload>,
+  client: { personal_circle?: string | null; is_client?: boolean },
+): Omit<typeof payload, "personal_circle" | "is_client"> & Partial<Pick<typeof payload, "personal_circle" | "is_client">> {
+  const { personal_circle, is_client, ...rest } = payload;
+  return {
+    ...rest,
+    ...(personal_circle !== circleOf(client) ? { personal_circle } : {}),
+    ...(is_client !== !!client.is_client ? { is_client } : {}),
+  };
+}
+
 /** Inverse of buildClientPayload — populate the form from an existing Client. */
 export function clientToFormState(client: {
   first_name: string | null;
@@ -660,6 +701,8 @@ export function clientToFormState(client: {
   secondary_phone_type: ClientFormState["secondary_phone_type"];
   preferred_contact: ClientFormState["preferred_contact"];
   communication_tone: ClientFormState["communication_tone"];
+  personal_circle?: string | null;
+  is_client?: boolean;
   lead_source: string | null;
   notes: string | null;
   birthdate: string | null;
@@ -699,6 +742,8 @@ export function clientToFormState(client: {
     secondary_phone_type: client.secondary_phone_type ?? "mobile",
     preferred_contact: client.preferred_contact ?? "phone",
     communication_tone: client.communication_tone ?? "friendly",
+    personal_circle: circleOf(client) ?? "none",
+    is_client: client.is_client ? "yes" : "no",
     lead_source: client.lead_source ?? "",
     notes: client.notes ?? "",
     birthdate: client.birthdate ?? "",

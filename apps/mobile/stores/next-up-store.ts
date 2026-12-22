@@ -285,6 +285,8 @@ interface Place {
   day: string;
   clientId: string;
   handful: { item: HandfulItem; index: number } | null;
+  /** On the family and friends list, which never counts as done today. */
+  checkIn: { item: HandfulItem; index: number } | null;
   snoozed: { entry: NextUpPayload["snoozed"][number]; index: number } | null;
   /** The change counted them done today. */
   counted: boolean;
@@ -293,13 +295,15 @@ interface Place {
 function placeOf(payload: NextUpPayload, clientId: string, counted: boolean): Place | null {
   const h = payload.handful.findIndex((x) => x.client_id === clientId);
   const s = payload.snoozed.findIndex((x) => x.client_id === clientId);
-  if (h < 0 && s < 0) return null;
+  const f = (payload.check_ins ?? []).findIndex((x) => x.client_id === clientId);
+  if (h < 0 && s < 0 && f < 0) return null;
   return {
     day: payload.day,
     clientId,
     handful: h >= 0 ? { item: payload.handful[h], index: h } : null,
     snoozed: s >= 0 ? { entry: payload.snoozed[s], index: s } : null,
-    counted,
+    checkIn: f >= 0 ? { item: payload.check_ins![f], index: f } : null,
+    counted: counted && (h >= 0 || s >= 0),
   };
 }
 
@@ -374,6 +378,11 @@ export const useNextUpStore = create<NextUpStore>((set, get) => {
     if (!payload) return;
     const pick = payload.handful.find((h) => h.client_id === clientId);
     const held = payload.snoozed.find((s) => s.client_id === clientId);
+    // Family and friends have no slot to keep: the server lists them again.
+    if (payload.check_ins?.some((h) => h.client_id === clientId)) {
+      setPayload({ ...payload, check_ins: payload.check_ins.filter((h) => h.client_id !== clientId) });
+      return;
+    }
     if (!pick && !held) return;
     const entry = held
       ? { ...held, until }
@@ -393,8 +402,10 @@ export const useNextUpStore = create<NextUpStore>((set, get) => {
     let snoozed = payload.snoozed.filter((s) => s.client_id !== place.clientId);
     if (place.handful) handful = insertAt(handful, place.handful.index, place.handful.item);
     if (place.snoozed) snoozed = insertAt(snoozed, place.snoozed.index, place.snoozed.entry);
+    const others = (payload.check_ins ?? []).filter((h) => h.client_id !== place.clientId);
     setPayload({
       ...payload,
+      ...(place.checkIn ? { check_ins: insertAt(others, place.checkIn.index, place.checkIn.item) } : {}),
       handful,
       snoozed,
       done_today: place.counted ? Math.max(0, payload.done_today - 1) : payload.done_today,
@@ -532,13 +543,16 @@ export const useNextUpStore = create<NextUpStore>((set, get) => {
     dropHandfulClient: (clientId) => {
       const payload = get().payload;
       if (!payload) return;
+      const checkIns = payload.check_ins?.filter((h) => h.client_id !== clientId);
+      const wasCheckIn = !!checkIns && checkIns.length !== payload.check_ins!.length;
       const listed = payload.handful.some((h) => h.client_id === clientId) || payload.snoozed.some((s) => s.client_id === clientId);
-      if (!listed) return;
+      if (!listed && !wasCheckIn) return;
       setPayload({
         ...payload,
+        ...(checkIns ? { check_ins: checkIns } : {}),
         handful: payload.handful.filter((h) => h.client_id !== clientId),
         snoozed: payload.snoozed.filter((s) => s.client_id !== clientId),
-        done_today: payload.done_today + 1,
+        done_today: payload.done_today + (listed ? 1 : 0),
       });
     },
 

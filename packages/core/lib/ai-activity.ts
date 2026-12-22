@@ -615,6 +615,7 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
   updateClientStatus: "Changed a client's status",
   updateClientTags: "Changed a client's tags",
   updateClientTone: "Changed a client's tone",
+  sortPeople: "Sorted people as family, friends or clients",
   linkClientReferral: "Linked a referral to a client",
   linkClientRelationship: "Linked two clients",
   archiveClient: "Moved a client to the Hangar",

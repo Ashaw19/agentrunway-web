@@ -94,7 +94,8 @@ describe("routes", () => {
     const row = (section: Parameters<typeof rowTap>[0]["section"], over = {}) => ({ section, count: 2, swipeTaskId: null, ...over });
     expect(rowTap(row("checklist"))).toEqual({ kind: "open", href: "/profile/checklist" });
     expect(rowTap(row("receipts"))).toEqual({ kind: "open", href: "/money?view=expenses" });
-    expect(rowTap(row("handful"))).toEqual({ kind: "show_handful" });
+    expect(rowTap(row("handful"))).toEqual({ kind: "show_handful", focus: "handful" });
+    expect(rowTap(row("check_ins"))).toEqual({ kind: "show_handful", focus: "check_ins" });
   });
 
   it("the Messages row opens the tab that holds its items: texts only, the Texts tab; any email, the Emails tab (fix 9)", () => {

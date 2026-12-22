@@ -32,6 +32,7 @@ export const TOOL_REQUESTS: ToolRequestCase[] = [
   { persona: "dispatcher", request: "what's in my pipeline right now", first: ["searchPipelineDeals", "getQuickStats"] },
   { persona: "dispatcher", request: "tag Sam Example as an investor", first: ["searchClients", "updateClientTags"] },
   { persona: "dispatcher", request: "Pat Example likes it casual, set her tone to casual", first: ["searchClients", "updateClientTone"] },
+  { persona: "dispatcher", request: "Sam Example and Pat Example are old friends, not clients", first: ["sortPeople"] },
   { persona: "dispatcher", request: "write a listing description for 44 Sample Ave, 3 bed 2 bath bungalow with a new roof", first: ["draftListingDescription"] },
   { persona: "dispatcher", request: "pull up everything on Pat Example", first: ["searchClients", "getClientSummary"] },
   { persona: "dispatcher", request: "the listing appointment at 9 Demo Rd went well, we got the listing", first: ["searchListingAppointments", "updateListingAppointment"] },

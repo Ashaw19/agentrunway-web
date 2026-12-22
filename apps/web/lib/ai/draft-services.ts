@@ -35,6 +35,8 @@ import {
   AGENT_RUNWAY_VOICE,
   buildAnniversaryPrompt,
   buildBirthdayPrompt,
+  buildPersonalBirthdayPrompt,
+  personalContext,
   buildMortgageRenewalDuePrompt,
   buildMortgageRenewalWindowPrompt,
   buildPastClientCheckInPrompt,
@@ -52,6 +54,7 @@ import {
 import { excludeCollapsedDeals } from "@/lib/crm/contactable-records";
 import { consentBlockReason, consentRequestEmailFooter, consentRequestWindow, readClientConsent, senderFromSettings } from "@/lib/crm/consent-gate";
 import { APP_TIME_ZONE, atlanticISODate, atlanticNoon } from "@agent-runway/core/lib/local-date";
+import { circleOf } from "@agent-runway/core/lib/people-groups";
 import { nextBirthdayDate } from "@/lib/crm/next-birthday";
 import type {
   OutreachOpportunityType,
@@ -312,7 +315,7 @@ export async function draftOutreachForClient(input: {
   const { data: client, error: clientError } = await supabase
     .from("clients")
     .select(
-      "id, name, first_name, last_name, city, province_region, birthdate, communication_tone, status, timeframe, property_interest, property_interest_type, notes, tags, last_contact_at, email_opt_out_at",
+      "id, name, first_name, last_name, city, province_region, birthdate, communication_tone, personal_circle, status, timeframe, property_interest, property_interest_type, notes, tags, last_contact_at, email_opt_out_at",
     )
     .eq("id", clientId)
     .eq("user_id", userId)
@@ -671,11 +674,15 @@ export async function draftOutreachForClient(input: {
     const address = latestRecord?.address ?? client.city ?? null;
     const province = client.province_region ?? null;
     const side = (context.side as "buyer" | "seller" | "both" | null) ?? null;
+    // A relative's or friend's birthday note comes from the person, not the agent.
+    const circle = opType === "birthday" ? circleOf(client) : null;
 
     let prompt: string;
     switch (opType) {
       case "birthday":
-        prompt = buildBirthdayPrompt(agentFirst, clientDisplayName, tone);
+        prompt = circle
+          ? buildPersonalBirthdayPrompt(agentFirst, clientDisplayName, circle, tone)
+          : buildBirthdayPrompt(agentFirst, clientDisplayName, tone);
         break;
       case "closing_anniversary":
         prompt = buildAnniversaryPrompt(
@@ -759,7 +766,7 @@ export async function draftOutreachForClient(input: {
       contextLevel === "rich" ? RICH_CONTEXT_INSTRUCTIONS :
                                  SPARSE_CONTEXT_INSTRUCTIONS;
 
-    const contextSuffix = [
+    const contextSuffix = circle ? personalContext(clientContextBlock, agentStyleGuide) : [
       AGENT_RUNWAY_VOICE,
       clientContextBlock,
       contextLevelBlock,
@@ -847,7 +854,7 @@ export async function draftOutreachForClient(input: {
       const sender = consentRequestEmailFooter(senderFromSettings(settingsRes.data));
       if (!sender.ok) return { status: "queued", queueItemId, reason: sender.reason, clientName: clientDisplayName };
       aiBody += `\n\n${sender.footer}`;
-    } else if (emailSignature) {
+    } else if (emailSignature && !circle) {
       aiBody += `\n\n${emailSignature}`;
     }
 
