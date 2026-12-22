@@ -3,8 +3,9 @@
 /**
  * The sorting screen: everyone as family, friends or clients without opening
  * each profile. Tick a bunch, press Family, Friend or Client. Family or
- * friend, and client, are separate: someone can be both, so each button
- * changes only its own label. Every change has an Undo.
+ * friend, and client, are separate: someone can be both, so each of those
+ * changes only its own label, and "+ client" sets the two at once (a person
+ * leaves Not sorted after the first press). Every change has an Undo.
  */
 
 import { useCallback, useMemo, useState } from "react";
@@ -150,7 +151,7 @@ export function SortPeopleContent({ initialPeople, initialLastNames, loadFailed 
         <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
           <li>Family and friends come up for a hello once every three months, two names a day at most.</li>
           <li>Clients come up only when there is a reason on record.</li>
-          <li>Someone can be both, like a relative who is selling a home.</li>
+          <li>Someone can be both. Use Family + client or Friend + client.</li>
           <li>Anyone not sorted gets no check-ins. You can stop and come back any time.</li>
         </ul>
       </div>
@@ -246,6 +247,8 @@ export function SortPeopleContent({ initialPeople, initialLastNames, loadFailed 
             <Button size="sm" disabled={saving} onClick={() => void label(chosen, { personal_circle: "family" }, "marked as family")}>Family</Button>
             <Button size="sm" disabled={saving} onClick={() => void label(chosen, { personal_circle: "friend" }, chosen.length === 1 ? "marked as a friend" : "marked as friends")}>Friend</Button>
             <Button size="sm" disabled={saving} onClick={() => void label(chosen, { is_client: true }, chosen.length === 1 ? "marked as a client" : "marked as clients")}>Client</Button>
+            <Button size="sm" variant="outline" disabled={saving} onClick={() => void label(chosen, { personal_circle: "family", is_client: true }, "marked as family and client")}>Family + client</Button>
+            <Button size="sm" variant="outline" disabled={saving} onClick={() => void label(chosen, { personal_circle: "friend", is_client: true }, "marked as friend and client")}>Friend + client</Button>
             {tab !== "unsorted" && (
               <Button
                 size="sm" variant="outline" disabled={saving}

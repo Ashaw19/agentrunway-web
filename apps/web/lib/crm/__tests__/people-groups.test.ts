@@ -62,6 +62,12 @@ describe("labelPeople", () => {
     expect(queries[0].filters).toContainEqual({ op: "eq", column: "user_id", value: USER });
   });
 
+  it("sets both labels in one save: a friend who is also a client", async () => {
+    const { client, writes } = fakeSupabase({ clients: [person("a", "Ann Example")] });
+    await labelPeople(client, USER, ["a"], { personal_circle: "friend", is_client: true });
+    expect(writes[0].payload).toMatchObject({ personal_circle: "friend", is_client: true });
+  });
+
   it("says so when it can't save", async () => {
     const { client } = fakeSupabase({}, { writeError: () => ({ message: "no" }) });
     expect(await labelPeople(client, USER, ["a"], { is_client: true })).toEqual({ ok: false, message: "Not saved. Try again." });
