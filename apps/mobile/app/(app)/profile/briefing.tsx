@@ -41,24 +41,23 @@ import {
   TrendingUp,
   Briefcase,
   Users,
-  Sparkles,
+  ClipboardList,
   ChevronDown,
 } from "lucide-react-native";
 
-// ── AI Briefing Types & Config ────────────────────────────────────────────────
+// ── Briefing card types & config ────────────────────────────────────────────────
 
 const API_URL =
   process.env.EXPO_PUBLIC_API_URL ?? "https://agentrunway.ca";
 
-interface AIBriefingContent {
+interface DailyBriefing {
   greeting: string;
   priorities: string[];
   alerts: string[];
-  encouragement: string;
 }
 
-interface AIBriefingResponse {
-  briefing: AIBriefingContent;
+interface DailyBriefingResponse {
+  briefing: DailyBriefing;
   generated_at: string;
   source: string;
 }
@@ -100,42 +99,36 @@ const SEVERITY_META = {
   },
 } as const;
 
-// ── Session-level cache for AI briefing (survives re-renders, resets on app restart) ──
-let _aiBriefingCache: AIBriefingContent | null = null;
+// The last briefing read and its day, shown while a fresh one loads. Never
+// yesterday's: its "today" lines would be wrong.
+let _briefingCache: { day: string; briefing: DailyBriefing } | null = null;
+const cachedBriefing = () => (_briefingCache?.day === localISODate() ? _briefingCache.briefing : null);
 
-/**
- * The AI briefing as the card renders it, or null when the body isn't one.
- * The route serves a cached row (precomputed_insights.content) or a fresh
- * one; either way the card needs the four fields, and a missing list must
- * not crash it.
- */
-function toBriefing(body: unknown): AIBriefingContent | null {
-  const b = (body as Partial<AIBriefingResponse> | null)?.briefing as Partial<AIBriefingContent> | undefined;
+/** The briefing as the card renders it, or null when the body isn't one: a missing list must not crash the card. */
+function toBriefing(body: unknown): DailyBriefing | null {
+  const b = (body as Partial<DailyBriefingResponse> | null)?.briefing as Partial<DailyBriefing> | undefined;
   if (!b || typeof b.greeting !== "string") return null;
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   return {
     greeting: b.greeting,
     priorities: strings(b.priorities),
     alerts: strings(b.alerts),
-    encouragement: typeof b.encouragement === "string" ? b.encouragement : "",
   };
 }
 
 /**
- * `/api/briefing` (the web dashboard's AI morning briefing). It takes the
- * phone's Bearer token since 2026-10-14; before that it read only the web
- * session cookie, answered the phone 401, and this card never showed.
- * `/api/mobile/briefing` is a different thing (the CRM items list below).
+ * `/api/briefing`: what's on record for today, and people with a real reason
+ * to hear from him (core lib/morning-briefing.ts; no AI writes it). Read
+ * fresh each time the screen opens and on pull-to-refresh, so a finished task
+ * or a logged call is gone. `/api/mobile/briefing` is the CRM list below.
  */
-function useAIBriefing(reloadKey: number) {
-  const [data, setData] = useState<AIBriefingContent | null>(_aiBriefingCache);
-  const [loading, setLoading] = useState(_aiBriefingCache === null);
+function useDailyBriefing(reloadKey: number) {
+  const [data, setData] = useState<DailyBriefing | null>(cachedBriefing);
+  const [loading, setLoading] = useState(() => cachedBriefing() === null);
 
   useEffect(() => {
-    // Loaded once per app session; a pull-to-refresh retries after a miss.
-    if (_aiBriefingCache) return;
     let cancelled = false;
-    setLoading(true);
+    setLoading(cachedBriefing() === null);
 
     (async () => {
       try {
@@ -146,18 +139,18 @@ function useAIBriefing(reloadKey: number) {
           headers: { Authorization: `Bearer ${session.access_token}` },
         });
         if (!res.ok) {
-          console.warn("AI briefing:", res.status);
+          console.warn("Daily briefing:", res.status);
           return;
         }
 
         const briefing = toBriefing(await res.json());
-        if (briefing && !cancelled) {
-          _aiBriefingCache = briefing;
-          setData(briefing);
+        if (briefing) {
+          _briefingCache = { day: localISODate(), briefing };
+          if (!cancelled) setData(briefing);
         }
       } catch (err) {
         // Card just won't show; the CRM briefing below still does.
-        console.warn("AI briefing error:", err);
+        console.warn("Daily briefing error:", err);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -170,10 +163,11 @@ function useAIBriefing(reloadKey: number) {
   return { data, loading };
 }
 
-// ── AI Briefing Card ──────────────────────────────────────────────────────────
+// ── Briefing card ──────────────────────────────────────────────────────────
 
-function AIBriefingCard({ c, reloadKey }: { c: ReturnType<typeof useColors>; reloadKey: number }) {
-  const { data, loading } = useAIBriefing(reloadKey);
+function DailyBriefingCard({ c, reloadKey }: { c: ReturnType<typeof useColors>; reloadKey: number }) {
+  const { t } = useT("profile");
+  const { data, loading } = useDailyBriefing(reloadKey);
   const [collapsed, setCollapsed] = useState(false);
   const animHeight = useRef(new Animated.Value(1)).current;
 
@@ -204,7 +198,7 @@ function AIBriefingCard({ c, reloadKey }: { c: ReturnType<typeof useColors>; rel
         <View style={{ flexDirection: "row", alignItems: "center", gap: Space.sm }}>
           <ActivityIndicator size="small" color={c.primary} />
           <Text style={{ ...Type.caption, color: c.primaryLight }}>
-            Preparing your AI briefing...
+            {t("briefing.cardLoading")}
           </Text>
         </View>
         {[80, 60, 70].map((w, i) => (
@@ -260,9 +254,9 @@ function AIBriefingCard({ c, reloadKey }: { c: ReturnType<typeof useColors>; rel
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: Space.sm }}>
-          <Sparkles size={16} color={c.primary} />
+          <ClipboardList size={16} color={c.primary} />
           <Text style={{ ...Type.label, color: c.primary, fontWeight: "700" }}>
-            AI Morning Briefing
+            {t("briefing.cardTitle")}
           </Text>
         </View>
         <Animated.View
@@ -286,7 +280,7 @@ function AIBriefingCard({ c, reloadKey }: { c: ReturnType<typeof useColors>; rel
         style={{
           maxHeight: animHeight.interpolate({
             inputRange: [0, 1],
-            outputRange: [0, 800],
+            outputRange: [0, 2000],
           }),
           opacity: animHeight,
           overflow: "hidden",
@@ -302,11 +296,11 @@ function AIBriefingCard({ c, reloadKey }: { c: ReturnType<typeof useColors>; rel
           {data.priorities.length > 0 && (
             <View style={{ gap: Space.xs }}>
               <Text style={{ ...Type.label, color: c.textMuted, marginBottom: 2 }}>
-                PRIORITIES
+                {t("briefing.cardToday")}
               </Text>
               {data.priorities.map((p, i) => (
                 <Text key={i} style={{ ...Type.body, color: c.text }}>
-                  {i + 1}. {p}
+                  {"\u2022"} {p}
                 </Text>
               ))}
             </View>
@@ -326,7 +320,7 @@ function AIBriefingCard({ c, reloadKey }: { c: ReturnType<typeof useColors>; rel
             >
               <View style={{ flexDirection: "row", alignItems: "center", gap: Space.xs }}>
                 <AlertTriangle size={13} color="#F59E0B" />
-                <Text style={{ ...Type.label, color: "#F59E0B" }}>ALERTS</Text>
+                <Text style={{ ...Type.label, color: "#F59E0B" }}>{t("briefing.cardAlerts")}</Text>
               </View>
               {data.alerts.map((a, i) => (
                 <Text key={i} style={{ ...Type.caption, color: c.text }}>
@@ -335,11 +329,6 @@ function AIBriefingCard({ c, reloadKey }: { c: ReturnType<typeof useColors>; rel
               ))}
             </View>
           )}
-
-          {/* Encouragement */}
-          <Text style={{ ...Type.caption, color: c.primaryLight, fontStyle: "italic" }}>
-            {data.encouragement}
-          </Text>
         </View>
       </Animated.View>
     </View>
@@ -373,8 +362,8 @@ export default function BriefingScreen() {
   useEffect(() => {
     void fetchMorningList();
   }, [fetchMorningList]);
-  // Bumped by pull-to-refresh so the AI card retries if it didn't load.
-  const [aiReloadKey, setAiReloadKey] = useState(0);
+  // Bumped by pull-to-refresh so the card reads again.
+  const [cardReloadKey, setCardReloadKey] = useState(0);
 
   const briefing = useMemo(
     () => todayBriefing(),
@@ -400,7 +389,7 @@ export default function BriefingScreen() {
     // Refresh both the local data and the engine-emitted briefing in
     // parallel — the engine fetch is fire-and-forget on cold start but
     // explicit on pull-to-refresh. See audit red flag #3.
-    setAiReloadKey((k) => k + 1);
+    setCardReloadKey((k) => k + 1);
     await Promise.all([fetchAll(), fetchBriefing(), fetchMorningList()]);
     setRefreshing(false);
   };
@@ -471,8 +460,8 @@ export default function BriefingScreen() {
         <Text style={{ ...Type.hero, color: c.text }}>{dateStr}</Text>
       </View>
 
-      {/* ── AI Morning Briefing ── */}
-      <AIBriefingCard c={c} reloadKey={aiReloadKey} />
+      {/* ── What's on record for today ── */}
+      <DailyBriefingCard c={c} reloadKey={cardReloadKey} />
 
       {/* ── Quick Stats Row ── */}
       <View

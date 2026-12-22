@@ -1,14 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
   weekStartKey,
-  quarterStartKey,
   quietLeadCandidates,
-  sphereCandidates,
   scanCallCardScore,
   callReasonFor,
   callCardCopy,
   QUIET_LEAD_DAYS,
-  SPHERE_DAYS,
 } from "../scan-call-cards";
 
 /**
@@ -19,7 +16,7 @@ import {
  *   - lead_going_quiet: Boarding / In-Flight, 14+ days since last contact
  *     (the dashboard briefing's stale threshold). Strong signal. Dismiss = a
  *     week (key = Monday).
- *   - sphere_check_in: Cruising, no deal ever, 90+ days since contact.
+ *   - sphere_check_in: retired 2026-12-22 (saved cards still read).
  *     Backfill only, max 2 per scan. Dismiss = a quarter.
  *
  * Neither is ever drafted as an email.
@@ -34,11 +31,6 @@ describe("dismiss keys (Atlantic time)", () => {
     // Sunday evening Atlantic is still the previous week.
     expect(weekStartKey(new Date("2026-10-12T02:00:00Z"))).toBe("2026-10-05");
     expect(weekStartKey(new Date("2026-10-12T16:00:00Z"))).toBe("2026-10-12");
-  });
-
-  it("quarter key is the quarter's first day", () => {
-    expect(quarterStartKey(NOW)).toBe("2026-10-01");
-    expect(quarterStartKey(new Date("2026-02-14T16:00:00Z"))).toBe("2026-01-01");
   });
 });
 
@@ -71,30 +63,6 @@ describe("quietLeadCandidates", () => {
   it("keys the occurrence to the week so a dismissal lasts a week", () => {
     expect(byId.quiet).toMatchObject({ opportunity_type: "lead_going_quiet", trigger_date: "2026-10-05" });
     expect(byId.quiet.context).toMatchObject({ status: "in_flight", days_quiet: 31, never_contacted: false });
-  });
-});
-
-describe("sphereCandidates", () => {
-  const clients = [
-    { id: "old",      status: "cruising", last_contact_at: daysAgo(400), created_at: daysAgo(900) },
-    { id: "older",    status: "cruising", last_contact_at: null,         created_at: daysAgo(700) },
-    { id: "recent",   status: "cruising", last_contact_at: daysAgo(SPHERE_DAYS - 1), created_at: daysAgo(900) },
-    { id: "past",     status: "cruising", last_contact_at: daysAgo(500), created_at: daysAgo(900) },
-    { id: "boarding", status: "boarding", last_contact_at: daysAgo(500), created_at: daysAgo(900) },
-  ];
-  const out = sphereCandidates(clients, new Set(["past"]), new Set(), NOW);
-
-  it("takes Cruising contacts with no deal and 90+ days since contact, longest first", () => {
-    expect(out.map((c) => c.client_id)).toEqual(["older", "old"]);
-  });
-
-  it("keys the occurrence to the quarter so a dismissal lasts a quarter", () => {
-    expect(out[0]).toMatchObject({ opportunity_type: "sphere_check_in", trigger_date: "2026-10-01" });
-    expect(out[0].context).toMatchObject({ never_contacted: true });
-  });
-
-  it("never includes past clients (they have their own cards)", () => {
-    expect(out.some((c) => c.client_id === "past")).toBe(false);
   });
 });
 

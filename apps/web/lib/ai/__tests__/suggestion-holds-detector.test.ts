@@ -176,13 +176,13 @@ describe("Scan honours Later and Stop", () => {
       ],
     });
     expect((await scan(t)).map((c) => `${c.client_id}:${c.opportunity_type}:${c.trigger_date}`)).toEqual(["c1:birthday:2026-10-25"]);
-    // Skipping this year's birthday leaves the client's other card (a sphere check-in).
+    // Skipping this year's birthday leaves nothing: being in the database is no reason for a card.
     const skipped = tables([clientRow("c1", "Sam Lee", { birthdate: BIRTHDAY })], {
       flight_control_dismissals: [
         { id: "s1", user_id: USER, client_id: "c1", opportunity_type: "birthday", trigger_date: "2026-10-25", kind: "skip", until: null },
       ],
     });
-    expect((await scan(skipped)).map((c) => `${c.client_id}:${c.opportunity_type}`)).toEqual(["c1:sphere_check_in"]);
+    expect(await scan(skipped)).toEqual([]);
   });
 });
 

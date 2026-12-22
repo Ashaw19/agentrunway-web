@@ -779,8 +779,8 @@ export function AiChat({ financialContext }: Props) {
     }
   }, [isOpen]);
 
-  // Proactive nudge — on first open per session, fetch the morning briefing
-  // and surface the top priority as an additional AI message.
+  // On first open per session, show what the morning briefing has on record
+  // (/api/briefing: facts only, no AI). Nothing on it, no message.
   useEffect(() => {
     if (!isOpen || hasNudgedRef.current) return;
     hasNudgedRef.current = true;
@@ -796,27 +796,13 @@ export function AiChat({ financialContext }: Props) {
         const { briefing } = await res.json();
         if (!briefing?.priorities?.length && !briefing?.alerts?.length) return;
 
-        // Build a concise proactive message from the briefing data
-        const parts: string[] = [];
-        if (briefing.alerts?.length) {
-          parts.push(`**Heads up:** ${briefing.alerts[0]}`);
-        }
-        if (briefing.priorities?.length) {
-          const topPriority = briefing.priorities[0];
-          parts.push(`**Top priority today:** ${topPriority}`);
-          if (briefing.priorities[1]) {
-            parts.push(`Also on your radar: ${briefing.priorities[1]}`);
-          }
-        }
-        if (briefing.encouragement) {
-          parts.push(briefing.encouragement);
-        }
-
-        if (parts.length === 0) return;
+        const lines: string[] = [...(briefing.priorities ?? []), ...(briefing.alerts ?? [])];
+        const shown = lines.slice(0, 5).map((l) => `- ${l}`);
+        if (lines.length > shown.length) shown.push(`- ${lines.length - shown.length} more in your briefing.`);
 
         const nudgeMessage: Message = {
           role: "assistant",
-          content: parts.join("\n\n") + "\n\nWhat do you want to dig into?",
+          content: `${briefing.greeting}\n\n${shown.join("\n")}`,
           id: nextMsgId(),
         };
 

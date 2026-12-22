@@ -70,7 +70,7 @@ const HOUR = 3_600_000;
 export const ROUTINE_REGISTRY: readonly RoutineSpec[] = [
   // Vercel cron routes (vercel.json). Each writes a heartbeat on finish.
   { id: "cron:outreach-detector",    name: "Flight Control outreach detector (daily)", expectedEveryHours: 30,     watchFrom: "2026-11-02" },
-  { id: "cron:precompute-briefings", name: "Morning briefings (daily)",                 expectedEveryHours: 30,     watchFrom: "2026-11-02" },
+  { id: "cron:precompute-briefings", name: "Contact activity scores (daily)",           expectedEveryHours: 30,     watchFrom: "2026-11-02" },
   { id: "cron:calendar-sync",        name: "Calendar sync (daily)",                     expectedEveryHours: 30,     watchFrom: "2026-11-02" },
   { id: "cron:db-health",            name: "Database health check (daily)",             expectedEveryHours: 30,     watchFrom: "2026-11-02" },
   { id: "cron:ai-knowledge-audit",   name: "AI knowledge audit log (daily)",            expectedEveryHours: 30,     watchFrom: "2026-11-02" },

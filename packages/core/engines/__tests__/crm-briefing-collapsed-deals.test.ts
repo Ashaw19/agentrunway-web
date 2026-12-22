@@ -198,11 +198,14 @@ describe("computeIntelligenceBriefing: collapsed deals are not closings", () => 
     // Old enough that no anniversary, milestone or renewal rule fires.
     const CLOSE = "2019-02-01";
 
-    it("a client whose only deal collapsed is a long-term contact, not a past client", () => {
-      const items = itemsFor("past_client_check_in", CLOSE, "collapsed");
-      expect(items).toHaveLength(1);
-      expect(items[0].title).toContain("long-term contact");
-      expect(items[0].title).not.toContain("past client");
+    it("a client whose only deal collapsed isn't a past client, so gets no check-in", () => {
+      expect(itemsFor("past_client_check_in", CLOSE, "collapsed")).toEqual([]);
+    });
+
+    it("someone who never closed a deal gets no check-in, however long it's been (2026-12-22)", () => {
+      const friend = makeClient({ id: "c9", name: "Sam Example", status: "cruising" });
+      const items = computeIntelligenceBriefing([friend], [], []).items;
+      expect(items.filter((i) => i.type === "past_client_check_in")).toEqual([]);
     });
 
     it("control: a client with a closed deal is a past client", () => {

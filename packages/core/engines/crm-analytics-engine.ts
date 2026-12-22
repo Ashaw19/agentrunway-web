@@ -742,21 +742,23 @@ export function computeIntelligenceBriefing(
       }
     }
 
-    // ── 6. Cruising check-in (long-term contact, 180+ days no contact) ─────────
+    // ── 6. Past client check-in (Cruising, 180+ days no contact) ───────────────
+    // Only someone who closed a deal with the agent. Until 2026-12-22 anyone in
+    // Cruising got one, so friends and neighbours came up as "check in soon":
+    // being in the database is not a reason to reach out.
     if (
       !importedSuppressed &&
       client.status === "cruising" &&
-      daysSince >= 180
+      daysSince >= 180 &&
+      (closeDatesByClient.get(client.id) ?? []).length > 0
     ) {
-      const hasClosing = (closeDatesByClient.get(client.id) ?? []).length > 0;
-      const descriptor = hasClosing ? "past client" : "long-term contact";
       items.push({
         id: `checkin_${client.id}`,
         type: "past_client_check_in",
         severity: daysSince >= 365 ? "attention" : "upcoming",
         clientId: client.id,
         clientName: client.name,
-        title: `${client.name}: ${descriptor}, check in soon`,
+        title: `${client.name}: past client, check in soon`,
         detail:
           daysSince === 999
             ? "No contact logged yet"

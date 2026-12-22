@@ -1,27 +1,24 @@
 /**
- * Nightly Cron: Pre-compute Morning Briefings
+ * Nightly cron: contact activity scores.
  *
- * Runs daily at 04:00 UTC (staggered ahead of the 05:00 AI knowledge audit
- * so the briefing cache is warm before agents log in). For each active
- * professional-tier user:
- *   1. Gathers CRM metrics (overdue follow-ups, pipeline, GCI, hot contacts)
- *   2. Calls generateMorningBriefing (Haiku — cheap & fast)
- *   3. Upserts result into precomputed_insights with 24h expiry
+ * Runs daily at 04:00 UTC. For each professional-tier or beta user it scores
+ * every client's logged activity (engagement-engine) into
+ * clients.engagement_score, which the CRM list's Hot and Rising tags read.
+ *
+ * It also wrote the AI morning briefing until 2026-12-22. The briefing is now
+ * built from records on request (lib/crm/morning-briefing.ts). The path and
+ * the heartbeat id keep their old name so the schedule and its history hold.
+ *
+ * The score says how much contact is logged. It says nothing about whether
+ * someone wants to buy or sell, so it is never a reason to reach out.
  *
  * Protected by CRON_SECRET Bearer token.
  */
 
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
-import { generateMorningBriefing } from "@/lib/ai/precompute";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { writeHeartbeat } from "@/lib/cron/heartbeat";
-import {
-  BRIEFING_USER_COLUMNS,
-  briefingDateRanges,
-  gatherBriefingMetrics,
-  type AnySupabaseClient,
-} from "@/lib/ai/briefing-metrics";
 import {
   calculateEngagementScore,
   toEngagementActivities,
@@ -31,11 +28,7 @@ export const maxDuration = 300; // 5 minutes for batch processing
 
 const BATCH_SIZE = 5;
 
-// Vercel cron jobs invoke the scheduled path with a GET request, so this
-// handler is exported as GET to match its sibling cron routes
-// (outreach-detector, calendar-sync, weekly-digest, db-health,
-// ai-knowledge-audit). It has no other caller — the only consumer of the
-// warmed cache is GET /api/briefing, which reads precomputed_insights.
+// Vercel cron jobs call the scheduled path with GET.
 export async function GET(req: NextRequest) {
   // ── Auth guard ──────────────────────────────────────────────────────────
   const authHeader = req.headers.get("authorization");
@@ -52,7 +45,7 @@ export async function GET(req: NextRequest) {
   // ── Fetch eligible users (active professional+ tier OR beta org members) ──
   const { data: tierUsers, error: tierError } = await supabase
     .from("user_settings")
-    .select(BRIEFING_USER_COLUMNS)
+    .select("user_id")
     .in("subscription_tier", ["professional", "team"])
     .limit(500);
 
@@ -89,7 +82,7 @@ export async function GET(req: NextRequest) {
   if (missingBetaIds.length > 0) {
     const { data: extraUsers } = await supabase
       .from("user_settings")
-      .select(BRIEFING_USER_COLUMNS)
+      .select("user_id")
       .in("user_id", missingBetaIds)
       .limit(500);
     betaUsers = extraUsers ?? [];
@@ -103,8 +96,6 @@ export async function GET(req: NextRequest) {
   }
 
   const now = new Date();
-  const dates = briefingDateRanges(now);
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
   let processed = 0;
   let errors = 0;
@@ -116,30 +107,7 @@ export async function GET(req: NextRequest) {
     const _results = await Promise.allSettled(
       batch.map(async (user) => {
         try {
-          // Refresh engagement scores FIRST so this run's hot-contacts
-          // query (and every other consumer of clients.engagement_score)
-          // reads today's values, not yesterday's.
           await updateEngagementScores(supabase, user.user_id, now);
-
-          const data = await gatherBriefingMetrics(supabase, user, dates);
-
-          const briefing = await generateMorningBriefing(data, user.user_id);
-
-          // Upsert into precomputed_insights
-          const { error: upsertError } = await supabase
-            .from("precomputed_insights")
-            .upsert(
-              {
-                user_id: user.user_id,
-                insight_type: "morning_briefing",
-                content: briefing,
-                generated_at: now.toISOString(),
-                expires_at: expiresAt,
-              },
-              { onConflict: "user_id,insight_type" },
-            );
-
-          if (upsertError) throw upsertError;
           processed++;
         } catch (err) {
           console.error(`[precompute-briefings] Error for user ${user.user_id}:`, err);
@@ -154,7 +122,7 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  await writeHeartbeat("cron:precompute-briefings", errors > 0 && processed === 0 ? "error" : "ok", `${processed} of ${users.length} briefings, ${errors} errors`);
+  await writeHeartbeat("cron:precompute-briefings", errors > 0 && processed === 0 ? "error" : "ok", `${processed} of ${users.length} users scored, ${errors} errors`);
   return NextResponse.json({ status: "ok", processed, errors, total: users.length });
 }
 
@@ -170,7 +138,7 @@ const ENGAGEMENT_LOOKBACK_DAYS = 180;
 const ENGAGEMENT_UPDATE_CHUNK = 20;
 
 async function updateEngagementScores(
-  supabase: AnySupabaseClient,
+  supabase: SupabaseClient,
   userId: string,
   now: Date,
 ): Promise<void> {

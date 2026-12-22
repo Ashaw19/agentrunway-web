@@ -6,9 +6,9 @@
  *   lead_going_quiet  Boarding / In-Flight, 14+ days since last contact (the
  *                     dashboard briefing's stale threshold). Strong signal,
  *                     ranked above past clients. Dismiss lasts the week.
- *   sphere_check_in   Cruising, no deal ever (own or co-bought), 90+ days
- *                     since contact. Backfill only, max 2 per scan, below idle
- *                     past clients. Dismiss lasts the quarter.
+ *   sphere_check_in   Retired 2026-12-22, never made any more: a contact with
+ *                     no deal and 90+ days of silence had nothing behind the
+ *                     card. Its copy and cap stay for cards already saved.
  *
  * Both are call-first: Scan shows them, they are never drafted as emails
  * (detectAndDraftForUser never creates them). Active leads deserve a personal
@@ -20,7 +20,6 @@
 
 export const QUIET_LEAD_DAYS     = 14;
 export const QUIET_LEAD_STATUSES = new Set(["boarding", "in_flight"]);
-export const SPHERE_DAYS         = 90;
 export const SPHERE_MAX_PER_SCAN = 2;
 export const SPHERE_SCORE        = 30; // idle past clients score 38 without memory
 const QUIET_LEAD_BASE_SCORE      = 60; // ≥ 55 = strong signal in top-opportunity-selection
@@ -41,7 +40,7 @@ export interface ScanClient {
 
 export interface ScanCallCandidate {
   client_id:        string;
-  opportunity_type: "lead_going_quiet" | "sphere_check_in";
+  opportunity_type: "lead_going_quiet";
   trigger_date:     string;
   context:          Record<string, unknown>;
 }
@@ -67,12 +66,6 @@ export function weekStartKey(now: Date = new Date()): string {
   const { y, m, d, weekday } = atlanticYMD(now);
   const back = (weekday + 6) % 7; // Mon → 0 … Sun → 6
   return isoDate(y, m, d - back);
-}
-
-/** First day of the current quarter, Atlantic time. A sphere dismissal lasts the quarter. */
-export function quarterStartKey(now: Date = new Date()): string {
-  const { y, m } = atlanticYMD(now);
-  return isoDate(y, Math.floor((m - 1) / 3) * 3 + 1, 1);
 }
 
 function lastTouch(c: ScanClient): string | null {
@@ -107,35 +100,6 @@ export function quietLeadCandidates(
     });
   }
   return out;
-}
-
-/** Longest since contact first; selection caps them at SPHERE_MAX_PER_SCAN. */
-export function sphereCandidates(
-  clients:           readonly ScanClient[],
-  pastClientIds:     ReadonlySet<string>,
-  recentlyContacted: ReadonlySet<string>,
-  now:               Date = new Date(),
-): ScanCallCandidate[] {
-  const quarter = quarterStartKey(now);
-  const out: (ScanCallCandidate & { days: number })[] = [];
-  for (const c of clients) {
-    if (c.status !== "cruising") continue;
-    if (pastClientIds.has(c.id) || recentlyContacted.has(c.id)) continue;
-    const touch = lastTouch(c);
-    if (!touch) continue;
-    const days = daysSince(touch, now);
-    if (days < SPHERE_DAYS) continue;
-    out.push({
-      client_id:        c.id,
-      opportunity_type: "sphere_check_in",
-      trigger_date:     quarter,
-      context:          { days_since_contact: days, never_contacted: !c.last_contact_at },
-      days,
-    });
-  }
-  return out
-    .sort((a, b) => b.days - a.days)
-    .map(({ days: _days, ...cand }) => cand);
 }
 
 // ── Scoring ─────────────────────────────────────────────────────────────────
