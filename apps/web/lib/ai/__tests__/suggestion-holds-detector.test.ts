@@ -284,8 +284,8 @@ describe("the day's handful, through Flight Control", () => {
     expect(out.doneToday).toBe(1);
     expect(writes.filter((w) => w.table === "next_up_handful" && w.op === "update").map((w) => w.payload))
       .toEqual([{ handled_at: "2026-10-19T14:00:00Z", handled_how: "stopped" }]);
-    // Today's unsent Next up text for c1, if one was drafted, is marked skipped.
-    expect(writes.filter((w) => w.table === "outreach_queue").map((w) => w.payload)).toEqual([{ status: "skipped" }]);
+    // Today's unsent Next up text for c1, if one was drafted, is marked skipped; so are earlier days' unsent ones.
+    expect(writes.filter((w) => w.table === "outreach_queue").map((w) => w.payload)).toEqual([{ status: "skipped" }, { status: "skipped" }]);
   });
 });
 
