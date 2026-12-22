@@ -149,6 +149,12 @@ describe("sellerLookback, review fixes", () => {
     expect(lb.daysOnMarket).toBe(19);
     expect(lb.stillForSale).toBe(true);
   });
+  it("counts from the day it went live, and not at all before that", () => {
+    const at = (over: object) => sellerLookback({ listing: { ...booked, ...over }, showings: [], offers: [], priceChanges: [], today: "2026-12-20" });
+    expect(at({ status: "active", listing_agreement_date: "2026-11-01", go_live_date: "2026-12-10" })).toMatchObject({ listed: "2026-12-10", daysOnMarket: 10 });
+    expect(at({ listing_agreement_date: "2026-12-01", go_live_date: "2027-01-31" })).toMatchObject({ listed: null, daysOnMarket: null, stillForSale: false });
+    expect(at({ go_live_date: "2027-01-31" }).daysOnMarket).toBeNull();
+  });
   it("takes the estimate as the first price when the first change has no old price", () => {
     const lb = sellerLookback({
       listing: { ...booked, status: "active", actual_list_price: 380000, estimated_list_price: 400000 },

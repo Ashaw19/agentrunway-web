@@ -7,6 +7,7 @@
     "./engines/*": "./engines/*.ts",
     "./lib/opportunity-loss-reasons": "./lib/opportunity-loss-reasons.ts",
     "./lib/local-date": "./lib/local-date.ts",
+    "./lib/listing-go-live": "./lib/listing-go-live.ts",
     "./lib/morning-briefing": "./lib/morning-briefing.ts",
     "./lib/filed-receipts": "./lib/filed-receipts.ts",
     "./lib/close-quarter": "./lib/close-quarter.ts",

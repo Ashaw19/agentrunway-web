@@ -59,6 +59,7 @@ import type { ListingAppointment, ClientStatus } from "@/lib/types/database";
 import { CLIENT_STATUS_LABELS, CLIENT_STATUS_COLORS } from "@/lib/types/database";
 import { OpportunitiesSection } from "./components/opportunities-section";
 import { localISODate } from "@agent-runway/core/lib/local-date";
+import { goLiveDateFor } from "@agent-runway/core/lib/listing-go-live";
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -168,6 +169,7 @@ export function PipelineContent({ seed }: { seed: PipelineSeedData }) {
     actual_sale_price: "",
     expected_close_date: "",
     listing_agreement_date: "",
+    go_live_date: "",
     status: "scheduled" as "scheduled" | "active" | "sold" | "expired" | "withdrawn" | "lost",
     notes: "",
   };
@@ -200,6 +202,7 @@ export function PipelineContent({ seed }: { seed: PipelineSeedData }) {
       actual_sale_price: la.actual_sale_price ? String(la.actual_sale_price) : "",
       expected_close_date: la.expected_close_date ?? "",
       listing_agreement_date: la.listing_agreement_date ?? "",
+      go_live_date: la.go_live_date ?? "",
       status: la.status as typeof emptyListingForm.status,
       notes: la.notes ?? "",
     });
@@ -237,6 +240,7 @@ export function PipelineContent({ seed }: { seed: PipelineSeedData }) {
         actual_sale_price: Number.isFinite(Number(listingForm.actual_sale_price)) && listingForm.actual_sale_price ? Number(listingForm.actual_sale_price) : null,
         expected_close_date: listingForm.expected_close_date || null,
         listing_agreement_date: listingForm.listing_agreement_date || null,
+        go_live_date: goLiveDateFor(listingForm.status, listingForm.go_live_date, localISODate()),
         status: listingForm.status,
         notes: listingForm.notes.trim() || null,
       };
@@ -563,6 +567,21 @@ export function PipelineContent({ seed }: { seed: PipelineSeedData }) {
                   onChange={(e) => setLF("listing_agreement_date", e.target.value)}
                 />
               </div>
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="listing-go-live">{listingForm.status === "scheduled" ? "Expected on the Market By" : "On the Market Since"}</Label>
+              <Input
+                id="listing-go-live"
+                type="date"
+                value={listingForm.go_live_date}
+                onChange={(e) => setLF("go_live_date", e.target.value)}
+              />
+              {listingForm.status === "scheduled" && (
+                <p className="text-xs text-muted-foreground">
+                  Fill this in once you know you&apos;re getting the listing. If you only know the month, use its last day.
+                </p>
+              )}
             </div>
 
             {/* Notes */}

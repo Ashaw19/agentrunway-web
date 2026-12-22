@@ -114,6 +114,7 @@ import {
 } from "@/lib/ai/draft-services";
 import { type DraftTextResult, MAX_TEXT_DRAFTS_PER_REQUEST, draftTextForClient } from "@/lib/ai/draft-text";
 import { TEXT_PURPOSES } from "@/lib/outreach-prompts";
+import { goLiveDateFor } from "@agent-runway/core/lib/listing-go-live";
 import { APP_TIME_ZONE, addDaysISO, atlanticDayStart, atlanticISODate, atlanticNoon, atlanticYear, daysBetweenISO } from "@agent-runway/core/lib/local-date";
 import { ccaForYear, firstYearTreatment } from "@agent-runway/core/engines/cca-first-year";
 import { ccaFirstYearNote } from "@agent-runway/core/tax-copy";
@@ -422,6 +423,7 @@ export const APPROVAL_DESCRIPTIONS: Record<string, (args: Record<string, unknown
     if (args.actualListPrice !== undefined) changes.push(`list $${Number(args.actualListPrice).toLocaleString()}`);
     if (args.actualSalePrice !== undefined) changes.push(`sold $${Number(args.actualSalePrice).toLocaleString()}`);
     if (args.expectedCloseDate) changes.push(`close ${args.expectedCloseDate}`);
+    if (args.goLiveDate) changes.push(`on the market ${args.goLiveDate}`);
     if (args.notes !== undefined) changes.push("notes");
     return `Update listing: ${changes.length ? changes.join(", ") : "(details)"}`;
   },
@@ -3412,17 +3414,18 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── UPDATE: Listing appointment status/details ────────────────────────────
     updateListingAppointment: tool({
-      description: "Update a listing appointment — change status (scheduled/active/sold/expired/withdrawn/lost), actual list price, actual sale price, or dates. Use when the user says 'the listing at 44 Main just went live' or 'that listing sold'. Gated by the approval card.",
+      description: "Update a listing appointment — change status (scheduled/active/sold/expired/withdrawn/lost), actual list price, actual sale price, or dates. Use when the user says 'the listing at 44 Main just went live' or 'that listing sold'. When the appointment is done and they're getting the listing but it isn't live yet, keep status scheduled and set goLiveDate. Gated by the approval card.",
       inputSchema: z.object({
         appointmentId: z.string().uuid().describe("The listing appointment UUID"),
         status: z.enum(["scheduled", "active", "sold", "expired", "withdrawn", "lost"]).optional().describe("Updated status"),
         actualListPrice: z.number().optional().describe("Actual list price once listed"),
         actualSalePrice: z.number().optional().describe("Actual sale price once sold"),
         expectedCloseDate: z.string().optional().describe("Expected close: a quarter like \"Q2 2027\" (saved as its last day) or a YYYY-MM-DD date."),
+        goLiveDate: z.string().optional().describe("YYYY-MM-DD: the day the home goes on the market (expected, while status is scheduled) or went on it. For a month only, its last day."),
         notes: z.string().optional().describe("Updated notes"),
       }),
       needsApproval: true,
-      execute: async ({ appointmentId, status, actualListPrice, actualSalePrice, expectedCloseDate, notes }) => {
+      execute: async ({ appointmentId, status, actualListPrice, actualSalePrice, expectedCloseDate, goLiveDate, notes }) => {
         try {
           const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
           const changed: string[] = [];
@@ -3436,9 +3439,28 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
             updates.expected_close_date = close;
             changed.push(`close → ${quarterLabel(close) ?? close}`);
           }
+          if (goLiveDate) {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(goLiveDate) || Number.isNaN(Date.parse(goLiveDate))) {
+              return `Couldn't read the on-the-market date "${goLiveDate}". Give a YYYY-MM-DD date.`;
+            }
+            updates.go_live_date = goLiveDate;
+            changed.push(`on the market → ${goLiveDate}`);
+          }
           if (notes !== undefined) { updates.notes = notes; changed.push("notes updated"); }
 
           if (changed.length === 0) return "No changes specified.";
+
+          // Marked active: the day it went live is saved with it.
+          if (status === "active") {
+            let known = goLiveDate ?? null;
+            if (!known) {
+              const { data: row, error: readError } = await supabase
+                .from("listing_appointments").select("go_live_date").eq("id", appointmentId).eq("user_id", userId).maybeSingle();
+              if (readError) return `Failed to update listing appointment: ${readError.message}`;
+              known = (row?.go_live_date as string | null | undefined) ?? null;
+            }
+            updates.go_live_date = goLiveDateFor("active", known, atlanticISODate());
+          }
 
           const { error } = await supabase
             .from("listing_appointments")
@@ -3999,7 +4021,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
         try {
           let q = supabase
             .from("listing_appointments")
-            .select("id, property_address, appointment_date, status, estimated_list_price, actual_list_price, actual_sale_price, client_id, clients(name)")
+            .select("id, property_address, appointment_date, status, estimated_list_price, actual_list_price, actual_sale_price, go_live_date, client_id, clients(name)")
             .eq("user_id", userId)
             .order("appointment_date", { ascending: false })
             .limit(10);
@@ -4014,7 +4036,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           return data.map((a: Record<string, unknown>) => {
             const client = a.clients as { name: string } | { name: string }[] | null;
             const clientName = client ? (Array.isArray(client) ? client[0]?.name : client.name) : "No client";
-            return `• ${a.property_address || "No address"} (ID: ${a.id}) — ${clientName} — ${a.status} — date: ${a.appointment_date}${a.actual_list_price ? ` — listed at $${Number(a.actual_list_price).toLocaleString()}` : a.estimated_list_price ? ` — est. $${Number(a.estimated_list_price).toLocaleString()}` : ""}`;
+            return `• ${a.property_address || "No address"} (ID: ${a.id}) — ${clientName} — ${a.status} — date: ${a.appointment_date}${a.go_live_date ? ` — ${a.status === "scheduled" ? "expected on the market by" : "on the market since"} ${a.go_live_date}` : ""}${a.actual_list_price ? ` — listed at $${Number(a.actual_list_price).toLocaleString()}` : a.estimated_list_price ? ` — est. $${Number(a.estimated_list_price).toLocaleString()}` : ""}`;
           }).join("\n");
         } catch { return "Listing appointment search temporarily unavailable."; }
       },

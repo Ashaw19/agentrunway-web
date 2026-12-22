@@ -116,6 +116,13 @@ describe("what's due", () => {
       .toEqual(["Listing appointment from Dec 1 still says scheduled: 3 Hill Rd."]);
   });
 
+  it("a listing he's getting stays quiet until its go-live date passes", () => {
+    const at = (go_live_date: string | null) => ({ property_address: "3 Hill Rd", appointment_date: "2026-11-20", status: "scheduled", go_live_date });
+    expect(buildMorningBriefing(input({ appointments: [at("2027-01-31"), at(TODAY)] })).priorities).toEqual([]);
+    expect(buildMorningBriefing(input({ appointments: [at("2026-12-21")] })).priorities)
+      .toEqual(["Listing expected on the market by Dec 21, not marked active: 3 Hill Rd."]);
+  });
+
   it("a lead with a Checklist item due isn't listed twice, and imported contacts aren't new leads", () => {
     const b = buildMorningBriefing(input({
       clients: [

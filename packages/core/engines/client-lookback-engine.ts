@@ -235,6 +235,8 @@ export function buyerLookback(input: BuyerLookbackInput): BuyerLookback {
 export interface SellerListing {
   appointment_date: string;
   listing_agreement_date?: string | null;
+  /** The day it went, or while scheduled is expected to go, on the market. */
+  go_live_date?: string | null;
   estimated_list_price?: number | null;
   actual_list_price?: number | null;
   actual_sale_price?: number | null;
@@ -282,9 +284,16 @@ const LISTED_STATUSES = new Set(["active", "sold", "expired", "withdrawn"]);
 export function sellerLookback(input: SellerLookbackInput): SellerLookback {
   const listing = input.listing;
   // On the market once there's a listing agreement or a listed status. A
-  // booked appointment never counts days on market.
-  const onMarket = !!listing && (!!listing.listing_agreement_date || LISTED_STATUSES.has(listing.status));
-  const listed = onMarket ? dayOf(listing!.listing_agreement_date) ?? dayOf(listing!.appointment_date) : null;
+  // booked appointment never counts days on market, nor does a signed listing
+  // whose go-live date is still ahead. Counted from the day it went live, or
+  // from the agreement or appointment when that day isn't on record.
+  const goLive = dayOf(listing?.go_live_date);
+  const notLiveYet = !!goLive && goLive > input.today;
+  const onMarket = !!listing
+    && (LISTED_STATUSES.has(listing.status) || (!!listing.listing_agreement_date && !notLiveYet));
+  const listed = onMarket
+    ? (notLiveYet ? null : goLive) ?? dayOf(listing!.listing_agreement_date) ?? dayOf(listing!.appointment_date)
+    : null;
   const winner = [...input.offers]
     .filter(heldAccepted)
     .sort((a, b) => (a.result_date ?? a.offer_date).localeCompare(b.result_date ?? b.offer_date))

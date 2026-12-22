@@ -14,7 +14,8 @@ import {
   type ListingAppointment,
 } from "../types/database";
 import { detectActivityDecay } from "./anomaly-engine";
-import { nextYearlyDate } from "../lib/local-date";
+import { localISODate, nextYearlyDate } from "../lib/local-date";
+import { isComingSoon, missedGoLive } from "../lib/listing-go-live";
 
 // ── Intelligence Briefing types ──────────────────────────────────────────────
 
@@ -964,27 +965,32 @@ export function computeIntelligenceBriefing(
 
   // ── Listing Appointment Alerts ────────────────────────────────────────
   if (listingAppointments) {
+    const todayISO = localISODate(todayNoon);
     for (const la of listingAppointments) {
       // Overdue scheduled appointments (past appointment_date, still "scheduled")
       if (la.status === "scheduled" && la.appointment_date) {
         const apptDate = new Date(la.appointment_date + "T12:00:00");
         const daysOverdue = calendarDaysUntil(todayNoon, apptDate);
-        if (daysOverdue >= 3) {
+        // A go-live date means he's getting the listing: quiet until it passes.
+        const missed = missedGoLive(la, todayISO);
+        if (daysOverdue >= 3 && !isComingSoon(la, todayISO)) {
           items.push({
             id: `listing_overdue_${la.id}`,
             type: "listing_appointment_overdue",
             severity: daysOverdue >= 7 ? "urgent" : "attention",
             clientId: la.client_id ?? "",
             clientName: la.property_address ?? "Unknown property",
-            title: `Listing appointment overdue: ${la.property_address ?? "unknown"}`,
-            detail: `Scheduled ${daysOverdue} days ago, still not active`,
+            title: `${missed ? "Listing not marked active" : "Listing appointment overdue"}: ${la.property_address ?? "unknown"}`,
+            detail: missed
+              ? `Expected on the market by ${new Date(missed + "T12:00:00").toLocaleDateString("en-CA", { month: "short", day: "numeric" })}`
+              : `Scheduled ${daysOverdue} days ago, still not active`,
             daysValue: daysOverdue,
           });
         }
       }
       // Stale active listings (active 45+ days without selling)
       if (la.status === "active" && la.appointment_date) {
-        const listDate = new Date(la.appointment_date + "T12:00:00");
+        const listDate = new Date((la.go_live_date ?? la.appointment_date).slice(0, 10) + "T12:00:00");
         const daysActive = calendarDaysUntil(todayNoon, listDate);
         if (daysActive >= 45) {
           items.push({
