@@ -53,7 +53,7 @@ export interface NextUpPayload {
   version:      typeof NEXT_UP_PAYLOAD_VERSION;
   /** The Atlantic day the handful is for (YYYY-MM-DD). */
   day:          string;
-  /** HANDFUL_TARGET. */
+  /** Everyone on today's list, handled, waiting or on Later: at most HANDFUL_TARGET, 0 when nobody has a reason. */
   target:       number;
   /** Handful clients handled today (contacted, skipped, stopped, Hangar). */
   done_today:   number;

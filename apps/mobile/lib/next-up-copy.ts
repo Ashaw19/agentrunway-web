@@ -78,11 +78,12 @@ export function contextLine(context: NextUpView["context"], t: Translate): strin
 
 /**
  * "2 of 5 done today · 6-day streak". The streak shows from 2 days and says
- * nothing when it breaks. Null when there is neither.
+ * nothing when it breaks. A day with nobody on the list has no "0 of 0".
+ * Null when there is neither.
  */
 export function progressLine(progress: NextUpView["progress"], streak: number, t: Translate): string | null {
   const parts: string[] = [];
-  if (progress) parts.push(t("welcome.progress", { done: progress.done, target: progress.target }));
+  if (progress && progress.target > 0) parts.push(t("welcome.progress", { done: progress.done, target: progress.target }));
   if (streak >= 2) parts.push(t("welcome.streak", { count: streak }));
   return parts.length > 0 ? parts.join(SEP) : null;
 }

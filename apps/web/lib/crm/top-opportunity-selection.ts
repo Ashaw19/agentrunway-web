@@ -11,6 +11,10 @@ import { CONSENT_LAPSING_MAX_PER_SCAN, CONSENT_LAPSING_TYPE } from "./consent-la
  * multi-deal milestone 52, so a hard 55 cutoff hid them all and Scan showed
  * only events dated within the next two weeks.
  *
+ * Since 2026-12-22 every caller passes `accept` (a real reason on record,
+ * core hasRealReason), so an idle past client no longer reaches this list:
+ * backfill now ranks only people with a reason.
+ *
  * The send-worthiness threshold for automated nightly drafting
  * (MIN_SEND_WORTHY_SCORE in detect-opportunities) is unchanged: backfill
  * widens what the agent sees, not what gets drafted without being asked.

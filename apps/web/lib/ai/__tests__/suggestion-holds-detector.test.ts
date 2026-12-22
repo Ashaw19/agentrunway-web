@@ -244,19 +244,31 @@ describe("the day's handful, through Flight Control", () => {
   });
 
   it("an untouched pinned client keeps their card over a newcomer", async () => {
-    // c6 was pinned yesterday for a quiet past client (idle, scores 38); five
-    // birthdays (70) are in their window today.
-    const clients = [...six().slice(0, 5), clientRow("c6", "Client c6")];
-    const t = tables(clients, {
-      client_records: [deal("c6", "2024-01-10")],
-      next_up_handful: [{ ...pinRow("c6", 0, "2026-10-18T12:00:00Z"), opportunity_type: "idle_client", trigger_date: "2026-10-01" }],
-    });
+    // c6 was pinned yesterday; five more birthdays, ranked ahead, are in
+    // their window today.
+    const t = tables(six(), { next_up_handful: [pinRow("c6", 0, "2026-10-18T12:00:00Z")] });
     const unpinned = await scan(t);
     expect(unpinned.map((c) => c.client_id)).not.toContain("c6");
     const { client } = fakeSupabase(t);
     const out = await loadNextUpHandful(USER, client, { now: new Date(NOW) });
     expect(out.opportunities).toHaveLength(5);
     expect(out.opportunities.map((o) => o.client_id)).toContain("c6");
+  });
+
+  it("a past client with nothing but time passed isn't listed, even one pinned before the rule", async () => {
+    // Andrew, 2026-12-22: "only show people with a real reason". c9 is idle
+    // (last deal Jan 2024) and pinned; c1 has a birthday this week.
+    const t = tables([six()[0], clientRow("c9", "Client c9")], {
+      client_records: [deal("c9", "2024-01-10")],
+      next_up_handful: [{ ...pinRow("c9", 0, "2026-10-18T12:00:00Z"), opportunity_type: "idle_client", trigger_date: "2026-10-01" }],
+    });
+    // Without the rule c9 has a card: this is the check that can fail.
+    expect((await scan(t)).map((c) => c.client_id).sort()).toEqual(["c1", "c9"]);
+    const { client, writes } = fakeSupabase(t);
+    const out = await loadNextUpHandful(USER, client, { now: new Date(NOW) });
+    expect(out.opportunities.map((o) => o.client_id)).toEqual(["c1"]);
+    expect(out.doneToday).toBe(0);
+    expect(writes.filter((w) => w.table === "next_up_handful" && w.op === "update").map((w) => (w.payload as Row).handled_how)).toEqual(["expired"]);
   });
 
   it("a client contacted today isn't picked again today, and the slot goes to the next one", async () => {

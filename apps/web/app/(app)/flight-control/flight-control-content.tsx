@@ -1382,14 +1382,14 @@ function EmptyState({
       )}
       <div className="space-y-2">
         <h2 className="text-lg font-bold text-foreground">
-          {error ? "Scan didn't finish" : "All caught up"}
+          {error ? "Scan didn't finish" : "Nobody to reach out to right now"}
         </h2>
         <p className="text-sm text-muted-foreground leading-relaxed">
           {error ?? (
             <>
-              No high-value opportunities right now. Flight Control scans your CRM for
-              clients who need attention — closing anniversaries, overdue check-ins,
-              timing signals, and relationship milestones.
+              Flight Control lists a client only for a reason on record: a birthday or
+              home anniversary this week, a recent closing, a condition date, a date they
+              gave you, email permission about to end, or an active client gone quiet.
             </>
           )}
         </p>

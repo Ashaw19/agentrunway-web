@@ -315,7 +315,9 @@ export async function buildNextUpPayload(
   return {
     version:      NEXT_UP_PAYLOAD_VERSION,
     day,
-    target:       HANDFUL_TARGET,
+    // Everyone on today's list, handled or not: a day with two people reads
+    // "1 of 2 done today", never "1 of 5".
+    target:       Math.min(HANDFUL_TARGET, handful.doneToday + items.length + handful.snoozed.length),
     done_today:   handful.doneToday,
     generated_at: now.toISOString(),
     handful:      items,

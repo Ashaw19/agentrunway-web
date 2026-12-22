@@ -127,6 +127,9 @@ describe("the welcome", () => {
     expect(progressLine({ done: 2, target: 5 }, 6, t)).toBe("2 of 5 done today · 6-day streak");
     expect(progressLine({ done: 0, target: 5 }, 1, t)).toBe("0 of 5 done today");
     expect(progressLine(null, 3, t)).toBe("3-day streak");
+    // Nobody has a reason today: no "0 of 0 done today".
+    expect(progressLine({ done: 0, target: 0 }, 0, t)).toBeNull();
+    expect(progressLine({ done: 0, target: 0 }, 3, t)).toBe("3-day streak");
     expect(progressLine(null, 0, t)).toBeNull();
   });
 });

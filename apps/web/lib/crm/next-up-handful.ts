@@ -6,7 +6,8 @@
  * getTopOpportunities is stateless: a birthday entering its 14-day window
  * would push an untouched client off the list tomorrow. A pin keeps them
  * (correction 1 in the design): pinned clients who are still candidates rank
- * first. A pin closes, first match wins, at the time of the event itself, so
+ * first. Only a client with a real reason on record is picked (hasRealReason,
+ * the morning briefing's test), so the list can be short or empty. A pin closes, first match wins, at the time of the event itself, so
  * "done today" counts when the agent acted:
  *
  *   1 archived   the client has archived_at                       archived_at
@@ -36,6 +37,7 @@ import {
   dismissalRowsFrom,
   type DismissalRow,
 } from "@agent-runway/core/lib/suggestion-dismissals";
+import { hasRealReason } from "@agent-runway/core/lib/morning-briefing";
 import { getTopOpportunities } from "@/app/api/ai/detect-opportunities/route";
 import { fetchAllIn } from "@/lib/supabase/fetch-all";
 
@@ -357,6 +359,7 @@ export async function loadNextUpHandful(
     reservedSlots:    snoozed.size,
     now,
     excludeClientIds: [...new Set([...handledNow, ...doneClients])],
+    accept:           (c) => hasRealReason(c, day),
   });
 
   const plan = planHandfulSync(open, opportunities, snoozed, facts, now);
