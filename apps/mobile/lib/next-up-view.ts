@@ -32,7 +32,7 @@ export interface NextUpSources {
   outreachQueue: readonly { client_id: string; channel: "email" | "sms"; status: string }[];
   schedule: NextUpInput["schedule"];
   tripsLoggedToday: number;
-  /** todayBriefing().length */
+  /** briefingItemCount (lib/daily-briefing.ts): what the briefing screen shows */
   briefingCount: number;
   payload: NextUpPayload | null;
   localSnoozes: Readonly<Record<string, string>>;

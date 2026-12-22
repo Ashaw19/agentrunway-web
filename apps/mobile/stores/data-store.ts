@@ -14,7 +14,8 @@ import { safeDateMs } from "../lib/safe-date";
 import { activitiesOnDay, activityDays, activityStreak, localDayOf } from "../lib/activity-streak";
 import { onNextUpClientChange, useNextUpStore } from "./next-up-store";
 import { isExpectedAuthBootstrapError } from "../lib/auth-context";
-import { addDaysISO, localISODate, nextYearlyDate } from "@agent-runway/core/lib/local-date";
+import { addDaysISO, atlanticISODate, localISODate } from "@agent-runway/core/lib/local-date";
+import { toBriefing, type SavedBriefing } from "../lib/daily-briefing";
 import {
   activePipelineDeals,
   computeGCI,
@@ -367,59 +368,6 @@ export interface ScoreCompare {
   score: number;
 }
 
-// ── Briefing Types ───────────────────────────────────────────────────────────
-//
-// All `engine-*` types are emitted by the canonical
-// `computeIntelligenceBriefing` engine in
-// `packages/core/engines/crm-analytics-engine.ts` and served via
-// `/api/mobile/briefing`. Mobile is the consumer — when web adds a new
-// `BriefingItemType` to the engine, mobile picks it up automatically
-// (unknown types render with a generic icon + the engine-supplied
-// title/detail). See audit red flag #3 /
-// `memory/project_mobile_parity_audit_2026-05-26.md`.
-//
-// `hot_pipeline` and `task_due_today` are mobile-only locally-computed
-// supplements — neither is in the engine today. They survive here so the
-// existing Today's Focus surfaces don't regress; if web ever wants them,
-// move the rule to the engine and drop the local computation here.
-
-export type EngineBriefingType =
-  | "vip_overdue"
-  | "uncontacted_lead"
-  | "in_flight_stale"
-  | "birthday_today"
-  | "birthday_soon"
-  | "closing_anniversary"
-  | "mortgage_renewal_window"
-  | "mortgage_renewal_due"
-  | "past_client_check_in"
-  | "timeframe_approaching"
-  | "property_value_milestone"
-  | "no_contact_info"
-  | "possible_duplicate"
-  | "listing_appointment_overdue"
-  | "listing_stale";
-
-export type LocalBriefingType =
-  | "hot_pipeline"
-  | "task_due_today"
-  | "overdue_followup"; // legacy fallback when offline + no cached engine result
-
-export type BriefingType = EngineBriefingType | LocalBriefingType | string;
-
-export interface BriefingItem {
-  id: string;
-  type: BriefingType;
-  severity: "urgent" | "attention" | "upcoming";
-  clientId?: string;
-  clientName: string;
-  title: string;
-  detail: string;
-  actionLabel: string;
-  /** Optional engine-emitted day count (used by the BriefingRow for context). */
-  daysValue?: number;
-}
-
 export interface SmartListCounts {
   overdueFollowups: number;
   hotPipeline: number;
@@ -624,33 +572,15 @@ interface DataStore {
    */
   runwayScore: () => number;
 
-  // Smart Lists & Today's Briefing
-  /**
-   * Returns the current briefing — engine-emitted items (from
-   * `/api/mobile/briefing`, cached in `briefings`) merged with
-   * mobile-only `hot_pipeline` + `task_due_today` supplements derived
-   * locally. When offline AND no cached engine result exists, falls back
-   * to a narrow legacy heuristic so the user still sees something.
-   */
-  todayBriefing: () => BriefingItem[];
-  /**
-   * Engine-fetched briefing cache. Populated by `fetchBriefing`; consumed
-   * by `todayBriefing`. Persisted with the rest of the store cache so the
-   * last-seen briefing is available offline.
-   */
-  briefings: BriefingItem[];
-  /** ms timestamp of last successful briefing fetch (null = never). */
-  briefingsFetchedAt: number | null;
-  /**
-   * Calls `/api/mobile/briefing` with Bearer auth, populates `briefings`,
-   * and persists to cache. No-op when offline. 15s timeout via
-   * `withTimeout` like other fetches.
-   */
-  fetchBriefing: () => Promise<void>;
+  // Today's Briefing and Smart Lists
+  /** The last briefing read and its day (lib/daily-briefing.ts). Kept in the offline copy. */
+  dailyBriefing: SavedBriefing | null;
+  /** Reads GET /api/briefing with Bearer auth. Offline, signed out or on a failure the last one stays. */
+  fetchDailyBriefing: () => Promise<void>;
   /**
    * The email assistant's morning list ("What I did since yesterday") from
    * GET /api/assistant/morning-list, shown on the briefing screen. Kept in the
-   * offline copy like `briefings`; null until the first read.
+   * offline copy like `dailyBriefing`; null until the first read.
    */
   morningList: MorningList | null;
   /** Reads the morning list with Bearer auth. Offline, signed out or on a failure the last list stays. */
@@ -736,6 +666,8 @@ interface DataStore {
 //   would restore with no activity dates and the streak would read 0.
 // 2026-12-19: `listings` and `referrals` added without a bump: a copy saved
 //   before them restores empty lists until the next read fills them.
+// 2026-12-22: `dailyBriefing` replaced `briefings` without a bump: an older
+// copy has none, which reads as null until the first fetch.
 // 2026-12-10: `morningList` added without a bump: a copy saved before it
 //   restores null, which shows nothing until the next read fills it.
 const CACHE_VERSION = 10;
@@ -1068,53 +1000,6 @@ async function loadScoreCompare(userId: string, settings: UserSettings | null): 
   return row ? { captured_on: String(row.captured_on), score: Number(row.score) } : null;
 }
 
-/**
- * Maps a briefing item type → the action-button CTA. Engine items don't
- * carry `actionLabel` (it's a presentation concern), so mobile derives
- * one per type. Unknown types fall back to a neutral "Review" label so
- * future engine additions don't crash the UI.
- */
-function actionLabelForType(type: string): string {
-  switch (type) {
-    case "vip_overdue":
-    case "overdue_followup":
-      return "Follow Up";
-    case "uncontacted_lead":
-      return "Reach Out";
-    case "in_flight_stale":
-      return "Check In";
-    case "birthday_today":
-      return "Wish";
-    case "birthday_soon":
-      return "Plan";
-    case "closing_anniversary":
-      return "Acknowledge";
-    case "mortgage_renewal_window":
-    case "mortgage_renewal_due":
-      return "Reach Out";
-    case "past_client_check_in":
-      return "Check In";
-    case "timeframe_approaching":
-      return "Follow Up";
-    case "property_value_milestone":
-      return "Share";
-    case "no_contact_info":
-      return "Complete";
-    case "possible_duplicate":
-      return "Review";
-    case "listing_appointment_overdue":
-      return "Follow Up";
-    case "listing_stale":
-      return "Review";
-    case "task_due_today":
-      return "Do It";
-    case "hot_pipeline":
-      return "View";
-    default:
-      return "Review";
-  }
-}
-
 /** Simple mutex to prevent duplicate concurrent mutations (e.g. double-tap). */
 const _mutationLocks = new Set<string>();
 function withMutationGuard<T>(key: string, fn: () => Promise<T>, fallback: T): Promise<T> {
@@ -1138,8 +1023,7 @@ function saveCache(state: Partial<DataStore>) {
         tasks: state.tasks,
         settings: state.settings,
         receipts: state.receipts,
-        briefings: state.briefings,
-        briefingsFetchedAt: state.briefingsFetchedAt,
+        dailyBriefing: state.dailyBriefing,
         morningList: state.morningList,
         outreachQueue: state.outreachQueue,
         schedule: state.schedule,
@@ -1338,8 +1222,7 @@ export const useDataStore = create<DataStore>((set, get) => {
     tasks: (cached.tasks as ContactTask[]) ?? [],
     settings: (cached.settings as UserSettings | null) ?? null,
     receipts: (cached.receipts as ReceiptExpense[]) ?? [],
-    briefings: (cached.briefings as BriefingItem[]) ?? [],
-    briefingsFetchedAt: (cached.briefingsFetchedAt as number | null) ?? null,
+    dailyBriefing: (cached.dailyBriefing as SavedBriefing | null | undefined) ?? null,
     morningList: (cached.morningList as MorningList | null | undefined) ?? null,
     clientActivities: {},
     _clientActivitiesFetchedAt: {},
@@ -1363,8 +1246,7 @@ export const useDataStore = create<DataStore>((set, get) => {
         tasks: (c.tasks as ContactTask[]) ?? [],
         settings: (c.settings as UserSettings | null) ?? null,
         receipts: (c.receipts as ReceiptExpense[]) ?? [],
-        briefings: (c.briefings as BriefingItem[]) ?? [],
-        briefingsFetchedAt: (c.briefingsFetchedAt as number | null) ?? null,
+        dailyBriefing: (c.dailyBriefing as SavedBriefing | null | undefined) ?? null,
         morningList: (c.morningList as MorningList | null | undefined) ?? null,
         nextTask: (c.tasks as ContactTask[] | undefined)?.[0] ?? null,
         ...extrasFromCache(c),
@@ -1556,7 +1438,7 @@ export const useDataStore = create<DataStore>((set, get) => {
       // Kick off the engine briefing fetch in the background — don't
       // await it, the main UI doesn't block on Today's Focus.
       // (audit red flag #3)
-      void get().fetchBriefing();
+      void get().fetchDailyBriefing();
       void get().fetchMorningList();
       // The dashboard's extras and today's Next up are background reads
       // too: neither depends on the other, so both start now.
@@ -1612,59 +1494,27 @@ export const useDataStore = create<DataStore>((set, get) => {
       }
     },
 
-    fetchBriefing: async () => {
-      // Engine-fetched briefing — see audit red flag #3. Calls
-      // /api/mobile/briefing which runs the canonical
-      // `computeIntelligenceBriefing` engine server-side and returns
-      // engine-shaped items. Offline → no-op (cached briefings stay
-      // visible; the local-heuristic fallback in `todayBriefing` covers
-      // the cold-start offline case).
+    fetchDailyBriefing: async () => {
       try {
         if (!useOfflineQueueStore.getState().isOnline) return;
         const { data: sess } = await supabase.auth.getSession();
         if (!sess.session?.access_token) return;
-
-        const API_URL =
-          process.env.EXPO_PUBLIC_API_URL ?? "https://agentrunway.ca";
-
         const res = await withTimeout(
-          fetch(`${API_URL}/api/mobile/briefing`, {
+          fetch(`${apiUrl()}/api/briefing`, {
             method: "GET",
-            headers: {
-              Authorization: `Bearer ${sess.session.access_token}`,
-            },
+            headers: { Authorization: `Bearer ${sess.session.access_token}` },
           }),
           FETCH_TIMEOUT_MS,
         );
-
-        if (!res.ok) {
-          // Silent failure — the UI keeps showing the last cached
-          // briefing. Don't toast: this is a background fetch.
-          return;
-        }
-        const json = await res.json();
-        const items = Array.isArray(json.items)
-          ? (json.items as BriefingItem[])
-          : [];
-
-        // Engine items don't carry `actionLabel` — derive it client-side
-        // from the type so each row gets a sensible CTA.
-        const decorated: BriefingItem[] = items.map((it) => ({
-          ...it,
-          actionLabel: actionLabelForType(it.type),
-        }));
-
-        const newState = {
-          briefings: decorated,
-          briefingsFetchedAt: Date.now(),
-        };
-        set(newState);
+        // Background read: a refusal keeps the last briefing, no toast.
+        if (!res.ok) return;
+        const briefing = toBriefing(await res.json());
+        if (!briefing) return;
+        set({ dailyBriefing: { day: atlanticISODate(), briefing } });
         saveCache(get());
       } catch (err) {
         if (isExpectedAuthBootstrapError(err)) return;
-        // Background fetch — log but don't surface to the user. The
-        // cached briefing (or local fallback) keeps the UI useful.
-        console.warn("fetchBriefing error:", err);
+        console.warn("fetchDailyBriefing error:", err instanceof Error ? err.message : "unknown");
       }
     },
 
@@ -2630,226 +2480,6 @@ export const useDataStore = create<DataStore>((set, get) => {
     },
 
     // ── Smart Lists & Today's Briefing ──────────────────────────────────────
-
-    todayBriefing: () => {
-      const state = get();
-
-      // Preferred path: engine-emitted briefings from /api/mobile/briefing
-      // (see audit red flag #3). When we have them, supplement with the
-      // mobile-only `task_due_today` + `hot_pipeline` rules that aren't
-      // in the engine yet.
-      if (state.briefings.length > 0) {
-        const items: BriefingItem[] = [...state.briefings];
-        const DAY = 86400000;
-
-        // Mobile-only: tasks due today (engine doesn't surface tasks)
-        const todayStr = localISODate();
-        const dueTasks = state.tasks.filter(
-          (t) => t.due_date && t.due_date.startsWith(todayStr),
-        );
-        for (const task of dueTasks.slice(0, 2)) {
-          items.push({
-            id: `task_${task.id}`,
-            type: "task_due_today",
-            severity: task.priority === "high" ? "urgent" : "attention",
-            clientName: task.title,
-            title: task.title,
-            detail:
-              task.priority === "high"
-                ? "High priority · Due today"
-                : "Due today",
-            actionLabel: "Do It",
-          });
-        }
-
-        // Mobile-only: hot pipeline (offer / conditional / firm)
-        const hot = state.pipeline.filter(
-          (d) =>
-            d.stage === "offer" ||
-            d.stage === "conditional" ||
-            d.stage === "firm",
-        );
-        for (const deal of hot.slice(0, 2)) {
-          const p = deal.estimated_price;
-          const priceStr =
-            p >= 1_000_000
-              ? `$${(p / 1_000_000).toFixed(1)}M`
-              : p >= 1_000
-                ? `$${(p / 1_000).toFixed(0)}K`
-                : `$${Math.round(p)}`;
-          items.push({
-            id: `hot_${deal.id}`,
-            type: "hot_pipeline",
-            severity: "attention",
-            clientName: deal.client_name || "Pipeline Deal",
-            title: deal.address || deal.client_name || "Pipeline Deal",
-            detail: `${deal.stage.charAt(0).toUpperCase() + deal.stage.slice(1)} · ${priceStr}`,
-            actionLabel: "View",
-          });
-        }
-
-        const order: Record<string, number> = {
-          urgent: 0,
-          attention: 1,
-          upcoming: 2,
-        };
-        items.sort((a, b) => (order[a.severity] ?? 3) - (order[b.severity] ?? 3));
-        // Silence unused-var warning from the `now`/`DAY` reservations in
-        // the legacy fallback below — keep them scoped down there only.
-        void DAY;
-        return items.slice(0, 9);
-      }
-
-      // Fallback: legacy local heuristic. Only triggers when the engine
-      // briefing hasn't loaded yet (cold start / offline first-launch).
-      // Mirrors the pre-2026-05-27 behavior. See audit red flag #3.
-      const items: BriefingItem[] = [];
-      const now = Date.now();
-      const DAY = 86400000;
-      const activeStatuses = new Set(["boarding", "scheduled", "in_flight"]);
-
-      // 1. Uncontacted leads — never contacted (urgent)
-      const uncontacted = state.clients.filter(
-        (cl) => cl.status === "boarding" && !cl.last_contact_at
-      );
-      for (const cl of uncontacted.slice(0, 3)) {
-        const createdMs = safeDateMs(cl.created_at);
-        const daysOld = createdMs ? Math.floor((now - createdMs) / DAY) : 0;
-        items.push({
-          id: `uncontacted_${cl.id}`,
-          type: "uncontacted_lead",
-          severity: daysOld > 2 ? "urgent" : "attention",
-          clientId: cl.id,
-          clientName: cl.name,
-          title: cl.name,
-          detail:
-            daysOld === 0
-              ? "New lead — never contacted"
-              : `New lead — ${daysOld}d without contact`,
-          actionLabel: "Reach Out",
-        });
-      }
-
-      // 2. Overdue follow-ups — active clients, 14+ days since contact
-      const overdue = state.clients
-        .filter((cl) => {
-          if (!activeStatuses.has(cl.status)) return false;
-          if (!cl.last_contact_at) return false;
-          return now - new Date(cl.last_contact_at).getTime() > 14 * DAY;
-        })
-        .sort((a, b) => {
-          const aT = new Date(a.last_contact_at!).getTime();
-          const bT = new Date(b.last_contact_at!).getTime();
-          return aT - bT;
-        });
-
-      for (const cl of overdue.slice(0, 3)) {
-        const days = Math.floor(
-          (now - new Date(cl.last_contact_at!).getTime()) / DAY
-        );
-        const isVip = cl.tags?.some(
-          (t) => t.toLowerCase() === "vip" || t.toLowerCase() === "high value"
-        );
-        items.push({
-          id: `overdue_${cl.id}`,
-          type: "overdue_followup",
-          severity: days > 30 || isVip ? "urgent" : "attention",
-          clientId: cl.id,
-          clientName: cl.name,
-          title: cl.name,
-          detail: `${days}d without contact${isVip ? " · VIP" : ""}`,
-          actionLabel: "Follow Up",
-        });
-      }
-
-      // 3. Tasks due today
-      const todayStr = localISODate();
-      const dueTasks = state.tasks.filter(
-        (t) => t.due_date && t.due_date.startsWith(todayStr)
-      );
-      for (const task of dueTasks.slice(0, 2)) {
-        items.push({
-          id: `task_${task.id}`,
-          type: "task_due_today",
-          severity: task.priority === "high" ? "urgent" : "attention",
-          clientName: task.title,
-          title: task.title,
-          detail:
-            task.priority === "high"
-              ? "High priority · Due today"
-              : "Due today",
-          actionLabel: "Do It",
-        });
-      }
-
-      // 4. Hot pipeline — offer / conditional / firm
-      const hot = state.pipeline.filter(
-        (d) =>
-          d.stage === "offer" ||
-          d.stage === "conditional" ||
-          d.stage === "firm"
-      );
-      for (const deal of hot.slice(0, 2)) {
-        const p = deal.estimated_price;
-        const priceStr =
-          p >= 1_000_000
-            ? `$${(p / 1_000_000).toFixed(1)}M`
-            : p >= 1_000
-              ? `$${(p / 1_000).toFixed(0)}K`
-              : `$${Math.round(p)}`;
-        items.push({
-          id: `hot_${deal.id}`,
-          type: "hot_pipeline",
-          severity: "attention",
-          clientName: deal.client_name || "Pipeline Deal",
-          title: deal.address || deal.client_name || "Pipeline Deal",
-          detail: `${deal.stage.charAt(0).toUpperCase() + deal.stage.slice(1)} · ${priceStr}`,
-          actionLabel: "View",
-        });
-      }
-
-      // 5. Birthdays this week
-      // Whole calendar days on the phone's own day, the same count the
-      // server briefing uses (nextYearlyDate). Parsing the date-only
-      // birthdate as a Date gives UTC midnight, the evening before here, and
-      // flooring the hours left dropped a birthday on the day itself.
-      let bdayCount = 0;
-      for (const cl of state.clients) {
-        if (bdayCount >= 2) break;
-        if (!cl.birthdate) continue;
-        const birthday = nextYearlyDate(cl.birthdate);
-        if (!birthday) continue;
-        const { daysUntil } = birthday;
-        if (daysUntil <= 7) {
-          items.push({
-            id: `bday_${cl.id}`,
-            type: "birthday_soon",
-            severity: daysUntil === 0 ? "attention" : "upcoming",
-            clientId: cl.id,
-            clientName: cl.name,
-            title: cl.name,
-            detail:
-              daysUntil === 0
-                ? "Birthday today!"
-                : daysUntil === 1
-                  ? "Birthday tomorrow"
-                  : `Birthday in ${daysUntil} days`,
-            actionLabel: daysUntil === 0 ? "Wish" : "Plan",
-          });
-          bdayCount++;
-        }
-      }
-
-      // Sort: urgent → attention → upcoming
-      const order: Record<string, number> = {
-        urgent: 0,
-        attention: 1,
-        upcoming: 2,
-      };
-      items.sort((a, b) => order[a.severity] - order[b.severity]);
-
-      return items.slice(0, 7);
-    },
 
     // Counted from the lists themselves, so a count is what its list shows.
     smartListCounts: () => {

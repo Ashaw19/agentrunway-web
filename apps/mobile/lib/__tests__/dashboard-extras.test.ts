@@ -540,7 +540,7 @@ describe("fetchAll", () => {
     const extras = vi.fn(async () => {});
     const briefing = vi.fn(async () => {});
     const nextUp = vi.fn(async () => {});
-    useDataStore.setState({ fetchDashboardExtras: extras, fetchBriefing: briefing });
+    useDataStore.setState({ fetchDashboardExtras: extras, fetchDailyBriefing: briefing });
     useNextUpStore.setState({ fetchNextUp: nextUp });
 
     await store().fetchAll();
@@ -553,7 +553,7 @@ describe("fetchAll", () => {
   it("loads neither when a read failed", async () => {
     const extras = vi.fn(async () => {});
     const nextUp = vi.fn(async () => {});
-    useDataStore.setState({ fetchDashboardExtras: extras, fetchBriefing: vi.fn(async () => {}) });
+    useDataStore.setState({ fetchDashboardExtras: extras, fetchDailyBriefing: vi.fn(async () => {}) });
     useNextUpStore.setState({ fetchNextUp: nextUp });
     net.override.transactions = async () => ({ data: null, error: { message: "TypeError: Network request failed" } });
 

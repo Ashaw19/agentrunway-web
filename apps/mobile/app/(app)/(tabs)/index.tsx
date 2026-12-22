@@ -15,6 +15,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { useAuth } from "@/lib/auth-context";
+import { briefingItemCount } from "@/lib/daily-briefing";
 import { useDataStore } from "@/stores/data-store";
 import type { ContactTask } from "@/stores/data-store";
 import { useNextUpStore, type PendingCall } from "@/stores/next-up-store";
@@ -138,9 +139,9 @@ export default function DashboardScreen() {
 
   const {
     fetchAll, fetchOutreach, fetchReceipts, isLoading, lastFetched,
-    settings, transactions, pipeline, tasks, clients, clientRecords, briefings,
+    settings, transactions, pipeline, tasks, clients, clientRecords, dailyBriefing, morningList,
     receipts, outreachQueue, schedule, tripsLoggedToday,
-    todayBriefing, contactStreak, scoreCompare,
+    contactStreak, scoreCompare,
   } = useDataStore();
   const { payload, localSnoozes, voiceNoteDoneOn, fetchNextUp } = useNextUpStore();
   const [refreshing, setRefreshing] = useState(false);
@@ -238,17 +239,16 @@ export default function DashboardScreen() {
   };
 
   // Next up, rebuilt from the stores on every change and every clock tick.
-  // `briefings` is listed because todayBriefing() reads it.
   const { clock, view } = useMemo(() => {
     const clock = nextUpClock(now);
     const view = buildNextUp(nextUpInput({
       clients, tasks, pipeline, clientRecords, receipts, outreachQueue, schedule, tripsLoggedToday,
-      briefingCount: todayBriefing().length,
+      briefingCount: briefingItemCount(dailyBriefing, morningList, clock.today),
       payload, localSnoozes, voiceNoteDoneOn, handfulShown,
     }, clock, now));
     return { clock, view };
   }, [now, clients, tasks, pipeline, clientRecords, receipts, outreachQueue, schedule, tripsLoggedToday,
-      briefings, todayBriefing, payload, localSnoozes, voiceNoteDoneOn, handfulShown]);
+      dailyBriefing, morningList, payload, localSnoozes, voiceNoteDoneOn, handfulShown]);
 
   // The handful row's tap lasts until the band changes: then let it go.
   useEffect(() => {

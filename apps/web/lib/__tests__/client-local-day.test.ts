@@ -211,10 +211,6 @@ const ELAPSED_RULES: Record<string, { count: number; why: string }> = {
     count: 1,
     why: "day of the year, to rotate content",
   },
-  "apps/mobile/stores/data-store.ts": {
-    count: 2,
-    why: "offline briefing: how long a new lead has gone uncontacted, and days without contact past the 14-day rule",
-  },
   "packages/core/engines/crm-analytics-engine.ts": {
     count: 4,
     why: "days without contact against the 14 and 30 day rules (\"12d silent\"), and a new lead's age from its hours (twice)",
