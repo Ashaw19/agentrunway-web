@@ -956,6 +956,8 @@ export interface ListingAppointment {
   estimated_commission_pct: number | null; // agent's expected commission rate
   expected_close_date:      string | null; // when the agent expects the listing to sell
   listing_agreement_date:   string | null; // when the listing agreement was signed
+  /** The day it goes (while scheduled: expected) or went on the market (00221, lib/listing-go-live.ts). */
+  go_live_date?:            string | null;
   notes:                string | null;
   // ── Opportunity-tier fields (migration 00153) ──────────────────────────
   close_odds_pct:                number | null;  // user-set 0..1 odds; NULL = engine default

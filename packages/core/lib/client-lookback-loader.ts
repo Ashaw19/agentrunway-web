@@ -101,7 +101,7 @@ async function loadRaw(db: DbClient, userId: string, clientIds: string[] | null)
     allRows<ListingPriceChange>(() => scoped(db.from("listing_price_changes").select("*").eq("user_id", userId).order("id")), "price changes"),
     allRows<ListingRow>(
       () => scoped(db.from("listing_appointments")
-        .select("id, client_id, property_address, appointment_date, listing_agreement_date, estimated_list_price, actual_list_price, actual_sale_price, status")
+        .select("id, client_id, property_address, appointment_date, listing_agreement_date, go_live_date, estimated_list_price, actual_list_price, actual_sale_price, status")
         .eq("user_id", userId).order("id")),
       "listings",
     ),

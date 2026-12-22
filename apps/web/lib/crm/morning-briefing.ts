@@ -80,7 +80,7 @@ export async function loadMorningBriefing(
       .eq("user_id", userId).gte("condition_date", today).lte("condition_date", windowEnd),
     supabase.from("property_showings").select("client_id, property_address, showing_date")
       .eq("user_id", userId).eq("showing_date", today),
-    supabase.from("listing_appointments").select("property_address, appointment_date, status")
+    supabase.from("listing_appointments").select("property_address, appointment_date, status, go_live_date")
       .eq("user_id", userId).eq("status", "scheduled").lte("appointment_date", today),
     fetchAllRows((from, to) =>
       supabase.from("transactions")

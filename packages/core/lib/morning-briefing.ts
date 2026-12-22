@@ -23,6 +23,7 @@
 
 import { daysBetweenISO } from "./local-date";
 import { closeDateIsExact } from "./close-quarter";
+import { isComingSoon, missedGoLive } from "./listing-go-live";
 import {
   conditionDeadlineDays,
   dealDeadlineDays,
@@ -159,7 +160,7 @@ export interface MorningBriefingInput {
   pendingDeals: readonly { address: string | null; date: string }[];
   conditions: readonly { address: string | null; condition_date: string | null; condition_status: string | null }[];
   showings: readonly { client_id: string | null; property_address: string | null; showing_date: string }[];
-  appointments: readonly { property_address: string | null; appointment_date: string; status: string }[];
+  appointments: readonly { property_address: string | null; appointment_date: string; status: string; go_live_date?: string | null }[];
   /** Flight Control's candidates, best first, or null when they couldn't be read. */
   reachOut: readonly ReachOutCandidate[] | null;
   /** receivablesSummaryLine: closed deals with no paid date, or null. */
@@ -212,9 +213,16 @@ export function buildMorningBriefing(input: MorningBriefingInput): MorningBriefi
     due.push(`Showing today${who ? ` with ${who}` : ""}${s.property_address?.trim() ? `: ${s.property_address.trim()}` : ""}.`);
   }
 
-  // A listing appointment that has passed and was never updated.
+  // A listing appointment that has passed and was never updated. One with a
+  // go-live date is a listing he's getting: quiet until that date passes.
   for (const a of [...input.appointments].sort((x, y) => x.appointment_date.localeCompare(y.appointment_date))) {
     if (a.status !== "scheduled" || daysBetweenISO(a.appointment_date.slice(0, 10), today) < STALE_APPOINTMENT_DAYS) continue;
+    if (isComingSoon(a, today)) continue;
+    const missed = missedGoLive(a, today);
+    if (missed) {
+      due.push(`Listing expected on the market by ${shortDate(missed, today)}, not marked active: ${a.property_address?.trim() || "no address"}.`);
+      continue;
+    }
     due.push(`Listing appointment from ${shortDate(a.appointment_date, today)} still says scheduled: ${a.property_address?.trim() || "no address"}.`);
   }
 

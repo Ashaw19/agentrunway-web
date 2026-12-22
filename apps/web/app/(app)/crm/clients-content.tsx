@@ -208,6 +208,8 @@ import { dealFieldFeedsMemory } from "@/lib/ai/client-memory-deals";
 import { CompleteItemDialog } from "@/components/checklist/complete-item-dialog";
 import { AddToChecklistButton } from "@/components/checklist/add-to-checklist-button";
 import { validateClient, FIELD_LIMITS } from "@agent-runway/core/validation/input-guards";
+import { goLiveDateFor } from "@agent-runway/core/lib/listing-go-live";
+import { localISODate } from "@agent-runway/core/lib/local-date";
 import { formatBirthdate } from "@agent-runway/core/lib/contact-match";
 import { parseMoneyLoose } from "@/lib/import/normalizers/normalize-money";
 import { normalizeDateFormats } from "@/lib/import/normalizers/normalize-dates";
@@ -2097,7 +2099,7 @@ export function ClientsContent({
 
   const ALLOWED_APPT_FIELDS = new Set([
     "property_address", "appointment_date", "estimated_list_price", "actual_list_price",
-    "estimated_commission_pct", "status", "notes", "outcome_notes",
+    "estimated_commission_pct", "status", "notes", "outcome_notes", "go_live_date",
   ]);
 
   const updateApptField = useCallback(async (id: string, field: string, value: unknown) => {
@@ -2116,10 +2118,14 @@ export function ClientsContent({
       }
     }
     const prev = localListingAppointments.find((a) => a.id === id);
+    // Marked active: the day it went live is saved with it.
+    const patch: Record<string, unknown> = field === "status" && safeValue === "active"
+      ? { status: safeValue, go_live_date: goLiveDateFor("active", prev?.go_live_date, localISODate()) }
+      : { [field]: safeValue };
     setLocalListingAppointments((p) =>
-      p.map((a) => (a.id === id ? { ...a, [field]: safeValue } : a)),
+      p.map((a) => (a.id === id ? { ...a, ...patch } : a)),
     );
-    const { error } = await supabase.from("listing_appointments").update({ [field]: safeValue }).eq("id", id).eq("user_id", userId);
+    const { error } = await supabase.from("listing_appointments").update(patch).eq("id", id).eq("user_id", userId);
     if (error) {
       toast.error("Failed to update appointment");
       if (prev) setLocalListingAppointments((p) => p.map((a) => (a.id === id ? prev : a)));
@@ -5952,6 +5958,22 @@ export function ClientsContent({
                                       </button>
                                     </div>
                                   </div>
+                                  <label className="block">
+                                    <span className="text-[9px] text-muted-foreground block mb-0.5">
+                                      {appt.status === "scheduled" ? "Expected on the market by" : "On the market since"}
+                                    </span>
+                                    {/* Saved on leaving the field: a date being typed passes through wrong years. */}
+                                    <Input
+                                      key={appt.go_live_date ?? "none"}
+                                      type="date"
+                                      className="h-6 text-[10px] px-2"
+                                      defaultValue={appt.go_live_date ?? ""}
+                                      onBlur={(e) => {
+                                        const next = e.target.value || null;
+                                        if (next !== (appt.go_live_date ?? null)) updateApptField(appt.id, "go_live_date", next);
+                                      }}
+                                    />
+                                  </label>
                                   {/* Price tracking */}
                                   <div className="grid grid-cols-3 gap-1.5">
                                     <div>

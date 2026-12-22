@@ -326,6 +326,22 @@ describe("computeIntelligenceBriefing: other date-only countdowns", () => {
     expect(item.detail).toBe("Scheduled 3 days ago, still not active");
   });
 
+  it("a listing with a go-live date ahead isn't overdue; once it passes, it says so", () => {
+    const at = (go_live_date: string) => ofType(
+      serverBriefingAt(OCT9_MORNING, { listings: [{ ...makeListing("scheduled", "2026-08-06"), go_live_date }] }),
+      "listing_appointment_overdue",
+    );
+    expect(at("2026-10-31")).toEqual([]);
+    expect(at("2026-10-08")[0]).toMatchObject({ title: "Listing not marked active: 2 Elm St", detail: "Expected on the market by Oct 8" });
+  });
+
+  it("an active listing counts from the day it went live", () => {
+    expect(ofType(
+      serverBriefingAt(OCT9_MORNING, { listings: [{ ...makeListing("active", "2026-08-25"), go_live_date: "2026-10-01" }] }),
+      "listing_stale",
+    )).toEqual([]);
+  });
+
   it("an active listing counts whole days on market", () => {
     const [item] = ofType(
       serverBriefingAt(OCT9_MORNING, { listings: [makeListing("active", "2026-08-25")] }),
