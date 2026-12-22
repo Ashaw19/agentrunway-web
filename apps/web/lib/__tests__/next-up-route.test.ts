@@ -806,6 +806,12 @@ describe("GET /api/next-up: family and friends", () => {
     expect(drafted.filter((d) => d.clientId.startsWith("f-")).map((d) => [d.clientId, d.purpose])).toEqual([["f-1", "check_in"], ["f-2", "check_in"]]);
   });
 
+  it("lists a couple once, by both names, for the one last in touch", async () => {
+    setup(withKin({ client_relationships: [{ id: "r1", user_id: USER, client_id_a: "f-1", client_id_b: "f-2", relationship_type: "spouse" }] }));
+    const p = await payloadOf();
+    expect(p.check_ins?.map((c) => [c.client_id, c.client_name])).toEqual([["f-2", "Gale Pal and Fern Kin"]]);
+  });
+
   it("never lists someone who is on today's handful", async () => {
     getTopOpportunities.mockResolvedValue([...FIVE.slice(0, 4), opp("f-1", "Fern Kin", { opportunity_type: "birthday" })]);
     setup(withKin());

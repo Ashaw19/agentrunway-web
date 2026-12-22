@@ -41,6 +41,7 @@ import {
 } from "@/lib/crm/consent-gate";
 import { APP_TIME_ZONE, atlanticISODate, atlanticNoon } from "@agent-runway/core/lib/local-date";
 import { circleOf } from "@agent-runway/core/lib/people-groups";
+import { personalSpouse } from "@/lib/crm/couples";
 
 export const TEXT_OPPORTUNITY_TYPE = "text_message" as const;
 
@@ -298,10 +299,15 @@ export async function draftTextForClient(input: {
   // brokerage and no opt-out line on it.
   const circle = purpose === "check_in" ? circleOf(client as { personal_circle?: string | null }) : null;
   const tone = (client.communication_tone as Tone | null) ?? "friendly";
-  const monthsSinceContact = monthsSince(client.last_contact_at as string | null, atlanticNoon());
+  // A couple gets one hello: it asks after both, and contact with either counts.
+  const spouse = circle ? await personalSpouse(supabase, userId, clientId) : null;
+  const lastContact = [client.last_contact_at as string | null, spouse?.lastContactAt ?? null]
+    .filter((at): at is string => !!at)
+    .sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
+  const monthsSinceContact = monthsSince(lastContact, atlanticNoon());
 
   const prompt = circle ? buildPersonalTextPrompt({
-    agentFirst, firstName: clientFirst, circle, tone, monthsSinceContact,
+    agentFirst, firstName: clientFirst, circle, tone, monthsSinceContact, spouseFirst: spouse?.firstName ?? null,
     today: new Date().toLocaleDateString("en-CA", { timeZone: APP_TIME_ZONE, month: "long", day: "numeric" }),
   }) : buildTextMessagePrompt({
     agentFirst,

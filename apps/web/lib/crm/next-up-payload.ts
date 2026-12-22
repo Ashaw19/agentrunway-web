@@ -313,7 +313,7 @@ export async function buildNextUpPayload(
     Promise.all(picks.map((p) => statusOf({
       client_id: p.client_id, client_name: p.client_name, purpose: textPurposeFor(p.opportunity_type),
     }))),
-    Promise.all(checkIns.map((c) => statusOf({ client_id: c.client_id, client_name: c.client_name, purpose: "check_in" }))),
+    Promise.all(checkIns.map((c) => statusOf({ client_id: c.client_id, client_name: c.person_name, purpose: "check_in" }))),
     // A new lead's first text is a check-in (the phone's Text drafts it so).
     Promise.all(leadIds.map((id) => statusOf({ client_id: id, client_name: null, purpose: "check_in" }))),
   ]);

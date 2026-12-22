@@ -402,15 +402,17 @@ export function buildPersonalTextPrompt(input: {
   /** "December 22": a light nod to the time of year is fine. */
   today:              string;
   monthsSinceContact: number | null;
+  /** Their spouse, also family or a friend: the one hello is for both. */
+  spouseFirst?:       string | null;
 }): string {
-  const { agentFirst, firstName, circle, tone, today, monthsSinceContact } = input;
+  const { agentFirst, firstName, circle, tone, today, monthsSinceContact, spouseFirst } = input;
   return `Write ONE text message from ${agentFirst} to ${firstName}, just to check in and say hello.
 
 ${personalRules(agentFirst, circle)}
 
 WHAT YOU KNOW:
 - Today is ${today}. A light nod to the time of year is fine if it fits.
-${monthsSinceContact != null && monthsSinceContact >= 2 ? `- It has been about ${monthsSinceContact} months since they were last in touch.` : "- Nothing about when they last talked."}
+${monthsSinceContact != null && monthsSinceContact >= 2 ? `- It has been about ${monthsSinceContact} months since they were last in touch.` : "- Nothing about when they last talked."}${spouseFirst ? `\n- ${firstName} and ${spouseFirst} are a couple, and this one hello is for both of them. The text goes to ${firstName}'s phone: ask how the two of them are, using ${spouseFirst}'s name.` : ""}
 
 ${PERSONAL_TONE[tone]}
 
