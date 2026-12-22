@@ -1,9 +1,10 @@
 /**
- * Full Morning Briefing screen — expanded version of Today's Focus.
- * Shows all briefing items organized by severity with actionable context.
+ * Today's Briefing: the morning briefing (facts on record and people with a
+ * reason to hear from him), the year's figures, and what the email assistant
+ * did. The Next up card's number is this screen's (lib/daily-briefing.ts).
  */
 
-import { useMemo, useCallback, useState, useEffect, useRef } from "react";
+import { useCallback, useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -14,30 +15,22 @@ import {
   ActivityIndicator,
   type DimensionValue,
 } from "react-native";
-import { useRouter } from "expo-router";
-import { localISODate } from "@agent-runway/core/lib/local-date";
+import { atlanticISODate } from "@agent-runway/core/lib/local-date";
 import { useDataStore } from "@/stores/data-store";
-import type { BriefingItem } from "@/stores/data-store";
-import { BriefingRow } from "@/components/BriefingRow";
 import { MorningListSection } from "@/components/MorningListSection";
-import { supabase } from "@/lib/supabase";
+import { briefingFor, type DailyBriefing } from "@/lib/daily-briefing";
 import { useT } from "@/lib/useT";
-import { NAV } from "@/lib/app-nav";
 import {
   useColors,
   Space,
   Radius,
   Type,
-  fmtCurrency,
   fmtCompact,
   dayOfYear,
 } from "@/lib/theme";
 import {
   Sunrise,
   AlertTriangle,
-  Eye,
-  CalendarClock,
-  CheckCircle2,
   TrendingUp,
   Briefcase,
   Users,
@@ -45,129 +38,12 @@ import {
   ChevronDown,
 } from "lucide-react-native";
 
-// ── Briefing card types & config ────────────────────────────────────────────────
-
-const API_URL =
-  process.env.EXPO_PUBLIC_API_URL ?? "https://agentrunway.ca";
-
-interface DailyBriefing {
-  greeting: string;
-  priorities: string[];
-  alerts: string[];
-}
-
-interface DailyBriefingResponse {
-  briefing: DailyBriefing;
-  generated_at: string;
-  source: string;
-}
-
 const daysInYear = (y: number) => ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0) ? 366 : 365;
 
-const SEVERITY_ORDER = { urgent: 0, attention: 1, upcoming: 2 } as const;
+// ── Briefing card ────────────────────────────────────────────────────────────
 
-function groupBySeverity(items: BriefingItem[]) {
-  const groups: Record<string, BriefingItem[]> = {
-    urgent: [],
-    attention: [],
-    upcoming: [],
-  };
-  for (const item of items) {
-    groups[item.severity]?.push(item);
-  }
-  return groups;
-}
-
-const SEVERITY_META = {
-  urgent: {
-    labelKey: "briefing.needsAttention",
-    icon: AlertTriangle,
-    color: "#EF4444",
-    bg: "rgba(239,68,68,0.08)",
-  },
-  attention: {
-    labelKey: "briefing.worthALook",
-    icon: Eye,
-    color: "#F59E0B",
-    bg: "rgba(245,158,11,0.08)",
-  },
-  upcoming: {
-    labelKey: "briefing.comingUp",
-    icon: CalendarClock,
-    color: "#3B5EF6",
-    bg: "rgba(59,94,246,0.08)",
-  },
-} as const;
-
-// The last briefing read and its day, shown while a fresh one loads. Never
-// yesterday's: its "today" lines would be wrong.
-let _briefingCache: { day: string; briefing: DailyBriefing } | null = null;
-const cachedBriefing = () => (_briefingCache?.day === localISODate() ? _briefingCache.briefing : null);
-
-/** The briefing as the card renders it, or null when the body isn't one: a missing list must not crash the card. */
-function toBriefing(body: unknown): DailyBriefing | null {
-  const b = (body as Partial<DailyBriefingResponse> | null)?.briefing as Partial<DailyBriefing> | undefined;
-  if (!b || typeof b.greeting !== "string") return null;
-  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-  return {
-    greeting: b.greeting,
-    priorities: strings(b.priorities),
-    alerts: strings(b.alerts),
-  };
-}
-
-/**
- * `/api/briefing`: what's on record for today, and people with a real reason
- * to hear from him (core lib/morning-briefing.ts; no AI writes it). Read
- * fresh each time the screen opens and on pull-to-refresh, so a finished task
- * or a logged call is gone. `/api/mobile/briefing` is the CRM list below.
- */
-function useDailyBriefing(reloadKey: number) {
-  const [data, setData] = useState<DailyBriefing | null>(cachedBriefing);
-  const [loading, setLoading] = useState(() => cachedBriefing() === null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(cachedBriefing() === null);
-
-    (async () => {
-      try {
-        const session = (await supabase.auth.getSession()).data.session;
-        if (!session) return;
-
-        const res = await fetch(`${API_URL}/api/briefing`, {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        });
-        if (!res.ok) {
-          console.warn("Daily briefing:", res.status);
-          return;
-        }
-
-        const briefing = toBriefing(await res.json());
-        if (briefing) {
-          _briefingCache = { day: localISODate(), briefing };
-          if (!cancelled) setData(briefing);
-        }
-      } catch (err) {
-        // Card just won't show; the CRM briefing below still does.
-        console.warn("Daily briefing error:", err);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [reloadKey]);
-
-  return { data, loading };
-}
-
-// ── Briefing card ──────────────────────────────────────────────────────────
-
-function DailyBriefingCard({ c, reloadKey }: { c: ReturnType<typeof useColors>; reloadKey: number }) {
+function DailyBriefingCard({ c, data, loading }: { c: ReturnType<typeof useColors>; data: DailyBriefing | null; loading: boolean }) {
   const { t } = useT("profile");
-  const { data, loading } = useDailyBriefing(reloadKey);
   const [collapsed, setCollapsed] = useState(false);
   const animHeight = useRef(new Animated.Value(1)).current;
 
@@ -180,8 +56,8 @@ function DailyBriefingCard({ c, reloadKey }: { c: ReturnType<typeof useColors>; 
     setCollapsed((v) => !v);
   }, [collapsed, animHeight]);
 
-  // Loading skeleton
-  if (loading) {
+  // Loading skeleton, until there is one to show
+  if (loading && !data) {
     return (
       <View
         style={{
@@ -336,19 +212,13 @@ function DailyBriefingCard({ c, reloadKey }: { c: ReturnType<typeof useColors>; 
 }
 
 export default function BriefingScreen() {
-  const router = useRouter();
   const c = useColors();
   const { t } = useT("profile");
   const {
-    todayBriefing,
-    clients,
-    pipeline,
-    tasks,
-    briefings,
+    dailyBriefing,
     fetchAll,
-    fetchBriefing,
+    fetchDailyBriefing,
     fetchMorningList,
-    smartListCounts,
     runwayScore,
     ytdGci,
     ytdDealCount,
@@ -357,28 +227,18 @@ export default function BriefingScreen() {
 
   const [refreshing, setRefreshing] = useState(false);
 
-  // The email assistant's list is read fresh each time the briefing opens;
-  // the last copy shows meanwhile (and offline).
+  // Both are read fresh each time the briefing opens; the last copies show
+  // meanwhile (and offline), but never another day's briefing.
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
+    let open = true;
     void fetchMorningList();
-  }, [fetchMorningList]);
-  // Bumped by pull-to-refresh so the card reads again.
-  const [cardReloadKey, setCardReloadKey] = useState(0);
+    void fetchDailyBriefing().finally(() => {
+      if (open) setLoading(false);
+    });
+    return () => { open = false; };
+  }, [fetchMorningList, fetchDailyBriefing]);
 
-  const briefing = useMemo(
-    () => todayBriefing(),
-    // `briefings` is the engine-fetched cache; include it so the memo
-    // recomputes when /api/mobile/briefing resolves (audit red flag #3).
-    [clients, pipeline, tasks, briefings, todayBriefing]
-  );
-  const groups = useMemo(() => groupBySeverity(briefing), [briefing]);
-  // The briefing lists tasks due today but not overdue ones, so an empty
-  // briefing can't say "no urgent client actions" while any are overdue.
-  const overdueTaskCount = useMemo(() => {
-    const today = localISODate();
-    return tasks.filter((task) => task.due_date && task.due_date < today).length;
-  }, [tasks]);
-  const counts = useMemo(() => smartListCounts(), [clients, pipeline]);
   const score = runwayScore();
   const gci = ytdGci();
   const deals = ytdDealCount();
@@ -386,28 +246,10 @@ export default function BriefingScreen() {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    // Refresh both the local data and the engine-emitted briefing in
-    // parallel — the engine fetch is fire-and-forget on cold start but
-    // explicit on pull-to-refresh. See audit red flag #3.
-    setCardReloadKey((k) => k + 1);
-    await Promise.all([fetchAll(), fetchBriefing(), fetchMorningList()]);
+    // fetchAll reads both briefings again too, in the background: wait for them here.
+    await Promise.all([fetchAll(), fetchDailyBriefing(), fetchMorningList()]);
     setRefreshing(false);
   };
-
-  const handleBriefingPress = useCallback(
-    (item: BriefingItem) => {
-      // Briefing is pushed over the tabs: a tab is reached by going back to
-      // the tabs (dismissTo), never by pushing a second copy of them.
-      if (item.type === "hot_pipeline") {
-        router.dismissTo(NAV.deals);
-      } else if (item.clientId) {
-        router.dismissTo({ pathname: NAV.clients, params: { clientId: item.clientId } });
-      } else if (item.type === "task_due_today") {
-        router.push(NAV.checklist);
-      }
-    },
-    [router]
-  );
 
   const now = new Date();
   const hour = now.getHours();
@@ -421,7 +263,6 @@ export default function BriefingScreen() {
 
   // Progress through the year
   const doy = dayOfYear();
-  const yearProgress = Math.round((doy / daysInYear(new Date().getFullYear())) * 100);
 
   return (
     <ScrollView
@@ -461,7 +302,7 @@ export default function BriefingScreen() {
       </View>
 
       {/* ── What's on record for today ── */}
-      <DailyBriefingCard c={c} reloadKey={cardReloadKey} />
+      <DailyBriefingCard c={c} data={briefingFor(dailyBriefing, atlanticISODate())} loading={loading} />
 
       {/* ── Quick Stats Row ── */}
       <View
@@ -554,164 +395,8 @@ export default function BriefingScreen() {
         </View>
       )}
 
-      {/* ── Smart List Summary ── */}
-      {(counts.overdueFollowups > 0 ||
-        counts.uncontactedLeads > 0 ||
-        counts.hotPipeline > 0) && (
-        <View
-          style={{
-            marginHorizontal: Space.xl,
-            marginBottom: Space.xxl,
-          }}
-        >
-          <Text
-            style={{
-              ...Type.label,
-              color: c.textMuted,
-              marginBottom: Space.md,
-            }}
-          >
-            {t("briefing.atAGlance")}
-          </Text>
-          <View style={{ flexDirection: "row", gap: Space.sm, flexWrap: "wrap" }}>
-            {counts.overdueFollowups > 0 && (
-              <GlancePill
-                count={counts.overdueFollowups}
-                label={t("briefing.overdueFollowUps")}
-                color="#EF4444"
-              />
-            )}
-            {counts.uncontactedLeads > 0 && (
-              <GlancePill
-                count={counts.uncontactedLeads}
-                label={t("briefing.newLeads")}
-                color="#6366F1"
-              />
-            )}
-            {counts.hotPipeline > 0 && (
-              <GlancePill
-                count={counts.hotPipeline}
-                label={t("briefing.hotDeals")}
-                color="#F59E0B"
-              />
-            )}
-          </View>
-        </View>
-      )}
-
       {/* ── What the email assistant did (questions first) ── */}
       <MorningListSection />
-
-      {/* ── Briefing items by severity ── */}
-      {briefing.length > 0 ? (
-        (["urgent", "attention", "upcoming"] as const).map((severity) => {
-          const items = groups[severity];
-          if (!items || items.length === 0) return null;
-          const meta = SEVERITY_META[severity];
-          const Icon = meta.icon;
-
-          return (
-            <View
-              key={severity}
-              style={{
-                marginHorizontal: Space.xl,
-                marginBottom: Space.xl,
-              }}
-            >
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: Space.sm,
-                  marginBottom: Space.md,
-                }}
-              >
-                <View
-                  style={{
-                    width: 24,
-                    height: 24,
-                    borderRadius: 12,
-                    backgroundColor: meta.bg,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Icon size={12} color={meta.color} />
-                </View>
-                <Text
-                  style={{
-                    ...Type.label,
-                    color: meta.color,
-                  }}
-                >
-                  {t(meta.labelKey).toUpperCase()}
-                </Text>
-                <View
-                  style={{
-                    backgroundColor: meta.bg,
-                    paddingHorizontal: Space.sm,
-                    paddingVertical: 2,
-                    borderRadius: Radius.sm,
-                  }}
-                >
-                  <Text
-                    style={{
-                      fontSize: 10,
-                      fontWeight: "700",
-                      color: meta.color,
-                    }}
-                  >
-                    {items.length}
-                  </Text>
-                </View>
-              </View>
-              {items.map((item) => (
-                <BriefingRow
-                  key={item.id}
-                  item={item}
-                  onPress={() => handleBriefingPress(item)}
-                />
-              ))}
-            </View>
-          );
-        })
-      ) : (
-        <View
-          style={{
-            marginHorizontal: Space.xl,
-            alignItems: "center",
-            paddingVertical: Space.xxl * 2,
-          }}
-        >
-          {overdueTaskCount > 0 ? (
-            <AlertTriangle size={48} color={c.warning} />
-          ) : (
-            <CheckCircle2 size={48} color={c.success} />
-          )}
-          <Text
-            style={{
-              ...Type.h3,
-              color: c.text,
-              marginTop: Space.lg,
-            }}
-          >
-            {overdueTaskCount > 0 ? t("briefing.nothingNew") : t("briefing.allClear")}
-          </Text>
-          <Text
-            style={{
-              ...Type.body,
-              color: c.textDim,
-              textAlign: "center",
-              marginTop: Space.sm,
-              paddingHorizontal: Space.xxl,
-            }}
-          >
-            {overdueTaskCount > 0
-              ? t("briefing.checklistOverdue", { count: overdueTaskCount })
-              : t("briefing.noUrgentItems")}
-          </Text>
-        </View>
-      )}
 
       {/* ── Footer tip ── */}
       <View
@@ -778,35 +463,6 @@ function QuickStat({
         {value}
       </Text>
       <Text style={{ ...Type.micro, color: c.textDim }}>{label}</Text>
-    </View>
-  );
-}
-
-function GlancePill({
-  count,
-  label,
-  color,
-}: {
-  count: number;
-  label: string;
-  color: string;
-}) {
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: Space.xs,
-        backgroundColor: color + "15",
-        paddingHorizontal: Space.md,
-        paddingVertical: Space.xs + 1,
-        borderRadius: Radius.pill,
-        borderWidth: 1,
-        borderColor: color + "25",
-      }}
-    >
-      <Text style={{ fontSize: 13, fontWeight: "800", color }}>{count}</Text>
-      <Text style={{ fontSize: 12, fontWeight: "600", color }}>{label}</Text>
     </View>
   );
 }

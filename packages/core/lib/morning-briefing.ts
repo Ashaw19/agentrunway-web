@@ -49,6 +49,9 @@ export const LEADS_MAX = 5;
 /** A birthday or home anniversary is a reason from this many days ahead. */
 export const DATE_REASON_DAYS = 7;
 
+/** A listing appointment still "scheduled" this many days later needs an update (the CRM briefing's rule). */
+export const STALE_APPOINTMENT_DAYS = 3;
+
 /** One of Flight Control's candidates: who, what kind, and the facts behind it. */
 export interface ReachOutCandidate {
   client_name:     string;
@@ -207,6 +210,12 @@ export function buildMorningBriefing(input: MorningBriefingInput): MorningBriefi
     if (s.showing_date.slice(0, 10) !== today) continue;
     const who = s.client_id ? nameOf.get(s.client_id) : null;
     due.push(`Showing today${who ? ` with ${who}` : ""}${s.property_address?.trim() ? `: ${s.property_address.trim()}` : ""}.`);
+  }
+
+  // A listing appointment that has passed and was never updated.
+  for (const a of [...input.appointments].sort((x, y) => x.appointment_date.localeCompare(y.appointment_date))) {
+    if (a.status !== "scheduled" || daysBetweenISO(a.appointment_date.slice(0, 10), today) < STALE_APPOINTMENT_DAYS) continue;
+    due.push(`Listing appointment from ${shortDate(a.appointment_date, today)} still says scheduled: ${a.property_address?.trim() || "no address"}.`);
   }
 
   // Checklist: overdue first, oldest first, then due today.

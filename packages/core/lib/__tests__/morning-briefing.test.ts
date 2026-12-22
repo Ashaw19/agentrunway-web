@@ -110,6 +110,12 @@ describe("what's due", () => {
     ]);
   });
 
+  it("a listing appointment that passed and still says scheduled is listed, from 3 days on", () => {
+    const at = (appointment_date: string, status = "scheduled") => ({ property_address: "3 Hill Rd", appointment_date, status });
+    expect(buildMorningBriefing(input({ appointments: [at("2026-12-01"), at("2026-12-20"), at("2026-12-01", "active")] })).priorities)
+      .toEqual(["Listing appointment from Dec 1 still says scheduled: 3 Hill Rd."]);
+  });
+
   it("a lead with a Checklist item due isn't listed twice, and imported contacts aren't new leads", () => {
     const b = buildMorningBriefing(input({
       clients: [

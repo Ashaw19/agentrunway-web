@@ -9,7 +9,7 @@
  *     name_search, quick-log Call/Text sent description: null. Those columns
  *     are NOT NULL, so every one of those writes failed and sat in the
  *     offline queue as "will sync when online".
- *   - The AI Morning Briefing card called /api/briefing with a Bearer token;
+ *   - The Morning Briefing card called /api/briefing with a Bearer token;
  *     the route read only the web cookie and answered 401.
  *   - Clients loaded .limit(200), so search missed anyone past 200.
  *   - The Checklist could not be ticked off.
@@ -127,10 +127,10 @@ describe("the phone loads every client", () => {
   });
 });
 
-describe("the phone's AI Morning Briefing card loads", () => {
-  it("the card calls /api/briefing with the phone's token", () => {
-    const card = read("apps/mobile/app/(app)/profile/briefing.tsx");
-    expect(card).toMatch(/fetch\(`\$\{API_URL\}\/api\/briefing`, \{\s*headers: \{ Authorization: `Bearer \$\{session\.access_token\}` \},/);
+describe("the phone's Morning Briefing card loads", () => {
+  it("the store reads /api/briefing with the phone's token", () => {
+    const store = read("apps/mobile/stores/data-store.ts");
+    expect(store).toMatch(/fetch\(`\$\{apiUrl\(\)\}\/api\/briefing`, \{\s*method: "GET",\s*headers: \{ Authorization: `Bearer \$\{sess\.session\.access_token\}` \},/);
   });
 
   it("/api/briefing accepts the Bearer token as well as the web cookie", () => {

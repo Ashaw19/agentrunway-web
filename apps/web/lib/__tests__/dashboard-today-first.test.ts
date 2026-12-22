@@ -259,17 +259,12 @@ describe("the Pipeline chip and the empty line", () => {
     expect(page).toContain("briefingReadFailed={briefingReadFailed}");
   });
 
-  it("the phone briefing doesn't say no urgent client actions above overdue tasks, in en and fr-CA", () => {
+  it("the phone briefing never says nothing needs you above overdue tasks: both come from one briefing", () => {
     const screen = readFileSync(path.join(REPO, "apps/mobile/app/(app)/profile/briefing.tsx"), "utf8");
-    expect(screen).toContain('overdueTaskCount > 0 ? t("briefing.nothingNew") : t("briefing.allClear")');
-    expect(screen).toContain('t("briefing.checklistOverdue", { count: overdueTaskCount })');
-    const en = JSON.parse(readFileSync(path.join(REPO, "packages/i18n/mobile/en/profile.json"), "utf8"));
-    const fr = JSON.parse(readFileSync(path.join(REPO, "packages/i18n/mobile/fr-CA/profile.json"), "utf8"));
-    for (const strings of [en, fr]) {
-      expect(strings.briefing.nothingNew).toBeTruthy();
-      expect(strings.briefing.checklistOverdue_one).toContain("{{count}}");
-      expect(strings.briefing.checklistOverdue_other).toContain("{{count}}");
-    }
+    // The screen words no "all clear" of its own: core lib/morning-briefing.ts
+    // does, only when it lists nothing (its tests cover overdue tasks).
+    expect(screen).not.toMatch(/briefing\.(allClear|nothingNew|noUrgentItems)/);
+    expect(screen).toContain("briefingFor(dailyBriefing, ");
   });
 
   it("the Captain's agenda tool doesn't read a failed read as nothing to do", () => {
@@ -277,13 +272,6 @@ describe("the Pipeline chip and the empty line", () => {
     const tool = tools.slice(tools.indexOf("getUpcomingAgenda: tool("), tools.indexOf("getAIActivity: tool("));
     expect(tool.indexOf("tasksRes.error || outreachRes.error || staleRes.error")).toBeGreaterThan(-1);
     expect(tool.indexOf("tasksRes.error || outreachRes.error || staleRes.error")).toBeLessThan(tool.indexOf('return "No overdue tasks'));
-  });
-
-  it("the phone briefing says what is empty, in en and fr-CA", () => {
-    const en = JSON.parse(readFileSync(path.join(REPO, "packages/i18n/mobile/en/profile.json"), "utf8"));
-    const fr = JSON.parse(readFileSync(path.join(REPO, "packages/i18n/mobile/fr-CA/profile.json"), "utf8"));
-    expect(en.briefing.allClear).toMatch(/no urgent client actions/i);
-    expect(fr.briefing.allClear).toMatch(/aucune action client urgente/i);
   });
 
   it("the opportunity read counts pipeline deals for its pipeline state", () => {
