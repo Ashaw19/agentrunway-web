@@ -87,6 +87,12 @@ function summary(p: NextUpPayload, now: Date) {
       why_now: h.why_now,
       channel: channel(h),
     })),
+    family_and_friends: (p.check_ins ?? []).map((h) => ({
+      client:  { id: h.client_id, name: h.client_name },
+      group:   h.label,
+      why_now: h.why_now,
+      channel: channel(h),
+    })),
     on_later:   p.snoozed.map((s) => ({
       client: { id: s.client_id, name: s.client_name },
       until:  atlanticTimeInWords(new Date(s.until), now),
@@ -135,7 +141,7 @@ export function getNextUpTools(supabase: SupabaseClient, userId: string, accessT
     {
       name: "get_next_up",
       description:
-        `Today's Next up, as the Agent Runway iPhone app's dashboard shows it: today's handful (up to ${HANDFUL_TARGET} clients Flight Control picks, the same people Flight Control Scan and the in-app Flight Crew show; only for a real reason on record, so the list can be short or empty; never add anyone to it), each with Flight Control's reason, why now, and how the phone offers to reach them (text, call only with the CASL reason, or no number); the clients on Later and when they come back (Atlantic time); how many on today's list are done (target is the size of that list); and the counts that always go on top (new leads under ${NEW_LEAD_HOURS} hours old with no contact yet, overdue Checklist items, deal deadlines within ${DEAL_DEADLINE_DAYS} days). Relay each reason as given. Read only: nothing is drafted, pinned or saved. A client stays on the handful until the agent contacts, skips, stops or archives them; a client on Later keeps their place.`,
+        `Today's Next up, as the Agent Runway iPhone app's dashboard shows it: today's handful (up to ${HANDFUL_TARGET} clients Flight Control picks, the same people Flight Control Scan and the in-app Flight Crew show; only for a real reason on record, so the list can be short or empty; never add anyone to it), each with Flight Control's reason, why now, and how the phone offers to reach them (text, call only with the CASL reason, or no number); family_and_friends, up to 2 people due their quarterly personal check-in (just to say hello: never bring real estate into it, and never count them in the handful); the clients on Later and when they come back (Atlantic time); how many on today's list are done (target is the size of that list); and the counts that always go on top (new leads under ${NEW_LEAD_HOURS} hours old with no contact yet, overdue Checklist items, deal deadlines within ${DEAL_DEADLINE_DAYS} days). Relay each reason as given. Read only: nothing is drafted, pinned or saved. A client stays on the handful until the agent contacts, skips, stops or archives them; a client on Later keeps their place.`,
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       annotations: {
         title: "Today's Next Up",
@@ -154,7 +160,7 @@ export function getNextUpTools(supabase: SupabaseClient, userId: string, accessT
     {
       name: "skip_suggested_client",
       description:
-        "Skips one of today's suggested clients this time, when the agent asks to. It covers this one reason only, the occurrence today's handful shows (this birthday, this check-in); the client comes back at their next reason to reach out. Only for a client in today's handful (get_next_up). Saved once and honoured on the iPhone app, Flight Control Scan, the nightly drafts and Flight Crew.",
+        "Skips one of today's suggested clients this time, when the agent asks to. It covers this one reason only, the occurrence today's handful shows (this birthday, this check-in); the client comes back at their next reason to reach out. Only for someone in today's handful or family_and_friends (get_next_up). Saved once and honoured on the iPhone app, Flight Control Scan, the nightly drafts and Flight Crew.",
       inputSchema: {
         type: "object",
         properties: { client_id: clientIdSchema },
@@ -175,7 +181,7 @@ export function getNextUpTools(supabase: SupabaseClient, userId: string, accessT
         if (!found.ok) return fail(found.message);
         const read = await readNextUp(accessToken);
         if (!read.ok) return fail(read.message);
-        const pick = read.payload.handful.find((h) => h.client_id === clientId);
+        const pick = [...read.payload.handful, ...(read.payload.check_ins ?? [])].find((h) => h.client_id === clientId);
         if (!pick) return fail(`${found.name} isn't in today's suggestions.`);
         const res = await writeSuggestionSkip(supabase, userId, {
           client_id:        clientId,

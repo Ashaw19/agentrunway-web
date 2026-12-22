@@ -807,3 +807,15 @@ describe("resumeSuggestion and unsnoozeCard", () => {
     expect(JSON.parse(mem.get("next_up_local_snoozes") as string)).toEqual({});
   });
 });
+
+describe("family and friends", () => {
+  const withKin = () => payload({ done_today: 1, check_ins: [handfulItem("f1", "Fern Kin"), handfulItem("f2", "Gale Pal")] });
+
+  it("leave their own list when handled, without counting as one of today's", () => {
+    useNextUpStore.setState({ payload: withKin() });
+    state().dropHandfulClient("f1");
+    expect(state().payload?.check_ins?.map((h) => h.client_id)).toEqual(["f2"]);
+    expect(state().payload?.handful).toHaveLength(2);
+    expect(state().payload?.done_today).toBe(1);
+  });
+});

@@ -102,10 +102,10 @@ describe("constants", () => {
     expect(ALWAYS_ON_TOP).toEqual(["new_lead", "deal_deadline", "overdue_tasks"]);
     expect(BAND_KINDS).toEqual({
       morning: ["briefing", "schedule", "tasks_today"],
-      midday:  ["handful_client", "messages_ready"],
+      midday:  ["handful_client", "personal_check_in", "messages_ready"],
       evening: ["voice_note", "undated_receipts", "trips"],
     });
-    expect(SECTION_ORDER).toEqual(["checklist", "new_leads", "deals", "handful", "messages", "receipts"]);
+    expect(SECTION_ORDER).toEqual(["checklist", "new_leads", "deals", "handful", "check_ins", "messages", "receipts"]);
   });
 });
 
@@ -170,7 +170,7 @@ describe("buildNextUp: the stack by time of day", () => {
       clients: [lead("l-1", "Lia Lead", 2), client("c-1", "Riley Stone"), client("c-show", "Sam Reed")],
       pipeline: [{ id: "d-1", address: "1 A St", client_name: null, expected_close_date: "2026-10-22" }],
       tasks: [task("t-o", "2026-10-10"), task("t-1", TODAY)],
-      payload: payload({ handful: [item("c-1", "Riley Stone")] }),
+      payload: payload({ handful: [item("c-1", "Riley Stone")], check_ins: [item("f-1", "Fern Kin")] }),
     });
     const kindOrder = (v: NextUpView) => [...new Set(kinds(v))];
     for (const band of ["morning", "midday", "evening"] as TimeBand[]) {
@@ -184,7 +184,7 @@ describe("buildNextUp: the stack by time of day", () => {
     midday.reverse();
     try {
       expect(kindOrder(buildNextUp(busy("midday"))))
-        .toEqual(["overdue_tasks", "deal_deadline", "new_lead", "messages_ready", "handful_client"]);
+        .toEqual(["overdue_tasks", "deal_deadline", "new_lead", "messages_ready", "personal_check_in", "handful_client"]);
     } finally {
       top.reverse();
       midday.reverse();
@@ -492,6 +492,7 @@ describe("buildNextUp: rows", () => {
         ...i.clientRecords.filter((r) => conditionDeadlineDays(r, i.today) !== null).map((r) => r.id),
       ],
       handful,
+      check_ins: (i.payload?.check_ins ?? []).map((h) => h.client_id).filter((id) => !archived.has(id) && !handfulIds.has(id)),
       messages:  messagesReadyCount(i.outreachReady, handfulIds),
       receipts:  i.undatedReceipts,
     };
@@ -507,12 +508,13 @@ describe("buildNextUp: rows", () => {
       new_leads: totals.new_leads.filter((id) => covered.has(id)).length,
       deals:     totals.deals.filter((id) => covered.has(id)).length,
       handful:   totals.handful.filter((id) => covered.has(id)).length,
+      check_ins: totals.check_ins.filter((id) => covered.has(id)).length,
       messages:  onStack("messages_ready"),
       receipts:  onStack("undated_receipts"),
     };
     const total: Record<SectionKey, number> = {
       checklist: totals.checklist.length, new_leads: totals.new_leads.length, deals: totals.deals.length,
-      handful: totals.handful.length, messages: totals.messages, receipts: totals.receipts,
+      handful: totals.handful.length, check_ins: totals.check_ins.length, messages: totals.messages, receipts: totals.receipts,
     };
     for (const s of SECTION_ORDER) {
       expect({ s, sum: (row(v, s)?.count ?? 0) + coveredCount[s] }).toEqual({ s, sum: total[s] });
@@ -981,5 +983,45 @@ describe("cardActions", () => {
     expect(of({ kind: "voice_note" })).toEqual(["record_voice_note", "later"]);
     expect(of({ kind: "undated_receipts" })).toEqual(["open_receipts", "later"]);
     expect(of({ kind: "trips" })).toEqual(["open_mileage", "later"]);
+  });
+});
+
+describe("family and friends", () => {
+  const kin = [
+    item("f-1", "Fern Kin", { opportunity_type: "personal_check_in", label: "Family", why_now: "4 months since you were last in touch." }),
+    item("f-2", "Gale Pal", { opportunity_type: "personal_check_in", label: "Friend", why_now: "No contact logged yet." }),
+  ];
+
+  it("are their own cards, after the handful, and never count in the day's progress", () => {
+    const v = buildNextUp(input({ payload: payload({ target: 1, handful: [item("c-1", "Riley Stone")], check_ins: kin }) }));
+    expect(kinds(v)).toEqual(["handful_client", "personal_check_in", "personal_check_in"]);
+    expect(v.progress).toEqual({ done: 0, target: 1 });
+    expect(card(v, "personal_check_in:f-1")).toMatchObject({
+      clientName: "Fern Kin", detail: { label: "Family" }, occurrence: { opportunity_type: "personal_check_in" },
+    });
+    expect(cardActions(card(v, "personal_check_in:f-1"))).toEqual(["call", "text", "later", "dismiss"]);
+  });
+
+  it("still show on a day with nobody in the handful", () => {
+    expect(kinds(buildNextUp(input({ payload: payload({ target: 0, check_ins: kin }) })))).toEqual(["personal_check_in", "personal_check_in"]);
+  });
+
+  it("wait in their own row the rest of the day, and join the stack when it's tapped", () => {
+    const morning = input({ band: "morning", payload: payload({ target: 0, check_ins: kin }) });
+    expect(kinds(buildNextUp(morning))).toEqual([]);
+    expect(row(buildNextUp(morning), "check_ins")).toMatchObject({ count: 2 });
+    expect(kinds(buildNextUp({ ...morning, forceHandful: true }))).toEqual(["personal_check_in", "personal_check_in"]);
+  });
+
+  it("aren't shown twice, and their waiting text is the card's, not another message", () => {
+    const v = buildNextUp(input({
+      payload: payload({ handful: [item("f-1", "Fern Kin")], check_ins: kin }),
+      outreachReady: [{ client_id: "f-2", channel: "sms" }],
+    }));
+    expect(v.stack.map((c) => c.key)).toEqual(["handful_client:f-1", "personal_check_in:f-2"]);
+  });
+
+  it("a payload saved before they existed still reads", () => {
+    expect(row(buildNextUp(input({ payload: payload() })), "check_ins")).toBeUndefined();
   });
 });

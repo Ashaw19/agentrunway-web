@@ -16,6 +16,8 @@
  * single-item /api/ai/draft-outreach endpoint).
  */
 
+import { circleOf, outreachFits, type PersonLabels } from "@agent-runway/core/lib/people-groups";
+import { clearOutreachThatDoesntFit, dealClientIds } from "@/lib/crm/people-groups";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { generateText } from "ai";
 import { models, aiCallHeaders } from "@/lib/ai/provider";
@@ -87,6 +89,8 @@ import {
   buildAnniversaryPrompt,
   buildIdlePrompt,
   buildBirthdayPrompt,
+  buildPersonalBirthdayPrompt,
+  personalContext,
   buildPostClose3Prompt,
   buildPostClose14Prompt,
   buildPostClose90Prompt,
@@ -546,7 +550,7 @@ function agentIdentity(row: Record<string, unknown> | null | undefined): AgentId
 }
 
 async function draftItem(
-  item:           OutreachQueueItem & { clients: { name: string; city: string | null; province_region: string | null; communication_tone?: string; tags?: string[]; notes?: string | null } | null },
+  item:           OutreachQueueItem & { clients: { name: string; city: string | null; province_region: string | null; communication_tone?: string; personal_circle?: string | null; tags?: string[]; notes?: string | null } | null },
   agentFirst:     string,
   emailSignature: string,
   agentStyleGuide: string | null,
@@ -557,6 +561,8 @@ async function draftItem(
   const clientName = item.clients?.name ?? "your client";
   const ctx        = item.context as Record<string, string | number>;
   const tone       = (item.clients?.communication_tone as Tone) ?? "friendly";
+  // A relative's or friend's birthday note comes from the person, not the agent.
+  const circle     = item.opportunity_type === "birthday" ? circleOf(item.clients ?? {}) : null;
 
   const address  = (ctx.address as string) ?? item.clients?.city ?? null;
   const province = item.clients?.province_region ?? null;
@@ -602,7 +608,7 @@ async function draftItem(
       prompt = buildIdlePrompt(agentFirst, clientName, (ctx.last_deal as string) ?? null, item.clients?.city ?? null, province, tone);
       break;
     case "birthday":
-      prompt = buildBirthdayPrompt(agentFirst, clientName, tone);
+      prompt = circle ? buildPersonalBirthdayPrompt(agentFirst, clientName, circle, tone) : buildBirthdayPrompt(agentFirst, clientName, tone);
       break;
     // ── Batch 1: Post-Close Nurture ────────────────────────────────────────
     case "post_close_3":
@@ -778,7 +784,7 @@ async function draftItem(
         ].filter(Boolean).join("\n")
       : null;
 
-    const contextSuffix = [
+    const contextSuffix = circle ? personalContext(clientContextBlock, agentStyleGuide) : [
       AGENT_RUNWAY_VOICE,
       clientContextBlock,
       contextLevelBlock,
@@ -874,7 +880,7 @@ async function draftItem(
         return false;
       }
       ai_body += `\n\n${sender.footer}`;
-    } else if (emailSignature) {
+    } else if (emailSignature && !circle) {
       // Append custom email signature if the agent has one configured
       ai_body += `\n\n${emailSignature}`;
     }
@@ -951,6 +957,21 @@ function latestDealByClient(
   return out;
 }
 
+/**
+ * Drops, in place, outreach that doesn't suit the person (core outreachFits):
+ * nothing about real estate to family and friends, no welcome to anyone who
+ * isn't a client.
+ */
+function keepFitting(inserts: object[], clients: ReadonlyMap<string, PersonLabels>, dealIds: ReadonlySet<string>): void {
+  const kept = inserts.filter((ins) => {
+    const { client_id, opportunity_type } = ins as { client_id: string; opportunity_type: string };
+    const person = clients.get(client_id);
+    return !person || outreachFits(opportunity_type, person, dealIds.has(client_id));
+  });
+  inserts.length = 0;
+  inserts.push(...kept);
+}
+
 /** Queue rows the consent check now refuses: skipped, so they are never drafted or sent. */
 async function skipQueueRows(supabase: SupabaseClient, userId: string, ids: string[]): Promise<void> {
   if (ids.length === 0) return;
@@ -1014,7 +1035,7 @@ async function draftableQueueRows(
   if (ids.length === 0) return [];
   const { data } = await supabase
     .from("outreach_queue")
-    .select("*, clients(name, city, province_region, communication_tone, tags, notes)")
+    .select("*, clients(name, city, province_region, communication_tone, personal_circle, tags, notes)")
     .eq("user_id", userId)
     .in("id", ids)
     .eq("status", "draft")
@@ -1039,7 +1060,7 @@ export async function detectAndDraftForUser(
 ): Promise<{ detected: number; drafted: number; pinned: boolean }> {
   const { pin } = opts;
   // ── Fetch data ─────────────────────────────────────────────────────────────
-  const [settingsRes, clientsRes, recordsRes, memoryRes, sentRes, coPartiesRes, dismissedRes, firstContactRes] = await Promise.all([
+  const [settingsRes, clientsRes, recordsRes, memoryRes, sentRes, coPartiesRes, dismissedRes, firstContactRes, dealIds] = await Promise.all([
     supabase
       .from("user_settings")
       .select("display_name, email_signature, ai_voice_guide, brokerage_name, phone, mailing_address")
@@ -1049,7 +1070,7 @@ export async function detectAndDraftForUser(
     fetchAllRows((from, to) =>
       supabase
         .from("clients")
-        .select("id, name, city, province_region, birthdate, communication_tone, first_contacted_at, last_contact_at, tags, notes, status, scheduled_for, scheduled_phrase, email_opt_out_at, sms_opt_out_at")
+        .select("id, name, city, province_region, birthdate, communication_tone, personal_circle, is_client, first_contacted_at, last_contact_at, tags, notes, status, scheduled_for, scheduled_phrase, email_opt_out_at, sms_opt_out_at")
         .eq("user_id", userId)
         .is("archived_at", null)
         .order("id")
@@ -1094,6 +1115,7 @@ export async function detectAndDraftForUser(
     // or Stop (00188) — packages/core/lib/suggestion-dismissals.ts
     readDismissals(supabase, userId),
     firstContactOccurrences(supabase, userId),
+    dealClientIds(supabase, userId),
   ]);
 
   const agentFirst      = extractFirstName(settingsRes.data?.display_name ?? null, "");
@@ -1439,6 +1461,11 @@ export async function detectAndDraftForUser(
     }
   }
 
+  keepFitting(inserts, _clientMap, dealIds);
+  // What an earlier run queued for someone sorted as family or a friend since
+  // (a relabel on the phone saves the row and nothing else).
+  await clearOutreachThatDoesntFit(supabase, userId, dealIds);
+
   // ── Skipped in Flight Control, or the client is on Later or Stop: never
   // queue them. A Stop still lets the consent request through (its CASL
   // deadline); once a Later ends the client is queued again.
@@ -1638,7 +1665,7 @@ export async function detectAndDraftForUser(
   if (pinnedId && !undrafted.some((u) => u.id === pinnedId)) {
     const { data: pinnedItem } = await supabase
       .from("outreach_queue")
-      .select("*, clients(name, city, province_region, communication_tone, tags, notes)")
+      .select("*, clients(name, city, province_region, communication_tone, personal_circle, tags, notes)")
       .eq("id", pinnedId)
       .eq("user_id", userId)
       .maybeSingle();
@@ -1662,7 +1689,7 @@ export async function detectAndDraftForUser(
   const results = await Promise.allSettled(
     draftable.map((item) =>
       draftItem(
-        item as OutreachQueueItem & { clients: { name: string; city: string | null; province_region: string | null; communication_tone?: string; tags?: string[]; notes?: string | null } | null },
+        item as OutreachQueueItem & { clients: { name: string; city: string | null; province_region: string | null; communication_tone?: string; personal_circle?: string | null; tags?: string[]; notes?: string | null } | null },
         agentFirst,
         emailSignature,
         agentStyleGuide,
@@ -2420,12 +2447,12 @@ export async function getTopOpportunities(
   const limit = Math.max(0, MAX_TOP_OPPORTUNITIES - reserved);
   const excluded = new Set(opts.excludeClientIds ?? []);
   // ── Fetch data (same as detectAndDraftForUser) ─────────────────────────────
-  const [clientsRes, recordsRes, memoryRes, sentRes, coPartiesRes, dismissedRes, firstContactRes, ledger, consentSentRes, senderRes, pipelineRes, listingsRes] = await Promise.all([
+  const [clientsRes, recordsRes, memoryRes, sentRes, coPartiesRes, dismissedRes, firstContactRes, ledger, consentSentRes, senderRes, pipelineRes, listingsRes, dealIds] = await Promise.all([
     // Per-user lists below are read in pages: one request stops at 1,000 rows.
     fetchAllRows((from, to) =>
       supabase
         .from("clients")
-        .select("id, name, city, province_region, birthdate, communication_tone, first_contacted_at, last_contact_at, created_at, tags, notes, status, scheduled_for, scheduled_phrase, email_opt_out_at, sms_opt_out_at")
+        .select("id, name, city, province_region, birthdate, communication_tone, personal_circle, is_client, first_contacted_at, last_contact_at, created_at, tags, notes, status, scheduled_for, scheduled_phrase, email_opt_out_at, sms_opt_out_at")
         .eq("user_id", userId)
         .is("archived_at", null)
         .order("id")
@@ -2498,6 +2525,7 @@ export async function getTopOpportunities(
       .eq("user_id", userId)
       .in("status", ["scheduled", "active"])
       .limit(10000),
+    dealClientIds(supabase, userId),
   ]);
 
   // A failed clients fetch would otherwise read as "no clients" and render
@@ -2754,6 +2782,8 @@ export async function getTopOpportunities(
   // Contacts with no deal and nothing on record get no card: being in the
   // database is not a reason to reach out (Andrew, 2026-12-22).
   inserts.push(...quietLeadCandidates(clients, recentlyContactedIds));
+
+  keepFitting(inserts, _clientMap, dealIds);
 
   // ── Score + filter ──────────────────────────────────────────────────────────
   for (const insert of inserts) {

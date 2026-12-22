@@ -777,3 +777,46 @@ describe("buildNextUpPayload", () => {
     expect(writes).toEqual([]);
   });
 });
+
+describe("GET /api/next-up: family and friends", () => {
+  const kin = (id: string, name: string, over: Row = {}) => client(id, name, { personal_circle: "family", ...over });
+  const withKin = (extra: Record<string, Row[]> = {}) => {
+    const t = fiveTables(extra);
+    t.clients.push(kin("f-1", "Fern Kin"), kin("f-2", "Gale Pal", { personal_circle: "friend", last_contact_at: "2026-02-01T12:00:00Z" }), kin("f-3", "Hal Recent", { last_contact_at: "2026-09-20T12:00:00Z" }));
+    return t;
+  };
+
+  it("lists who is due apart from the handful, with their label, reason and text status", async () => {
+    setup(withKin());
+    const p = await payloadOf();
+    expect(p.target).toBe(5);
+    expect(p.handful.some((h) => h.client_id.startsWith("f-"))).toBe(false);
+    expect(p.check_ins?.map((c) => [c.client_id, c.label, c.opportunity_type, c.text.status])).toEqual([
+      ["f-1", "Family", "personal_check_in", "draftable"],
+      ["f-2", "Friend", "personal_check_in", "draftable"],
+    ]);
+    expect(p.check_ins?.[1].why_now).toBe("8 months since you were last in touch.");
+  });
+
+  it("drafts their texts in the background, as check-ins", async () => {
+    setup(withKin());
+    await payloadOf();
+    await Promise.allSettled(pending);
+    const drafted = draftTextForClient.mock.calls.map((c) => c[0] as { clientId: string; purpose: string });
+    expect(drafted.filter((d) => d.clientId.startsWith("f-")).map((d) => [d.clientId, d.purpose])).toEqual([["f-1", "check_in"], ["f-2", "check_in"]]);
+  });
+
+  it("never lists someone who is on today's handful", async () => {
+    getTopOpportunities.mockResolvedValue([...FIVE.slice(0, 4), opp("f-1", "Fern Kin", { opportunity_type: "birthday" })]);
+    setup(withKin());
+    expect((await payloadOf()).check_ins?.map((c) => c.client_id)).toEqual(["f-2"]);
+  });
+
+  it("lists nobody when the skips can't be read, and the day still comes through", async () => {
+    const t = withKin();
+    const fake = fakeSupabase(t, { readError: ["flight_control_dismissals"] });
+    setup(t);
+    const { loadPersonalCheckIns } = await import("@/lib/crm/personal-check-ins");
+    expect(await loadPersonalCheckIns(USER, fake.client, { now: NOW })).toEqual([]);
+  });
+});

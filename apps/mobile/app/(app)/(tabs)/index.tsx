@@ -51,6 +51,7 @@ import {
   checklistRowHasOverdue,
   handfulFocusKey,
   handfulForced,
+  type HandfulFocus,
   nextUpInput,
   rowTap,
   snoozeEndedBetween,
@@ -152,6 +153,7 @@ export default function DashboardScreen() {
   // counts the taps; each one scrolls the stack to the first handful card.
   const [handfulShown, setHandfulShown] = useState<HandfulShown | null>(null);
   const [handfulFocusSeq, setHandfulFocusSeq] = useState(0);
+  const [handfulFocus, setHandfulFocus] = useState<HandfulFocus>("handful");
   /** The "+" (components/add) has a sheet up. */
   const [addOpen, setAddOpen] = useState(false);
   // The Runway Score badge's sheet, and the existing breakdown it links to
@@ -258,9 +260,9 @@ export default function DashboardScreen() {
   // Where the stack scrolls after a tap on the handful row.
   const stackFocus = useMemo(() => {
     if (handfulFocusSeq === 0) return null;
-    const key = handfulFocusKey(view.stack, payload);
+    const key = handfulFocusKey(view.stack, payload, handfulFocus);
     return key ? { key, seq: handfulFocusSeq } : null;
-  }, [handfulFocusSeq, view.stack, payload]);
+  }, [handfulFocusSeq, handfulFocus, view.stack, payload]);
 
   // A handful client's Later ran out while the screen was open: ask the
   // server again, so their card gets its Text button and Skip back.
@@ -373,7 +375,7 @@ export default function DashboardScreen() {
   /** Later: a handful client's is the server's hold; any other card is put off on this phone. */
   const pickLater = useCallback(async (card: NextUpCardData, choice: LaterChoice) => {
     const until = laterUntilAt(choice, new Date());
-    if (card.kind === "handful_client" && card.clientId) {
+    if ((card.kind === "handful_client" || card.kind === "personal_check_in") && card.clientId) {
       setLaterBusy(choice);
       await useNextUpStore.getState().holdSuggestion(
         { client_id: card.clientId, client_name: card.clientName ?? "" }, "later", until, choice);
@@ -396,7 +398,10 @@ export default function DashboardScreen() {
    */
   const openDismiss = useCallback(async (card: NextUpCardData) => {
     if (!card.clientId) return;
-    const pick = () => useNextUpStore.getState().payload?.handful.find((h) => h.client_id === card.clientId) ?? null;
+    const pick = () => {
+      const p = useNextUpStore.getState().payload;
+      return [...(p?.handful ?? []), ...(p?.check_ins ?? [])].find((h) => h.client_id === card.clientId) ?? null;
+    };
     let item = card.occurrence ? pick() : null;
     if (!item) {
       setBusyKey(card.key);
@@ -461,8 +466,8 @@ export default function DashboardScreen() {
 
   /**
    * A row opens its section (Messages: the tab that holds its items). The
-   * handful row brings the handful's cards into the stack, whatever the time
-   * of day, and scrolls to the first of them (R33).
+   * handful and the family and friends rows bring those cards into the stack,
+   * whatever the time of day, and it scrolls to the first of them (R33).
    */
   const handleOpenRow = useCallback((row: AlsoWaitingRow) => {
     try { Haptics.selectionAsync(); } catch {}
@@ -472,6 +477,7 @@ export default function DashboardScreen() {
       return;
     }
     setHandfulShown({ day: clock.today, band: clock.band });
+    setHandfulFocus(tap.focus);
     setHandfulFocusSeq((n) => n + 1);
     scrollRef.current?.scrollTo({ y: 0, animated: true });
   }, [router, clock.today, clock.band]);

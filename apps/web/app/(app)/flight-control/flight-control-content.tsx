@@ -46,6 +46,8 @@ import { markMemoryStaleClient } from "@/lib/ai/mark-memory-stale";
 import { AddToChecklistButton } from "@/components/checklist/add-to-checklist-button";
 import { useAiChat } from "@/lib/ai-chat-context";
 import { getOptimalSendTime, segmentForOutreachType } from "@/lib/engines/send-time-engine";
+import { FamilyFriendsSection, type CheckInTarget } from "./family-friends-section";
+import type { CheckInCard } from "@/lib/crm/personal-check-ins";
 import { NewsletterSection } from "./newsletter-section";
 
 // ── Opportunity type icons ──────────────────────────────────────────────────
@@ -835,6 +837,7 @@ export function FlightControlContent({
   const [scanError,     setScanError]     = useState<string | null>(null);
 
   // Drafted messages (from outreach_queue)
+  const [checkIns,      setCheckIns]      = useState<CheckInCard[]>([]);
   const [queue,         setQueue]         = useState<QueueItemWithClient[]>(initialQueue);
   const [reviewItem,    setReviewItem]    = useState<QueueItemWithClient | null>(null);
   const [draftingFor,   setDraftingFor]   = useState<string | null>(null); // client_id being drafted
@@ -872,6 +875,7 @@ export function FlightControlContent({
       const data = await res.json().catch(() => null);
       if (res.ok && data?.opportunities) {
         setOpportunities(data.opportunities);
+        setCheckIns(Array.isArray(data.check_ins) ? data.check_ins : []);
         if (!opts.refill) setDismissedIds(new Set());
         setScanError(null);
       } else if (!opts.refill) {
@@ -962,7 +966,7 @@ export function FlightControlContent({
   // another device or tonight's drafter won't bring the card back. Hidden at
   // once; a quiet re-scan backfills the slot. A save that fails puts the card
   // back. Every toast carries Undo, except when nothing was written.
-  const handleDismiss = useCallback(async (opp: TopOpportunity, pick: DismissPick) => {
+  const handleDismiss = useCallback(async (opp: TopOpportunity | CheckInTarget, pick: DismissPick) => {
     const localKey = `${opp.client_id}:${opp.opportunity_type}`;
     const showAgain = () => setDismissedIds((prev) => {
       const next = new Set(prev);
@@ -1004,7 +1008,7 @@ export function FlightControlContent({
   // ── Log contact: reached them another way, take them off the list ────────
   // The activity moves last_contact_at, so Scan holds them back for 14 days.
   const handleLogContact = useCallback(async (
-    opp: TopOpportunity,
+    opp: TopOpportunity | CheckInTarget,
     type: ActivityType,
     note: string,
   ): Promise<boolean> => {
@@ -1020,7 +1024,9 @@ export function FlightControlContent({
     setDismissedIds((prev) => new Set([...prev, `${opp.client_id}:${opp.opportunity_type}`]));
     markMemoryStaleClient(opp.client_id);
     const held = !IGNORES_CONTACT_HOLD.has(opp.opportunity_type);
-    toast.success(held
+    toast.success(opp.opportunity_type === "personal_check_in"
+      ? `Logged. ${opp.client_name} comes up again in three months.`
+      : held
       ? `Logged. ${opp.client_name} is off your list for 14 days.`
       : `Logged in ${opp.client_name}'s CRM history.`);
     void loadOpportunities({ refill: true });
@@ -1103,6 +1109,13 @@ export function FlightControlContent({
   }, []);
 
   // ── Visible opportunities ──────────────────────────────────────────────────
+  const familyFriends = (
+    <FamilyFriendsSection
+      checkIns={checkIns.filter((c) => !dismissedIds.has(`${c.client_id}:personal_check_in`))}
+      onLog={(target, type) => handleLogContact(target, type, "")}
+      onDismiss={handleDismiss}
+    />
+  );
   const visibleOpps = opportunities.filter(
     (opp) => !dismissedIds.has(`${opp.client_id}:${opp.opportunity_type}`),
   );
@@ -1306,7 +1319,10 @@ export function FlightControlContent({
               <p className="text-sm text-muted-foreground">Analyzing your clients...</p>
             </div>
           ) : visibleOpps.length === 0 ? (
-            <EmptyState onScan={() => loadOpportunities()} scanning={scanning} error={scanError} />
+            <>
+              <EmptyState onScan={() => loadOpportunities()} scanning={scanning} error={scanError} />
+              {familyFriends}
+            </>
           ) : (
             <div className="space-y-4">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5 mb-1">
@@ -1336,6 +1352,7 @@ export function FlightControlContent({
                   </div>
                 ))}
               </div>
+              {familyFriends}
             </div>
           )}
         </div>

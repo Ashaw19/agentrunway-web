@@ -11,6 +11,7 @@
 import { NextResponse }  from "next/server";
 import { checkRateLimit, rateLimitHeaders } from "@/lib/rate-limit";
 import { loadNextUpHandful } from "@/lib/crm/next-up-handful";
+import { loadPersonalCheckIns } from "@/lib/crm/personal-check-ins";
 import { authenticateRequest } from "@/lib/api-helpers";
 
 export const maxDuration = 30;
@@ -30,10 +31,19 @@ export async function GET() {
   }
 
   try {
-    const { opportunities } = await loadNextUpHandful(userId, supabase);
+    const { opportunities, snoozed } = await loadNextUpHandful(userId, supabase);
+    // Family and friends due their quarterly check-in: their own short list.
+    // Losing it never loses the handful.
+    const checkIns = await loadPersonalCheckIns(userId, supabase, {
+      now:     new Date(),
+      exclude: new Set([...opportunities, ...snoozed].map((o) => o.client_id)),
+    }).catch((err: unknown) => {
+      console.error("[top-opportunities] check-ins not read:", err instanceof Error ? err.message : err);
+      return [];
+    });
 
     return NextResponse.json(
-      { opportunities },
+      { opportunities, check_ins: checkIns },
       { headers: rateLimitHeaders(rl) },
     );
   } catch (err) {

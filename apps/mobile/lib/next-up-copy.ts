@@ -126,6 +126,7 @@ export function cardCopy(card: NextUpCard, t: Translate, ctx: CardCopyContext): 
       };
     }
     case "handful_client":
+    case "personal_check_in":
       return d.returning
         ? { title: name, detail: t("stack.returning") }
         : { title: name, detail: d.label || undefined, note: d.whyNow || undefined };
@@ -241,6 +242,11 @@ export function rowCopy(row: AlsoWaitingRow, t: Translate, taskTitle?: string | 
       return {
         title: t("alsoWaiting.handful"),
         detail: one && row.firstName ? row.firstName : t("alsoWaiting.handfulDetail"),
+      };
+    case "check_ins":
+      return {
+        title: t("alsoWaiting.checkIns"),
+        detail: one && row.firstName ? row.firstName : t("alsoWaiting.checkInsDetail"),
       };
     case "messages":
       return { title: t("alsoWaiting.messages"), detail: t("alsoWaiting.messagesDetail") };

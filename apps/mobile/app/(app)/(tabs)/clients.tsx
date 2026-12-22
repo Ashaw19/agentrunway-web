@@ -86,6 +86,7 @@ import {
   ClientFormFields,
   EMPTY_CLIENT_FORM,
   buildClientPayload,
+  changedLabelsOnly,
   clientToFormState,
   type ClientFormState,
 } from "@/components/ClientFormFields";
@@ -1381,7 +1382,7 @@ function ClientDetailSheet({
     if (!fullName) return;
     setSavingEdit(true);
 
-    const payload = buildClientPayload(editForm);
+    const payload = changedLabelsOnly(buildClientPayload(editForm), client);
     const updates: Partial<Omit<Client, "id" | "created_at" | "last_contact_at">> = {
       name: fullName.slice(0, FIELD_LIMITS.clientName),
       status: editStatus,

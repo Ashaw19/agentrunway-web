@@ -5,6 +5,8 @@
  *   version   NEXT_UP_PAYLOAD_VERSION: the phone ignores any other shape
  *   handful   today's handful (lib/crm/next-up-handful.ts: Flight Control's
  *             picks, pinned per client), each with whether it can be texted
+ *   check_ins family and friends due their quarterly check-in, at most 2, on
+ *             their own list (lib/crm/personal-check-ins.ts)
  *   snoozed   handful clients on Later, with their number
  *   urgent    the always-on-top counts: new leads, overdue tasks, deal
  *             deadlines (core lib/next-up/rules)
@@ -46,6 +48,8 @@ import {
   type NextUpPayload,
 } from "@agent-runway/core/lib/next-up/types";
 import { loadNextUpHandful } from "@/lib/crm/next-up-handful";
+import { clearHandledCheckInTexts, loadPersonalCheckIns } from "@/lib/crm/personal-check-ins";
+import { CHECK_IN_TYPE } from "@agent-runway/core/lib/personal-check-ins";
 import {
   consentBlockReason,
   consentRequestTextSignOff,
@@ -228,7 +232,20 @@ export async function buildNextUpPayload(
   const picks = handful.opportunities.slice(0, HANDFUL_TARGET);
   const pickIds = picks.map((p) => p.client_id);
   const leadIds = newLeadIds.slice(0, STACK_LIMIT);
-  const textIds = [...new Set([...pickIds, ...leadIds])];
+  // One person, one card: whoever is on the handful (or on Later there) or a
+  // new lead isn't a check-in as well. A failure here never takes the day away.
+  const checkIns = await loadPersonalCheckIns(userId, supabase, {
+    now, exclude: new Set([...pickIds, ...newLeadIds, ...handful.snoozed.map((s) => s.client_id)]),
+  }).catch((err: unknown) => {
+    console.error("[next-up] check-ins not read:", err instanceof Error ? err.message : err);
+    return [];
+  });
+  if (opts.persist) {
+    await clearHandledCheckInTexts(supabase, userId, day, new Set([
+      ...pickIds, ...newLeadIds, ...checkIns.map((c) => c.client_id), ...handful.snoozed.map((s) => s.client_id),
+    ])).catch((err: unknown) => console.error("[next-up] check-in texts not cleared:", err instanceof Error ? err.message : err));
+  }
+  const textIds = [...new Set([...pickIds, ...checkIns.map((c) => c.client_id), ...leadIds])];
   const clientIds = [...new Set([...textIds, ...handful.snoozed.map((s) => s.client_id)])];
 
   // One read each: the clients' numbers (no request with no ids), and
@@ -292,10 +309,11 @@ export async function buildNextUpPayload(
     queuedRes.error ? "unread" : queued.get(target.client_id),
     day, sender,
   );
-  const [statuses, leadStatuses] = await Promise.all([
+  const [statuses, checkInStatuses, leadStatuses] = await Promise.all([
     Promise.all(picks.map((p) => statusOf({
       client_id: p.client_id, client_name: p.client_name, purpose: textPurposeFor(p.opportunity_type),
     }))),
+    Promise.all(checkIns.map((c) => statusOf({ client_id: c.client_id, client_name: c.client_name, purpose: "check_in" }))),
     // A new lead's first text is a check-in (the phone's Text drafts it so).
     Promise.all(leadIds.map((id) => statusOf({ client_id: id, client_name: null, purpose: "check_in" }))),
   ]);
@@ -321,6 +339,17 @@ export async function buildNextUpPayload(
     done_today:   handful.doneToday,
     generated_at: now.toISOString(),
     handful:      items,
+    check_ins:    checkIns.map((c, i) => ({
+      client_id:        c.client_id,
+      client_name:      c.client_name,
+      opportunity_type: CHECK_IN_TYPE,
+      trigger_date:     c.trigger_date,
+      label:            c.label,
+      why_now:          c.why_now,
+      contact_channel:  "call" as const,
+      phone:            callNumber(rows.get(c.client_id)),
+      text:             checkInStatuses[i],
+    })),
     snoozed:      handful.snoozed.map((s) => ({ ...s, phone: callNumber(rows.get(s.client_id)) })),
     urgent,
     new_leads:    leadIds.map((client_id, i) => ({ client_id, text: leadStatuses[i] })),

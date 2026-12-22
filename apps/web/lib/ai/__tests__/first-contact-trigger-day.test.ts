@@ -65,7 +65,7 @@ function tables({ firstContactedAt, status = "boarding", queue = [], dismissals 
       id: CLIENT, user_id: USER, archived_at: null,
       name: "Sam Lee", first_name: "Sam", last_name: "Lee",
       city: "Saint John", province_region: "NB", birthdate: null,
-      communication_tone: "friendly",
+      communication_tone: "friendly", personal_circle: null, is_client: true,
       first_contacted_at: firstContactedAt, last_contact_at: firstContactedAt,
       created_at: firstContactedAt,
       tags: [], notes: null, status, timeframe: null,

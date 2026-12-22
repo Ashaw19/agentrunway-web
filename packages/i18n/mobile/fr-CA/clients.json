@@ -180,6 +180,17 @@
       "professional": "Professionnel",
       "formal": "Formel"
     },
+    "personalCircle": "Famille ou ami",
+    "personalCircleOptions": {
+      "none": "Ni l'un ni l'autre",
+      "family": "Famille",
+      "friend": "Ami"
+    },
+    "isClient": "Client",
+    "isClientOptions": {
+      "no": "Non",
+      "yes": "Oui"
+    },
     "propertyInterest": "Montant d’intérêt",
     "propertyInterestPlaceholder": "650000",
     "propertyInterestType": "Type d’intérêt",

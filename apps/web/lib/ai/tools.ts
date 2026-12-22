@@ -40,7 +40,7 @@
  *                         skipOutreachItem, manageFlightPlan
  *                         (none currently exposed via createCoreAgentTools)
  *   Needs-approval      — createClient, updateClientDetails, updateClientNotes,
- *                         updateClientStatus, updateClientTags, updateClientTone,
+ *                         updateClientStatus, updateClientTags, updateClientTone, sortPeople,
  *                         linkClientReferral, createPipelineDeal,
  *                         updatePipelineDealStage, updatePipelineDealCloseDate,
  *                         logContactActivity,
@@ -82,6 +82,8 @@
  * (withWriteLedger + ledgerFetch, lib/ai/write-ledger.ts), not here.
  */
 
+import { labelPeople } from "@/lib/crm/people-groups";
+import { matchNames } from "@agent-runway/core/lib/people-groups";
 import { normalizeExpectedClose, quarterLabel } from "@agent-runway/core/lib/close-quarter";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { tool, type ToolSet } from "ai";
@@ -235,6 +237,7 @@ export const NEEDS_APPROVAL_TOOLS = new Set([
   "updateClientStatus",
   "updateClientTags",
   "updateClientTone",
+  "sortPeople",
   "linkClientReferral",
   // Pipeline mutations
   "createPipelineDeal",
@@ -310,6 +313,11 @@ export const APPROVAL_DESCRIPTIONS: Record<string, (args: Record<string, unknown
     `${args.action === "remove" ? "Remove" : "Add"} tag "${args.tag}" ${args.action === "remove" ? "from" : "to"} ${args.clientName ?? "client"}`,
   updateClientTone: (args) =>
     `Set ${args.clientName ?? "client"}'s tone to ${args.tone}`,
+  sortPeople: (args) => {
+    const names = Array.isArray(args.names) ? args.names.map(String) : [];
+    const as = args.group === "none" ? "Take the family or friend label off" : `Mark as ${args.group === "family" ? "family" : args.group === "friend" ? "friends" : "clients"}`;
+    return `${as}: ${names.join(", ")}`;
+  },
   linkClientReferral: (args) =>
     `Link referral: ${args.referrerName ?? "referrer"} → ${args.referredName ?? "referred"}`,
   // Pipeline
@@ -630,6 +638,12 @@ function nextUpForChat(p: NextUpPayload, now: Date) {
       why_now: h.why_now,
       channel: nextUpChannel(h),
     })),
+    family_and_friends: (p.check_ins ?? []).map((h) => ({
+      client:  { id: h.client_id, name: h.client_name },
+      group:   h.label,
+      why_now: h.why_now,
+      channel: nextUpChannel(h),
+    })),
     on_later:   p.snoozed.map((s) => ({
       client: { id: s.client_id, name: s.client_name },
       until:  atlanticTimeInWords(new Date(s.until), now),
@@ -659,6 +673,9 @@ async function readClientForSuggestion(
 const hangarRefusal = (name: string) => `${name} is in the Hangar, so they aren't suggested.`;
 
 // ── Types ────────────────────────────────────────────────────────────────────
+
+/** Most names sortPeople takes at once. */
+const MAX_NAMES_PER_SORT = 60;
 
 const CLIENT_STATUSES = ["boarding", "scheduled", "in_flight", "cruising"] as const;
 const ACTIVITY_TYPES = ["call", "email", "text", "showing", "meeting", "offer", "note"] as const;
@@ -2891,6 +2908,37 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
       },
     }),
 
+    // ── UPDATE: Sort people as family, friends or clients ────────────────────
+    sortPeople: tool({
+      description: `Sort people in the CRM as family, friends or clients, up to ${MAX_NAMES_PER_SORT} names at once. Use when the agent says who is family, a friend or a client ("Sam and Pat are old friends"). Give the names as the agent said them; no search first. Family or friend, and client, are separate labels: someone can be family and a client, and setting one never removes the other. Family and friends get a personal check-in once a quarter with no real estate in it. group "none" takes the family or friend label off. Names that match nobody, or more than one person, come back unchanged: relay them.`,
+      inputSchema: z.object({
+        names: z.array(z.string().min(1).max(120)).min(1).max(MAX_NAMES_PER_SORT).describe("Full names, as the agent gave them"),
+        group: z.enum(["family", "friend", "client", "none"]).describe("What they are"),
+      }),
+      needsApproval: true,
+      execute: async ({ names, group }) => {
+        try {
+          const { data, error } = await fetchAllRows<{ id: string; name: string }>((from, to) => supabase
+            .from("clients").select("id, name").eq("user_id", userId).is("archived_at", null).order("id").range(from, to));
+          if (error) return "Couldn't read your people right now. Nothing changed.";
+          const { ids, unknown, several } = matchNames(names, data ?? []);
+          const notDone = [
+            unknown.length > 0 ? `Not in the CRM by that name: ${unknown.join(", ")}.` : null,
+            several.length > 0 ? `More than one person has this name, so not changed: ${several.join(", ")}.` : null,
+          ].filter(Boolean).join(" ");
+          if (ids.length === 0) return `Nothing changed. ${notDone}`;
+          const res = await labelPeople(supabase, userId, ids,
+            group === "client" ? { is_client: true } : { personal_circle: group === "none" ? null : group });
+          if (!res.ok) return res.message;
+          const n = `${res.ids.length} ${res.ids.length === 1 ? "person" : "people"}`;
+          const as = { family: "marked as family", friend: "marked as friends", client: "marked as clients", none: "no longer marked as family or friends" }[group];
+          return `✓ ${n} ${as}. ${notDone}`.trim();
+        } catch {
+          return unsureWrite("sort those people");
+        }
+      },
+    }),
+
     // ── SEARCH: Filter clients by status, tag, or tone ───────────────────────
     searchClientsByFilter: tool({
       description: "Search clients by flight status, tag, or communication tone. Use when the user asks 'show me all my VIP clients', 'who is in boarding?', or 'which clients are set to formal tone?'.",
@@ -4564,7 +4612,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── GET NEXT UP (Captain + Dispatcher, read) ─────────────────────────────
     getNextUp: tool({
-      description: `Today's Next up, as the Agent Runway iPhone app's dashboard shows it: today's handful (up to ${HANDFUL_TARGET} clients Flight Control picks, the same people Flight Control Scan and the Claude Connector show; only for a real reason on record, so the list can be short or empty; never add anyone to it), each with Flight Control's reason, why now, and how the phone offers to reach them (text, call only with the CASL reason, or no number); the clients on Later and when they come back; how many on today's list are done (target is the size of that list); and the counts that always go on top (new leads under ${NEW_LEAD_HOURS} hours old with no contact yet, overdue Checklist items, deal deadlines within ${DEAL_DEADLINE_DAYS} days). Use when the agent asks who to call or text today, what's next, or who's on today's list. Relay each reason as given. Read only: nothing is drafted or saved. A client stays on the handful until the agent contacts, skips, stops or archives them; a client on Later keeps their place.`,
+      description: `Today's Next up, as the Agent Runway iPhone app's dashboard shows it: today's handful (up to ${HANDFUL_TARGET} clients Flight Control picks, the same people Flight Control Scan and the Claude Connector show; only for a real reason on record, so the list can be short or empty; never add anyone to it), each with Flight Control's reason, why now, and how the phone offers to reach them (text, call only with the CASL reason, or no number); family_and_friends, up to 2 people due their quarterly personal check-in (just to say hello: never bring real estate into it, and never count them in the handful); the clients on Later and when they come back; how many on today's list are done (target is the size of that list); and the counts that always go on top (new leads under ${NEW_LEAD_HOURS} hours old with no contact yet, overdue Checklist items, deal deadlines within ${DEAL_DEADLINE_DAYS} days). Use when the agent asks who to call or text today, what's next, or who's on today's list. Relay each reason as given. Read only: nothing is drafted or saved. A client stays on the handful until the agent contacts, skips, stops or archives them; a client on Later keeps their place.`,
       inputSchema: z.object({}),
       execute: async () => {
         try {
@@ -4580,7 +4628,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── SKIP SUGGESTED CLIENT (Dispatcher, approval) ──────────────────────────
     skipSuggestedClient: tool({
-      description: "Skip one of today's suggested clients this time, after the agent asks to (the approval card is the gate; never call it unasked). It covers this one reason only, the occurrence today's handful shows (this birthday, this check-in); the client comes back at their next reason to reach out. Only for a client in today's handful (getNextUp). Saved once and honoured on the iPhone app, Flight Control Scan, the nightly drafts and here.",
+      description: "Skip one of today's suggested clients this time, after the agent asks to (the approval card is the gate; never call it unasked). It covers this one reason only, the occurrence today's handful shows (this birthday, this check-in); the client comes back at their next reason to reach out. Only for someone in today's handful or family_and_friends (getNextUp). Saved once and honoured on the iPhone app, Flight Control Scan, the nightly drafts and here.",
       inputSchema: z.object({
         clientId: z.string().uuid().describe("The client's id from getNextUp"),
       }),
@@ -4590,7 +4638,7 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           const found = await readClientForSuggestion(supabase, userId, clientId);
           if (!found.ok) return found.message;
           const payload = await buildNextUpPayload(userId, supabase, { persist: false, now: new Date() });
-          const pick = payload.handful.find((h) => h.client_id === clientId);
+          const pick = [...payload.handful, ...(payload.check_ins ?? [])].find((h) => h.client_id === clientId);
           if (!pick) return `${found.name} isn't in today's suggestions.`;
           const res = await writeSuggestionSkip(supabase, userId, {
             client_id:        clientId,
@@ -4941,6 +4989,7 @@ export function createCoreAgentTools(supabase: SupabaseClient, userId: string): 
     updateClientStatus: all.updateClientStatus,
     updateClientTags: all.updateClientTags,
     updateClientTone: all.updateClientTone,
+    sortPeople: all.sortPeople,
     linkClientReferral: all.linkClientReferral,
     // Writes (pipeline)
     createPipelineDeal: all.createPipelineDeal,
@@ -5126,6 +5175,7 @@ export function createPersonaAgentTools(
     updateClientStatus: all.updateClientStatus,
     updateClientTags: all.updateClientTags,
     updateClientTone: all.updateClientTone,
+    sortPeople: all.sortPeople,
     linkClientReferral: all.linkClientReferral,
     recordReferral: all.recordReferral,
     // Writes — pipeline

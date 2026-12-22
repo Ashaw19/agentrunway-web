@@ -79,8 +79,8 @@ export function nextUpInput(src: NextUpSources, clock: Pick<NextUpClock, "today"
 
 // ── Where things open ────────────────────────────────────────────────────────
 
-/** The rows that open a section. Messages and the handful are routed by rowTap. */
-export const SECTION_ROUTES: Readonly<Record<Exclude<SectionKey, "handful" | "messages">, string>> = {
+/** The rows that open a section. Messages, the handful and family and friends are routed by rowTap. */
+export const SECTION_ROUTES: Readonly<Record<Exclude<SectionKey, "handful" | "check_ins" | "messages">, string>> = {
   checklist: NAV.checklist,
   new_leads: NAV.clients,
   deals: NAV.deals,
@@ -100,10 +100,13 @@ export const MESSAGES_ROUTES = {
 const messagesRoute = (textsOnly: boolean | undefined) => (textsOnly ? MESSAGES_ROUTES.texts : MESSAGES_ROUTES.emails);
 
 /** What tapping an "Also waiting" row does: open its section, or bring the handful into the stack (R33). */
-export type RowTap = { kind: "open"; href: string } | { kind: "show_handful" };
+export type RowTap = { kind: "open"; href: string } | { kind: "show_handful"; focus: HandfulFocus };
+
+/** Which cards the stack scrolls to: the handful's, or family and friends'. */
+export type HandfulFocus = "handful" | "check_ins";
 
 export function rowTap(row: Pick<AlsoWaitingRow, "section" | "textsOnly">): RowTap {
-  if (row.section === "handful") return { kind: "show_handful" };
+  if (row.section === "handful" || row.section === "check_ins") return { kind: "show_handful", focus: row.section };
   if (row.section === "messages") return { kind: "open", href: messagesRoute(row.textsOnly) };
   return { kind: "open", href: SECTION_ROUTES[row.section] };
 }
@@ -128,10 +131,12 @@ export function actionRoute(action: NextUpAction, card: Pick<NextUpCard, "detail
  * handful card, else the first card that holds a handful client (one client,
  * one card: a lead card can hold their pick), else none.
  */
-export function handfulFocusKey(stack: readonly NextUpCard[], payload: NextUpPayload | null): string | null {
-  const first = stack.find((c) => c.kind === "handful_client");
+export function handfulFocusKey(
+  stack: readonly NextUpCard[], payload: NextUpPayload | null, focus: HandfulFocus = "handful",
+): string | null {
+  const first = stack.find((c) => c.kind === (focus === "check_ins" ? "personal_check_in" : "handful_client"));
   if (first) return first.key;
-  const ids = new Set((payload?.handful ?? []).map((h) => h.client_id));
+  const ids = new Set((payload?.[focus] ?? []).map((h) => h.client_id));
   return stack.find((c) => !!c.clientId && ids.has(c.clientId))?.key ?? null;
 }
 
@@ -198,7 +203,7 @@ export const NEW_LEAD_TEXT_NOTE = "New lead, first contact";
  */
 export function textPlan(card: NextUpCard): TextPlan {
   if (!card.phone?.trim()) return null;
-  if (card.kind !== "handful_client" && card.kind !== "new_lead") return null;
+  if (card.kind !== "handful_client" && card.kind !== "personal_check_in" && card.kind !== "new_lead") return null;
   if (card.text?.status === "ready") return { kind: "send", queueId: card.text.queue_id };
   if (card.text?.status !== "draftable") return null;
   if (card.kind === "new_lead") return { kind: "draft", purpose: "check_in", note: NEW_LEAD_TEXT_NOTE, source: "next_up" };

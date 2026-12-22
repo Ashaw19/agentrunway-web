@@ -21,6 +21,7 @@ import {
   Check,
   ChevronRight,
   Clock,
+  Heart,
   ListChecks,
   Mail,
   MessageSquare,
@@ -57,6 +58,7 @@ export interface CardTone {
 export const CARD_TONES: Readonly<Record<NextUpKind, CardTone>> = {
   new_lead:         { gradient: ["#1E1B4B", "#3730A3", "#4F46E5"], tint: "#C7D2FE", sub: "#E0E7FF", ink: "#312E81" },
   handful_client:   { gradient: ["#0C1E4F", "#1D4ED8", "#3B5EF6"], tint: "#BFDBFE", sub: "#DBEAFE", ink: "#1E3A8A" },
+  personal_check_in: { gradient: ["#500724", "#9D174D", "#BE185D"], tint: "#FBCFE8", sub: "#FCE7F3", ink: "#831843" },
   deal_deadline:    { gradient: ["#451A03", "#92400E", "#D97706"], tint: "#FDE68A", sub: "#FEF3C7", ink: "#78350F" },
   overdue_tasks:    { gradient: ["#450A0A", "#991B1B", "#DC2626"], tint: "#FECACA", sub: "#FEE2E2", ink: "#7F1D1D" },
   tasks_today:      { gradient: ["#2E1065", "#5B21B6", "#7C3AED"], tint: "#DDD6FE", sub: "#EDE9FE", ink: "#4C1D95" },
@@ -73,6 +75,7 @@ type Icon = typeof Phone;
 const KIND_ICONS: Readonly<Record<NextUpKind, Icon>> = {
   new_lead: Phone,
   handful_client: Phone,
+  personal_check_in: Heart,
   deal_deadline: Briefcase,
   overdue_tasks: Clock,
   tasks_today: ListChecks,

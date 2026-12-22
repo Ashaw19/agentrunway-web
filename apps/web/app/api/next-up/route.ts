@@ -3,7 +3,8 @@
  *
  * The phone dashboard's day: today's handful of clients (Flight Control's
  * picks, pinned per client), each card's CASL-checked text status, the
- * handful clients on Later, and the always-on-top counts. Built by
+ * family and friends due a check-in, the handful clients on Later, and the
+ * always-on-top counts. Built by
  * lib/crm/next-up-payload.ts; Flight Crew and the MCP server read the same
  * payload (they pass persist=0&draft=0).
  *
@@ -67,7 +68,9 @@ export async function GET(req: Request): Promise<NextResponse> {
 
     const payload = await buildNextUpPayload(user.id, supabase, { persist, now: new Date() });
 
-    const toDraft = draft ? payload.handful.filter((h) => h.text.status === "draftable") : [];
+    const toDraft = draft
+      ? [...payload.handful, ...(payload.check_ins ?? [])].filter((h) => h.text.status === "draftable")
+      : [];
     if (toDraft.length > 0) after(() => draftHandfulTexts(supabase, user.id, payload.day, toDraft));
 
     return NextResponse.json(payload, { headers: rateLimitHeaders(rl) });

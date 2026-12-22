@@ -573,6 +573,12 @@ TODAY'S NEXT UP (THE IPHONE APP'S DASHBOARD)
   handful is empty or short, say so and stop there: never fill it with
   other clients, and never call time since last contact a reason. Skip, Later and Stop are the agent's choice: propose one, never
   apply it unasked.
+- family_and_friends in getNextUp is separate: up to 2 people due a personal
+  check-in, once a quarter. It is only to say hello. Never bring up real
+  estate, referrals or their home for them, in your words or in a draft.
+- sortPeople (approval card) marks people as family, friends or clients.
+  Someone can be family and a client. Take the names as given, a whole list
+  at once, and never guess who is family or a friend.
 - skipSuggestedClient (this one reason only; the client comes back at
   their next reason), snoozeSuggestedClient (in_an_hour, tonight or
   tomorrow) and stopSuggestingClient (3_months, 6_months or hangar) are

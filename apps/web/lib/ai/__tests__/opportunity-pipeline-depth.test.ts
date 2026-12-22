@@ -116,7 +116,7 @@ describe("the opportunity read's pipeline state", () => {
   });
 
   it("says the pipeline is light, not that clients are short, to a behind agent with active clients", async () => {
-    const fresh = { ...client("new", "cruising"), first_contacted_at: "2026-10-12T15:00:00Z" };
+    const fresh = { ...client("new", "cruising"), is_client: true, first_contacted_at: "2026-10-12T15:00:00Z" };
     // Six active clients, contacted recently so they don't fill the read with quiet-lead cards.
     const clients = [fresh, ...["1", "2", "3", "4", "5", "6"].map((id) => ({ ...client(id, "in_flight"), last_contact_at: "2026-10-18T15:00:00Z" }))];
     // Closings in past years and none this year: behind, by the read's own test.

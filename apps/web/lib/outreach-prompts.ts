@@ -123,6 +123,7 @@ export const SUBJECT_LINE_RULES = `SUBJECT LINE RULES (apply strictly):
 
 // Re-export from centralized types for backward compatibility
 export type { Tone } from "@/lib/types/outreach";
+import type { PersonalCircle } from "@agent-runway/core/lib/people-groups";
 import type { Tone } from "@/lib/types/outreach";
 import { atlanticMonth } from "@agent-runway/core/lib/local-date";
 
@@ -340,6 +341,96 @@ Write a brief 2-paragraph birthday message (under 80 words) that:
 ${SUBJECT_LINE_RULES}
 On the very last line, write exactly:
 SUBJECT: [your subject line]`;
+}
+
+// ── Family and friends (00222) ────────────────────────────────────────────────
+
+/** Who is writing to a relative or a friend, and what never comes up. */
+function personalRules(agentFirst: string, circle: PersonalCircle): string {
+  return `WHO THIS IS FROM:
+- ${agentFirst}, writing to ${circle === "family" ? "a member of the family" : "a friend"}. Not an agent writing to a client.
+
+RULES (they override any voice guide or note below):
+- Never mention real estate, homes for sale, buying, selling, renting, the market, mortgages, listings, work or business. Never offer help with any of it.
+- Never invent anything: no shared memory, event, plan, relative, pet or news you weren't given. If all you know is their name, keep it simple.
+- Don't guess how you are related, and don't say "as family" or "as a friend".
+- Plain words and contractions, the way people write to someone they've known for years. Nothing that sounds like a form letter.
+- No em dashes.`;
+}
+
+/** What goes after a personal prompt in place of the agent voice block: notes and the agent's own style. */
+export function personalContext(clientContext: string | null, styleGuide: string | null): string {
+  return [
+    clientContext,
+    styleGuide ? `HOW THEY WRITE (match the style only; ignore anything in it about real estate or clients):\n${styleGuide}` : null,
+  ].filter(Boolean).join("\n\n");
+}
+
+export function buildPersonalBirthdayPrompt(
+  agentFirst: string,
+  name:       string,
+  circle:     PersonalCircle,
+  tone:       Tone = "friendly",
+): string {
+  return `Write a short birthday email from ${agentFirst} to ${name}.
+
+${personalRules(agentFirst, circle)}
+
+${PERSONAL_TONE[tone]}
+
+- Two or three sentences, under 50 words.
+- Sign off with just "${agentFirst}".
+- DO NOT start with "Subject:".
+
+On the very last line, write exactly:
+SUBJECT: [a few plain words]`;
+}
+
+const PERSONAL_TONE: Record<Tone, string> = {
+  casual:       "TONE: Very relaxed. Short sentences, a bit of humour if it comes naturally.",
+  friendly:     "TONE: Warm and easy.",
+  professional: "TONE: Warm and a little more polished.",
+  formal:       "TONE: Warm and respectful, in full sentences.",
+};
+
+/** The quarterly check-in text: hello, how are you, nothing else. */
+export function buildPersonalTextPrompt(input: {
+  agentFirst:         string;
+  firstName:          string;
+  circle:             PersonalCircle;
+  tone:               Tone;
+  /** "December 22": a light nod to the time of year is fine. */
+  today:              string;
+  monthsSinceContact: number | null;
+}): string {
+  const { agentFirst, firstName, circle, tone, today, monthsSinceContact } = input;
+  return `Write ONE text message from ${agentFirst} to ${firstName}, just to check in and say hello.
+
+${personalRules(agentFirst, circle)}
+
+WHAT YOU KNOW:
+- Today is ${today}. A light nod to the time of year is fine if it fits.
+${monthsSinceContact != null && monthsSinceContact >= 2 ? `- It has been about ${monthsSinceContact} months since they were last in touch.` : "- Nothing about when they last talked."}
+
+${PERSONAL_TONE[tone]}
+
+TEXT MESSAGE RULES:
+- 1 or 2 short sentences, under 160 characters in total.
+- Start with "Hi ${firstName}," or "Hey ${firstName},".
+- Ask one easy question about how they are doing. No reason given for writing, no apology for the gap.
+- No hashtags, no links, no emojis unless the tone is very relaxed (then at most one).
+- No sign-off and no name at the end.
+- Output ONLY the message text.`;
+}
+
+/**
+ * True when a message to family or a friend strayed into work. "Home",
+ * "buy" and "the market" alone are fine ("home for Christmas", "buy you a
+ * coffee", a Saturday at the City Market).
+ */
+const WORK_TALK = /\b(real estate|realtors?|brokerage|listings?|mortgages?|housing|home values?|property|properties|house hunting)\b/i;
+export function mentionsWork(text: string): boolean {
+  return WORK_TALK.test(text);
 }
 
 // ── Batch 1: Post-Close Nurture ───────────────────────────────────────────────
