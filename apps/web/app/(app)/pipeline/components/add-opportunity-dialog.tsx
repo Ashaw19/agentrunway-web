@@ -123,6 +123,7 @@ export function AddOpportunityDialog({
     estimated_commission_pct: "2.5",
     close_odds_pct: "40",
     expected_close_date: "",
+    go_live_date: "",
     notes: "",
   });
 
@@ -159,6 +160,7 @@ export function AddOpportunityDialog({
       estimated_commission_pct: "2.5",
       close_odds_pct: "40",
       expected_close_date: "",
+      go_live_date: "",
       notes: "",
     });
     setBp({
@@ -212,6 +214,7 @@ export function AddOpportunityDialog({
             estimated_commission_pct: pctText(r.estimated_commission_pct ?? 0.025),
             close_odds_pct: pctText(r.close_odds_pct),
             expected_close_date: r.expected_close_date ?? "",
+            go_live_date: r.go_live_date ?? "",
             notes: r.notes ?? "",
           });
         } else if (editing.opportunity_type === "buyer_prospect") {
@@ -285,6 +288,7 @@ export function AddOpportunityDialog({
               commission: la.estimated_commission_pct,
               odds: la.close_odds_pct,
               expectedClose: la.expected_close_date,
+              goLive: la.go_live_date,
               notes: la.notes,
             }
           : tab === "buyer_prospect"
@@ -423,12 +427,23 @@ export function AddOpportunityDialog({
                 />
               </div>
             </div>
-            <div className="grid gap-1.5">
-              <Label>Expected Close</Label>
-              <CloseQuarterSelect
-                value={la.expected_close_date}
-                onChange={(iso) => setLa({ ...la, expected_close_date: iso })}
-              />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="opportunity-go-live">Expected on the Market By</Label>
+                <Input
+                  id="opportunity-go-live"
+                  type="date"
+                  value={la.go_live_date}
+                  onChange={(e) => setLa({ ...la, go_live_date: e.target.value })}
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label>Expected Close</Label>
+                <CloseQuarterSelect
+                  value={la.expected_close_date}
+                  onChange={(iso) => setLa({ ...la, expected_close_date: iso })}
+                />
+              </div>
             </div>
             <div className="grid gap-1.5">
               <Label>Notes</Label>

@@ -57,6 +57,14 @@ describe("what each kind saves", () => {
     });
   });
 
+  it("a listing's go-live date saves when the form asks for it, and is left alone when it doesn't", () => {
+    const listing = { address: "1 Elm St" };
+    expect(fields("listing_appointment", { ...listing, goLive: "2027-01-31" }).go_live_date).toBe("2027-01-31");
+    expect(fields("listing_appointment", { ...listing, goLive: "" }).go_live_date).toBeNull();
+    expect(fields("listing_appointment", listing)).not.toHaveProperty("go_live_date");
+    expect(fields("buyer_prospect", { client: SAM, goLive: "2027-01-31" })).not.toHaveProperty("go_live_date");
+  });
+
   it("a buyer: blanks go as '' and 0, which the table needs", () => {
     expect(fields("buyer_prospect", { client: SAM })).toEqual({
       client_id: "c1", client_name: "Sam Lee", address: "", estimated_price: 0,

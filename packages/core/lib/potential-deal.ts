@@ -50,6 +50,11 @@ export interface PotentialDealForm {
   odds: string;
   /** The quarter's last day (lib/close-quarter), or "". */
   expectedClose: string;
+  /**
+   * A listing only: the day it's expected on the market, or "" for none. Left
+   * out by a form that doesn't ask (the phone's), and then never saved over.
+   */
+  goLive?: string;
   notes: string;
 }
 
@@ -135,6 +140,7 @@ export function potentialDealFields(
       estimated_commission_pct: commissionPct,
       close_odds_pct: oddsPct,
       expected_close_date: close,
+      ...(form.goLive === undefined ? {} : { go_live_date: form.goLive || null }),
       notes: notes || null,
     } };
   }
