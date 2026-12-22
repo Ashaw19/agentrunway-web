@@ -434,11 +434,11 @@ describe("GET /api/next-up: persisting", () => {
     expect(user.writes).toEqual([]);
   });
 
-  it("by default the handful's picks are pinned (the payload itself writes nothing else)", async () => {
+  it("by default the handful's picks are pinned (and earlier days' unsent texts cleared; nothing else is written)", async () => {
     const user = setup(fiveTables());
     await payloadOf("?draft=0");
-    expect(user.writes.map((w) => w.table)).toEqual(Array(5).fill("next_up_handful"));
-    expect(user.writes.every((w) => w.op === "insert")).toBe(true);
+    expect(user.writes.map((w) => `${w.op} ${w.table}`))
+      .toEqual([...Array(5).fill("insert next_up_handful"), "update outreach_queue"]);
   });
 });
 

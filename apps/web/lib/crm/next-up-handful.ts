@@ -256,7 +256,7 @@ export function countDoneToday(
  * Today's handful for the user: reads the pins, asks Flight Control for its
  * picks with them, and (unless `persist` is false) closes handled pins, pins
  * new picks and skips today's unsent Next up text for each handled client
- * (correction 12). When a read fails the handful is still served, but
+ * (correction 12), and every unsent one from an earlier day. When a read fails the handful is still served, but
  * nothing is written: a missing dismissal could expire a client on Later.
  */
 export async function loadNextUpHandful(
@@ -419,4 +419,19 @@ async function writePlan(supabase: SupabaseClient, userId: string, day: string, 
       .eq("context->>source", "next_up");
     if (error) console.error("[next-up] handled clients' texts not skipped:", error.message);
   }
+
+  // Next up drafts a new text each day a client stays on the handful, so an
+  // earlier day's unsent one is out of date. Left "ready", they piled up in
+  // Messages: 36 of them for 7 people by 2026-12-22. One the agent edited
+  // (final_body), or asked for outside Next up, stays.
+  const { error: staleError } = await supabase
+    .from("outreach_queue")
+    .update({ status: "skipped" })
+    .eq("user_id", userId)
+    .eq("channel", "sms")
+    .eq("status", "ready")
+    .lt("trigger_date", day)
+    .is("final_body", null)
+    .eq("context->>source", "next_up");
+  if (staleError) console.error("[next-up] earlier days' texts not skipped:", staleError.message);
 }

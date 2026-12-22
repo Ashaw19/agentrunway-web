@@ -319,7 +319,8 @@ describe("loadNextUpHandful", () => {
     vi.mocked(getTopOpportunities).mockResolvedValue([opp("b")]);
     const { client, queries } = fakeSupabase(scenario());
     await loadNextUpHandful(USER, client, { now: NOW });
-    const skip = queries.filter((q) => q.table === "outreach_queue" && q.op === "update");
+    const skip = queries.filter((q) => q.table === "outreach_queue" && q.op === "update"
+      && q.filters.some((f) => f.op === "in" && f.column === "client_id"));
     expect(skip).toHaveLength(1);
     expect(skip[0].payload).toEqual({ status: "skipped" });
     expect(skip[0].filters).toEqual(expect.arrayContaining([
@@ -334,10 +335,29 @@ describe("loadNextUpHandful", () => {
 
   it("an expired pin's draft is left alone", async () => {
     vi.mocked(getTopOpportunities).mockResolvedValue([]);
-    const { client, writes } = fakeSupabase(seed({ next_up_handful: [pinRow("b", 0)], clients: [clientRow("b")], outreach_queue: [draftRow("b")] }));
+    const { client, writes, queries } = fakeSupabase(seed({ next_up_handful: [pinRow("b", 0)], clients: [clientRow("b")], outreach_queue: [draftRow("b")] }));
     await loadNextUpHandful(USER, client, { now: NOW });
     expect(writesTo(writes, "next_up_handful").map((w) => w.payload)).toEqual([{ handled_at: NOW.toISOString(), handled_how: "expired" }]);
-    expect(writesTo(writes, "outreach_queue")).toEqual([]);
+    // Only earlier days' texts are cleared: today's stays.
+    expect(queries.filter((q) => q.table === "outreach_queue").flatMap((q) => q.filters).filter((f) => f.column === "trigger_date"))
+      .toEqual([{ op: "lt", column: "trigger_date", value: "2026-10-19" }]);
+  });
+
+  it("an earlier day's unsent Next up text leaves Messages; an edited one, an email and one asked for elsewhere stay", async () => {
+    vi.mocked(getTopOpportunities).mockResolvedValue([opp("b")]);
+    const { client, queries } = fakeSupabase(seed({ next_up_handful: [pinRow("b", 0)], clients: [clientRow("b")] }));
+    await loadNextUpHandful(USER, client, { now: NOW });
+    const stale = queries.filter((q) => q.table === "outreach_queue");
+    expect(stale.map((q) => [q.op, q.payload])).toEqual([["update", { status: "skipped" }]]);
+    // Exactly these: a missing one would take a text he wrote, sent or still needs today.
+    expect(stale[0].filters).toEqual([
+      { op: "eq", column: "user_id", value: USER },
+      { op: "eq", column: "channel", value: "sms" },
+      { op: "eq", column: "status", value: "ready" },
+      { op: "lt", column: "trigger_date", value: "2026-10-19" },
+      { op: "is", column: "final_body", value: null },
+      { op: "eq", column: "context->>source", value: "next_up" },
+    ]);
   });
 
   it("persist:false writes nothing", async () => {
@@ -361,7 +381,7 @@ describe("loadNextUpHandful", () => {
     expect(out.opportunities.map((o) => o.client_id)).toEqual(["x", "y"]);
     expect(queries.filter((q) => q.op === "insert").map((q) => [(q.payload as Row).client_id, q.error?.code ?? null]))
       .toEqual([["x", "23505"], ["y", null]]);
-    expect(writes.map((w) => (w.payload as Row).client_id)).toEqual(["y"]);
+    expect(writesTo(writes, "next_up_handful").map((w) => (w.payload as Row).client_id)).toEqual(["y"]);
     expect(console.error).not.toHaveBeenCalled();
   });
 
@@ -490,6 +510,6 @@ describe("loadNextUpHandful", () => {
     const { client, writes } = fakeSupabase(seed());
     const out = await loadNextUpHandful(USER, client, { now: NOW });
     expect(out).toMatchObject({ day: "2026-10-19", doneToday: 0, snoozed: [] });
-    expect(writes.map((w) => [(w.payload as Row).client_id, (w.payload as Row).rank])).toEqual([["x", 0], ["y", 1]]);
+    expect(writesTo(writes, "next_up_handful").map((w) => [(w.payload as Row).client_id, (w.payload as Row).rank])).toEqual([["x", 0], ["y", 1]]);
   });
 });
