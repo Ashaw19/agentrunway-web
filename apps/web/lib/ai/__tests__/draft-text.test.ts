@@ -442,6 +442,21 @@ describe("family and friends (00222)", () => {
     expect(writes).toEqual([]);
   });
 
+  it("a couple's one hello asks after both, and counts contact with either", async () => {
+    const t = friend({ last_contact_at: "2025-10-01T15:00:00Z" });
+    t.clients.push(clientRow({ id: "client-2", name: "Pat Lee", first_name: "Pat", personal_circle: "friend", last_contact_at: "2026-04-10T15:00:00Z" }));
+    t.client_relationships = [{ id: "r1", user_id: USER, client_id_a: CLIENT, client_id_b: "client-2", relationship_type: "spouse" }];
+    say("Hey Sam, how are you and Pat doing?");
+    await draftTextForClient({ supabase: fakeSupabase(t).client, userId: USER, clientId: CLIENT, purpose: "check_in" });
+    expect(prompts()[0]).toMatch(/Sam and Pat are a couple, and this one hello is for both/);
+    expect(prompts()[0]).toMatch(/about 6 months since/);
+
+    t.clients[1].personal_circle = null;
+    say("Hey Sam, how are you?");
+    await draftTextForClient({ supabase: fakeSupabase(t).client, userId: USER, clientId: CLIENT, purpose: "check_in" });
+    expect(prompts()[1]).not.toMatch(/a couple/);
+  });
+
   it("still get nothing after opting out of texts", async () => {
     const { client } = fakeSupabase(friend({ sms_opt_out_at: "2026-09-01T12:00:00Z" }));
     expect((await draftTextForClient({ supabase: client, userId: USER, clientId: CLIENT, purpose: "check_in" })).status).toBe("call_only");

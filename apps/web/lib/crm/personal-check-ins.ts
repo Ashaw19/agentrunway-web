@@ -16,6 +16,8 @@ import {
 } from "@agent-runway/core/lib/personal-check-ins";
 import { CIRCLE_LABELS } from "@agent-runway/core/lib/people-groups";
 import { dismissalRowsFrom } from "@agent-runway/core/lib/suggestion-dismissals";
+import { pickTextPhone } from "@/lib/ai/draft-text";
+import { loadCouples } from "@/lib/crm/couples";
 import { fetchAllIn, fetchAllRows } from "@/lib/supabase/fetch-all";
 
 export interface CheckInCard extends CheckIn {
@@ -33,9 +35,9 @@ export async function loadPersonalCheckIns(
   supabase: SupabaseClient,
   opts:     { now: Date; exclude?: ReadonlySet<string> },
 ): Promise<CheckInCard[]> {
-  const people = await fetchAllRows<CheckInPerson>((from, to) => supabase
+  const people = await fetchAllRows<CheckInPerson & Parameters<typeof pickTextPhone>[0] & { sms_opt_out_at: string | null }>((from, to) => supabase
     .from("clients")
-    .select("id, name, personal_circle, last_contact_at, archived_at")
+    .select("id, name, personal_circle, last_contact_at, archived_at, phone, phone_type, secondary_phone, secondary_phone_type, sms_opt_out_at")
     .eq("user_id", userId)
     .in("personal_circle", ["family", "friend"])
     .is("archived_at", null)
@@ -49,7 +51,8 @@ export async function loadPersonalCheckIns(
   if (ids.length === 0) return [];
 
   const since = new Date(opts.now.getTime() - (CHECK_IN_EVERY_DAYS + 1) * 86_400_000).toISOString();
-  const [dismissals, sent] = await Promise.all([
+  const [couples, dismissals, sent] = await Promise.all([
+    loadCouples(supabase, userId),
     fetchAllIn<string, unknown>(ids, (chunk, from, to) => supabase
       .from("flight_control_dismissals")
       .select("id, client_id, opportunity_type, trigger_date, kind, until, dismissed_at")
@@ -67,8 +70,8 @@ export async function loadPersonalCheckIns(
       .order("id")
       .range(from, to)),
   ]);
-  if (dismissals.error || sent.error) {
-    console.error("[check-ins] nobody listed:", (dismissals.error ?? sent.error)?.message);
+  if (!couples || dismissals.error || sent.error) {
+    console.error("[check-ins] nobody listed:", (dismissals.error ?? sent.error)?.message ?? "couples not read");
     return [];
   }
 
@@ -79,8 +82,8 @@ export async function loadPersonalCheckIns(
     if (!prev || Date.parse(s.sent_at) > Date.parse(prev)) lastSentAt.set(s.client_id, s.sent_at);
   }
   const today = atlanticISODate(opts.now);
-  return personalCheckIns(people.data ?? [], {
-    now: opts.now, dismissals: dismissalRowsFrom(dismissals.data), lastSentAt, exclude: opts.exclude,
+  return personalCheckIns((people.data ?? []).map((p) => ({ ...p, can_text: !p.sms_opt_out_at && !!pickTextPhone(p) })), {
+    now: opts.now, couples, dismissals: dismissalRowsFrom(dismissals.data), lastSentAt, exclude: opts.exclude,
   }).map((c) => ({ ...c, label: CIRCLE_LABELS[c.circle], why_now: checkInReason(c, today) }));
 }
 
