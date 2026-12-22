@@ -12,7 +12,7 @@
 import { daysBetweenISO } from "../local-date";
 import { CONSENT_LAPSING_TYPE } from "../suggestion-dismissals";
 
-/** Clients suggested a day. */
+/** Clients suggested a day, at most: only people with a real reason are (hasRealReason). */
 export const HANDFUL_TARGET = 5;
 /** A lead is new, and always on top, for this many hours after it's added. */
 export const NEW_LEAD_HOURS = 48;

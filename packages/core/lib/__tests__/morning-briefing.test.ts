@@ -6,7 +6,7 @@
  * nothing. Names and addresses here are made up.
  */
 import { describe, expect, it } from "vitest";
-import { buildMorningBriefing, reachOutReason, type MorningBriefingInput, type ReachOutCandidate } from "../morning-briefing";
+import { buildMorningBriefing, hasRealReason, reachOutReason, type MorningBriefingInput, type ReachOutCandidate } from "../morning-briefing";
 
 const TODAY = "2026-12-22";
 const client = (id: string, name: string, over: Partial<MorningBriefingInput["clients"][number]> = {}) =>
@@ -79,6 +79,26 @@ describe("reasons to reach out", () => {
     const b = buildMorningBriefing(input({ reachOut: null }));
     expect(b.greeting).toBe("Good morning, Sam. Nothing is due today.");
     expect(b.alerts).toHaveLength(1);
+  });
+});
+
+describe("hasRealReason: who today's handful may list", () => {
+  const listed = (type: string, context: Record<string, unknown> = {}, trigger_date = TODAY) =>
+    hasRealReason({ opportunity_type: type, trigger_date, context }, TODAY);
+
+  it("is the briefing's test, plus a condition date on their deal", () => {
+    expect(listed("birthday", {}, "2026-12-23")).toBe(true);
+    expect(listed("consent_lapsing", { lapses_on: "2026-12-30" })).toBe(true);
+    expect(listed("lead_going_quiet", { days_quiet: 16 })).toBe(true);
+    expect(listed("condition_firming", { condition_date: "2026-12-29" })).toBe(true);
+    expect(listed("condition_firming")).toBe(false);
+  });
+
+  it("refuses time passing, a new contact's welcome and AI-read topics", () => {
+    for (const type of ["idle_client", "past_client_check_in", "contact_anniversary", "multi_deal_milestone", "new_client_welcome",
+      "pain_point_inactive", "seller_timing_hesitation", "seasonal_yearend", "sphere_check_in"]) {
+      expect(listed(type, { months_idle: "45 months", last_deal: "2023-01-01", deal_count: 3 })).toBe(false);
+    }
   });
 });
 

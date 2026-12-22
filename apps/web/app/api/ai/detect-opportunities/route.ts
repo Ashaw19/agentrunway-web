@@ -2398,8 +2398,8 @@ export interface TopOpportunityOptions {
   excludeClientIds?: readonly string[];
   /**
    * Keep only candidates this accepts, before the slots are filled, so one it
-   * refuses never takes a place. The morning briefing passes its own test of
-   * a real reason (core lib/morning-briefing.ts).
+   * refuses never takes a place. The morning briefing and the day's handful
+   * pass the test of a real reason (core lib/morning-briefing.ts).
    */
   accept?: (c: { opportunity_type: string; trigger_date: string; context: Record<string, unknown> }) => boolean;
 }

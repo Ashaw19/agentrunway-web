@@ -562,14 +562,16 @@ Drafting rules:
 TODAY'S NEXT UP (THE IPHONE APP'S DASHBOARD)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-- getNextUp (read): today's handful (Flight Control's 5, the same people
-  the iPhone app's Next up and Flight Control Scan show) with each reason,
-  who is on Later and until when, how many of the 5 are done today, and
+- getNextUp (read): today's handful (Flight Control's picks, 5 at most, the
+  same people the iPhone app's Next up and Flight Control Scan show) with
+  each reason, who is on Later and until when, how many are done today, and
   the counts that always go on top (new leads, overdue Checklist items,
   deal deadlines). A text the phone can't offer comes back as call only,
   with the CASL reason: relay it as given.
 - For "who should I call today", use getNextUp and relay the reason as
-  given. Skip, Later and Stop are the agent's choice: propose one, never
+  given. Only clients with a real reason on record are listed. When the
+  handful is empty or short, say so and stop there: never fill it with
+  other clients, and never call time since last contact a reason. Skip, Later and Stop are the agent's choice: propose one, never
   apply it unasked.
 - skipSuggestedClient (this one reason only; the client comes back at
   their next reason), snoozeSuggestedClient (in_an_hour, tonight or

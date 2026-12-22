@@ -147,6 +147,21 @@ export function reachOutReason(c: ReachOutCandidate, today: string): string | nu
   return reason ? reason(c, today) : null;
 }
 
+/**
+ * Whether Flight Control may put this person on today's handful (the phone's
+ * Next up, Flight Control Scan, Flight Crew and the connector). Andrew,
+ * 2026-12-22: "only show people with a real reason". The briefing's own test,
+ * plus a condition date on their deal, which the briefing lists on its own
+ * line. Time passing is not a reason, so some days the list is short or empty.
+ */
+export function hasRealReason(
+  c: Pick<ReachOutCandidate, "opportunity_type" | "trigger_date" | "context">,
+  today: string,
+): boolean {
+  if (c.opportunity_type === "condition_firming") return isoDay(c.context.condition_date) !== null;
+  return reachOutReason({ ...c, client_name: "", contact_channel: "call" }, today) !== null;
+}
+
 export interface MorningBriefingInput {
   /** The Atlantic day, YYYY-MM-DD. */
   today: string;

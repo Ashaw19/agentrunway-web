@@ -291,6 +291,19 @@ describe("loadNextUpHandful", () => {
     expect([...(opts?.excludeClientIds ?? [])].sort()).toEqual(["a", "d"]);
   });
 
+  it("asks only for clients with a real reason: time passing is refused, a birthday this week is not", async () => {
+    vi.mocked(getTopOpportunities).mockResolvedValue([]);
+    const { client } = fakeSupabase(seed());
+    await loadNextUpHandful(USER, client, { now: NOW });
+    const accept = vi.mocked(getTopOpportunities).mock.calls[0][2]?.accept;
+    expect(accept).toBeTypeOf("function");
+    const ask = (opportunity_type: string, trigger_date: string, context: Record<string, unknown> = {}) =>
+      accept!({ opportunity_type, trigger_date, context });
+    expect(ask("idle_client", "2026-10-01", { last_deal: "2023-01-01", months_idle: "45 months" })).toBe(false);
+    expect(ask("birthday", "2026-10-25")).toBe(true);
+    expect(ask("birthday", "2026-10-30")).toBe(false);
+  });
+
   it("closes, pins and counts in one pass", async () => {
     vi.mocked(getTopOpportunities).mockResolvedValue([opp("b"), opp("x", "birthday", "2026-10-25")]);
     const { client, writes, queries } = fakeSupabase(scenario());

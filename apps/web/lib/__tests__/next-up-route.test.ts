@@ -256,6 +256,24 @@ describe("GET /api/next-up: the payload", () => {
     expect(p.handful).toHaveLength(5);
   });
 
+  it("the target is everyone on today's list, and 0 when nobody has a reason", async () => {
+    setup(fiveTables());
+    getTopOpportunities.mockResolvedValue(FIVE.slice(0, 2));
+    expect((await payloadOf("?draft=0&persist=0")).target).toBe(2);
+
+    // One handled today, one still listed: "1 of 2".
+    setup(fiveTables({ next_up_handful: [{
+      id: "pin-done", user_id: USER, client_id: "c-optout", opportunity_type: "birthday", trigger_date: TODAY, rank: 0,
+      added_at: "2026-10-19T11:00:00Z", handled_at: "2026-10-19T14:00:00Z", handled_how: "contacted",
+    }] }));
+    getTopOpportunities.mockResolvedValue(FIVE.slice(0, 1));
+    expect(await payloadOf("?draft=0&persist=0")).toMatchObject({ done_today: 1, target: 2 });
+
+    setup(fiveTables());
+    getTopOpportunities.mockResolvedValue([]);
+    expect(await payloadOf("?draft=0&persist=0")).toMatchObject({ done_today: 0, target: 0, handful: [] });
+  });
+
   it("a lapsed past client is call_only, with no Text", async () => {
     setup(fiveTables());
     const p = await payloadOf("?draft=0");
