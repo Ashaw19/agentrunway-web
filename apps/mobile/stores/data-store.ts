@@ -163,7 +163,7 @@ export interface Client {
   preferred_contact: "phone" | "email" | "text";
   communication_tone: "casual" | "friendly" | "professional" | "formal";
   /** Family or friend (migration 00222), separate from is_client: someone can be both. */
-  personal_circle?: "family" | "friend" | null;
+  personal_circle?: "family" | "friend" | "acquaintance" | null;
   is_client?: boolean;
   status: string;
   tags: string[];

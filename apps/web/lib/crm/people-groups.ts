@@ -5,7 +5,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { cleanLastNames, hasFamilyLastName, outreachFits, type PersonalCircle, type PersonLabels } from "@agent-runway/core/lib/people-groups";
+import { cleanLastNames, hasFamilyLastName, outreachFits, type PersonLabels, type SavedCircle } from "@agent-runway/core/lib/people-groups";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 
 /**
@@ -96,7 +96,7 @@ export async function clearOutreachThatDoesntFit(
 
 /** Only the labels named change: setting family never touches client, and the reverse. */
 export interface LabelPatch {
-  personal_circle?: PersonalCircle | null;
+  personal_circle?: SavedCircle | null;
   is_client?:       boolean;
 }
 

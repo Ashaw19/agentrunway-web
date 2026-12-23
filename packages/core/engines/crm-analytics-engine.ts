@@ -16,6 +16,7 @@ import {
 import { detectActivityDecay } from "./anomaly-engine";
 import { localISODate, nextYearlyDate } from "../lib/local-date";
 import { isComingSoon, missedGoLive } from "../lib/listing-go-live";
+import { isJustKnown } from "../lib/people-groups";
 
 // ── Intelligence Briefing types ──────────────────────────────────────────────
 
@@ -599,6 +600,8 @@ export function computeIntelligenceBriefing(
   const hasActionItem = new Set<string>();
 
   for (const client of activeClients) {
+    // Just someone the agent knows: nothing to follow up.
+    if (isJustKnown(client, closeDatesByClient.has(client.id))) continue;
     const isVip = client.tags.includes("VIP") || client.tags.includes("High Value");
     const lastAct = lastActByClient.get(client.id);
     const daysSince = lastAct

@@ -83,7 +83,7 @@
  */
 
 import { labelPeople } from "@/lib/crm/people-groups";
-import { matchNames } from "@agent-runway/core/lib/people-groups";
+import { ACQUAINTANCE, matchNames } from "@agent-runway/core/lib/people-groups";
 import { normalizeExpectedClose, quarterLabel } from "@agent-runway/core/lib/close-quarter";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { tool, type ToolSet } from "ai";
@@ -2910,10 +2910,10 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── UPDATE: Sort people as family, friends or clients ────────────────────
     sortPeople: tool({
-      description: `Sort people in the CRM as family, friends or clients, up to ${MAX_NAMES_PER_SORT} names at once. Use when the agent says who is family, a friend or a client ("Sam and Pat are old friends"). Give the names as the agent said them; no search first. Family or friend, and client, are separate labels: someone can be family and a client, and setting one never removes the other. Family and friends get a personal check-in once a quarter with no real estate in it. group "none" takes the family or friend label off. Names that match nobody, or more than one person, come back unchanged: relay them.`,
+      description: `Sort people in the CRM as family, friends, clients or just people they know, up to ${MAX_NAMES_PER_SORT} names at once. Use when the agent says who is family, a friend or a client ("Sam and Pat are old friends"). Give the names as the agent said them; no search first. Family or friend, and client, are separate labels: someone can be family and a client, and setting one never removes the other. Family and friends get a personal check-in once a quarter with no real estate in it. group "known" is for people who are none of those ("just someone I've met", "sells me cars"): no check-ins and no outreach. group "none" takes the family, friend or known label off. Names that match nobody, or more than one person, come back unchanged: relay them.`,
       inputSchema: z.object({
         names: z.array(z.string().min(1).max(120)).min(1).max(MAX_NAMES_PER_SORT).describe("Full names, as the agent gave them"),
-        group: z.enum(["family", "friend", "client", "none"]).describe("What they are"),
+        group: z.enum(["family", "friend", "client", "known", "none"]).describe("What they are"),
       }),
       needsApproval: true,
       execute: async ({ names, group }) => {
@@ -2928,10 +2928,12 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
           ].filter(Boolean).join(" ");
           if (ids.length === 0) return `Nothing changed. ${notDone}`;
           const res = await labelPeople(supabase, userId, ids,
-            group === "client" ? { is_client: true } : { personal_circle: group === "none" ? null : group });
+            group === "client" ? { is_client: true }
+              : group === "known" ? { personal_circle: ACQUAINTANCE, is_client: false }
+              : { personal_circle: group === "none" ? null : group });
           if (!res.ok) return res.message;
           const n = `${res.ids.length} ${res.ids.length === 1 ? "person" : "people"}`;
-          const as = { family: "marked as family", friend: "marked as friends", client: "marked as clients", none: "no longer marked as family or friends" }[group];
+          const as = { family: "marked as family", friend: "marked as friends", client: "marked as clients", known: "marked as people you know", none: "back under Not sorted" }[group];
           return `✓ ${n} ${as}. ${notDone}`.trim();
         } catch {
           return unsureWrite("sort those people");

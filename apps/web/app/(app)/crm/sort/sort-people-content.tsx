@@ -17,29 +17,38 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { relativeDate } from "@/lib/crm/relative-date";
 import {
-  circleOf, groupsOf, isClientPerson, CIRCLE_LABELS,
-  type PeopleGroup, type PersonalCircle,
+  circleOf, groupsOf, isClientPerson, ACQUAINTANCE, CIRCLE_LABELS,
+  type PeopleGroup, type SavedCircle,
 } from "@agent-runway/core/lib/people-groups";
 
 export interface SortPerson {
   id:              string;
   name:            string;
   status:          string | null;
-  personal_circle: string | null;
+  personal_circle: SavedCircle | null;
   is_client:       boolean;
   last_contact_at: string | null;
   /** A deal on record or a potential deal: a client without the mark. */
   has_deal:        boolean;
 }
 
-interface Labels { personal_circle?: PersonalCircle | null; is_client?: boolean }
+interface Labels { personal_circle?: SavedCircle | null; is_client?: boolean }
 
 const TABS: { group: PeopleGroup; label: string; empty: string }[] = [
   { group: "unsorted", label: "Not sorted", empty: "Everyone is sorted." },
   { group: "family",   label: "Family",     empty: "No family yet." },
   { group: "friend",   label: "Friends",    empty: "No friends yet." },
   { group: "client",   label: "Clients",    empty: "No clients yet." },
+  { group: "known",    label: "People I know", empty: "Nobody here yet." },
 ];
+
+/** The button that takes someone off the list on screen. */
+const TAKE_OFF: Record<Exclude<PeopleGroup, "unsorted">, { button: string; labels: Labels; words: string }> = {
+  family: { button: "Not family",   labels: { personal_circle: null }, words: "no longer marked as family" },
+  friend: { button: "Not a friend", labels: { personal_circle: null }, words: "no longer marked as friends" },
+  client: { button: "Not a client", labels: { is_client: false },      words: "no longer marked as clients" },
+  known:  { button: "Not sorted",   labels: { personal_circle: null }, words: "back under Not sorted" },
+};
 
 async function post(body: object): Promise<{ client_ids: string[]; family_last_names?: string[] } | string> {
   try {
@@ -76,7 +85,7 @@ export function SortPeopleContent({ initialPeople, initialLastNames, loadFailed 
   const [saving,    setSaving]    = useState(false);
 
   const counts = useMemo(() => {
-    const n: Record<PeopleGroup, number> = { unsorted: 0, family: 0, friend: 0, client: 0 };
+    const n: Record<PeopleGroup, number> = { unsorted: 0, family: 0, friend: 0, client: 0, known: 0 };
     for (const p of all) for (const g of groupsOf(p, p.has_deal)) n[g] += 1;
     return n;
   }, [all]);
@@ -104,7 +113,7 @@ export function SortPeopleContent({ initialPeople, initialLastNames, loadFailed 
       byLabels.set(key, [...(byLabels.get(key) ?? []), p]);
     }
     for (const group of byLabels.values()) {
-      const labels = { personal_circle: circleOf(group[0]), is_client: group[0].is_client };
+      const labels = { personal_circle: group[0].personal_circle, is_client: group[0].is_client };
       const res = await post({ client_ids: group.map((p) => p.id), ...labels });
       if (typeof res === "string") { toast.error(res); return; }
       apply(res.client_ids, labels);
@@ -152,6 +161,7 @@ export function SortPeopleContent({ initialPeople, initialLastNames, loadFailed 
           <li>Family and friends come up for a hello once every three months, two names a day at most.</li>
           <li>Clients come up only when there is a reason on record.</li>
           <li>Someone can be both. Use Family + client or Friend + client.</li>
+          <li>Someone I know is for everyone else you&apos;ve met. They get no check-ins and no messages.</li>
           <li>Anyone not sorted gets no check-ins. You can stop and come back any time.</li>
         </ul>
       </div>
@@ -249,13 +259,12 @@ export function SortPeopleContent({ initialPeople, initialLastNames, loadFailed 
             <Button size="sm" disabled={saving} onClick={() => void label(chosen, { is_client: true }, chosen.length === 1 ? "marked as a client" : "marked as clients")}>Client</Button>
             <Button size="sm" variant="outline" disabled={saving} onClick={() => void label(chosen, { personal_circle: "family", is_client: true }, "marked as family and client")}>Family + client</Button>
             <Button size="sm" variant="outline" disabled={saving} onClick={() => void label(chosen, { personal_circle: "friend", is_client: true }, "marked as friend and client")}>Friend + client</Button>
+            {tab !== "known" && (
+              <Button size="sm" variant="outline" disabled={saving} onClick={() => void label(chosen, { personal_circle: ACQUAINTANCE, is_client: false }, "marked as someone you know")}>Someone I know</Button>
+            )}
             {tab !== "unsorted" && (
-              <Button
-                size="sm" variant="outline" disabled={saving}
-                onClick={() => void label(chosen, tab === "client" ? { is_client: false } : { personal_circle: null },
-                  tab === "client" ? "no longer marked as clients" : `no longer marked as ${tab === "family" ? "family" : "friends"}`)}
-              >
-                {tab === "client" ? "Not a client" : tab === "family" ? "Not family" : "Not a friend"}
+              <Button size="sm" variant="ghost" disabled={saving} onClick={() => void label(chosen, TAKE_OFF[tab].labels, TAKE_OFF[tab].words)}>
+                {TAKE_OFF[tab].button}
               </Button>
             )}
           </div>

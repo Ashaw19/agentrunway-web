@@ -66,6 +66,10 @@ describe("personalCheckIns", () => {
   });
 });
 
+it("never lists someone who is just known", () => {
+  expect(ids([person("a", 400, { personal_circle: "acquaintance" })])).toEqual([]);
+});
+
 describe("one hello per couple", () => {
   const couples = [["a", "b"]] as const;
   const pair = (daysA: number | null, daysB: number | null, over: Partial<CheckInPerson> = {}, overB: Partial<CheckInPerson> = {}) =>

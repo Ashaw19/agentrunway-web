@@ -52,6 +52,15 @@ describe("clearOutreachThatDoesntFit", () => {
     expect(await clearOutreachThatDoesntFit(client, USER, new Set(["d"]))).toBe(2);
     expect(skipped(queries)).toEqual(["friend", "unsorted"]);
   });
+
+  it("clears everything the app wrote for someone who is just known", async () => {
+    const known = { personal_circle: "acquaintance" };
+    const { client, queries } = fakeSupabase({
+      outreach_queue: [waiting("season", "a", "seasonal_spring", known), waiting("mine", "a", "birthday", known, { final_body: "Hi" }), waiting("now-client", "b", "seasonal_spring", known)],
+    });
+    expect(await clearOutreachThatDoesntFit(client, USER, new Set(["b"]))).toBe(1);
+    expect(skipped(queries)).toEqual(["season"]);
+  });
 });
 
 describe("labelPeople", () => {

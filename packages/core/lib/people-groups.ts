@@ -10,12 +10,22 @@
  *           active stage
  * Someone with neither isn't sorted yet: no check-ins, no welcome email.
  *
+ * "acquaintance" (00223) is for people who are neither: "Just people I've
+ * met", like whoever sells the agent a car. Sorted, and left alone: no
+ * check-ins and no outreach, unless they become a client.
+ *
  * Pure: no database and no clock. Relative imports only (the MCP build
  * copies packages/core into Deno).
  */
 
 export const PERSONAL_CIRCLES = ["family", "friend"] as const;
 export type PersonalCircle = (typeof PERSONAL_CIRCLES)[number];
+
+/** Someone the agent just knows. Not a circle: nothing is ever suggested for them. */
+export const ACQUAINTANCE = "acquaintance" as const;
+/** Every value clients.personal_circle can hold. */
+export const SAVED_CIRCLES = [...PERSONAL_CIRCLES, ACQUAINTANCE] as const;
+export type SavedCircle = (typeof SAVED_CIRCLES)[number];
 
 export const CIRCLE_LABELS: Readonly<Record<PersonalCircle, string>> = { family: "Family", friend: "Friend" };
 
@@ -25,7 +35,7 @@ export interface PersonLabels {
   status?:          string | null;
 }
 
-/** The circle on file; anything unknown reads as none. */
+/** Family or friend; an acquaintance, or anything unknown, reads as none. */
 export function circleOf(p: Pick<PersonLabels, "personal_circle">): PersonalCircle | null {
   return PERSONAL_CIRCLES.find((c) => c === p.personal_circle) ?? null;
 }
@@ -38,10 +48,16 @@ export function isClientPerson(p: PersonLabels, hasDeal: boolean): boolean {
   return !!p.is_client || hasDeal || ACTIVE_STAGES.has(p.status ?? "");
 }
 
-export type PeopleGroup = "unsorted" | "family" | "friend" | "client";
+/** Just someone the agent knows: marked so, and not a client. */
+export function isJustKnown(p: PersonLabels, hasDeal: boolean): boolean {
+  return p.personal_circle === ACQUAINTANCE && !isClientPerson(p, hasDeal);
+}
+
+export type PeopleGroup = "unsorted" | "family" | "friend" | "client" | "known";
 
 /** The lists a person is on: a relative who is a client is on both. */
 export function groupsOf(p: PersonLabels, hasDeal: boolean): PeopleGroup[] {
+  if (isJustKnown(p, hasDeal)) return ["known"];
   const circle = circleOf(p);
   const groups: PeopleGroup[] = [];
   if (circle) groups.push(circle);
@@ -79,6 +95,7 @@ const CLIENT_ONLY_TYPES: ReadonlySet<string> = new Set(["new_client_welcome", "c
 
 /** Whether Flight Control may suggest or draft this kind of outreach for the person. */
 export function outreachFits(opportunityType: string, p: PersonLabels, hasDeal: boolean): boolean {
+  if (isJustKnown(p, hasDeal)) return false;
   const client = isClientPerson(p, hasDeal);
   if (circleOf(p)) {
     return client ? !GENERIC_TYPES.has(opportunityType) : PERSONAL_ONLY_TYPES.has(opportunityType);
