@@ -250,6 +250,9 @@ const TOPIC_RULES: TopicRule[] = [
       "delete opportunity",
       "delete an opportunity",
       "buyer client pipeline",
+      "expected on the market",
+      "go-live date",
+      "go live date",
       "closing day",
     ],
   },
@@ -341,11 +344,17 @@ const TOPIC_RULES: TopicRule[] = [
       "renewal window",
       "renewal due",
       // Briefing: CRM tab "Today's briefing", dashboard "Daily Briefing",
-      // mobile "Today's Focus"
+      // "Today's Focus" on phone builds before 2026-12-22
       "briefing",
       "today's focus",
       // "Dismiss all N check-ins" button above Today's briefing (#399)
       "dismiss all check-ins",
+      // Sort people screen (/crm/sort, 2026-12-22). Bare "family" and
+      // "friend" are NOT added: they turn up in any topic.
+      "sort people",
+      "sort my people",
+      "family last names",
+      "someone i know",
       "closing anniversary",
       "home anniversary",
       // Clients page totals (Lifetime GCI, Total Deals, repeat rate, badges,
@@ -379,6 +388,8 @@ const TOPIC_RULES: TopicRule[] = [
       "draft texts",
       "draft a text",
       "texts tab",
+      "today's handful",
+      "nobody to reach out to",
       "text my clients",
       "outreach queue",
       "generate draft",

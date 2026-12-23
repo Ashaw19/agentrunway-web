@@ -18,7 +18,11 @@ import { TAX_YEAR } from "@agent-runway/core/engines/canadian-tax-engine";
 import { PAID_DATE_TRACKING_SINCE, RECEIVABLE_GRACE_DAYS } from "@agent-runway/core/engines/commission-receivables";
 import { ITC_DOCUMENT_SUPPLIER_THRESHOLD } from "@agent-runway/core/engines/gst34-prefiling-check";
 import { TEAM_SHARING_DISCLOSURE } from "@agent-runway/core/types/organizations";
+import { DATE_REASON_DAYS, STALE_APPOINTMENT_DAYS } from "@agent-runway/core/lib/morning-briefing";
+import { HANDFUL_TARGET } from "@agent-runway/core/lib/next-up/rules";
+import { CHECK_INS_PER_DAY, CHECK_IN_EVERY_DAYS } from "@agent-runway/core/lib/personal-check-ins";
 import { MAX_SUGGESTIONS } from "./crm/client-suggest";
+import { QUIET_LEAD_DAYS } from "./crm/scan-call-cards";
 import {
   ALLOWANCE_RATE_NOTE,
   GST_HST_COMMISSION_TIMING_SETTING,
@@ -446,6 +450,12 @@ Three tabs: Listing Appointment, Buyer Prospect and Referral. Each client box ta
 - "Couldn't load this opportunity." means the saved row didn't load into the form; close it and try Edit again.
 
 Note: Activity decay alerts also exist — clients whose days-since-last-contact exceed 2–3× their personal average contact rhythm get flagged as going cold (separate from the fixed 14/30-day stale thresholds).
+
+### A listing that's coming but not live yet (since 2026-12-22)
+- Keep it Scheduled and fill in "Expected on the Market By": Edit on the listing's opportunity card, the Pipeline table's listing form, or the client's profile under Deals. Flight Crew can set it too.
+- Reminders about that appointment stay quiet until the date passes. After that they say the listing isn't marked active.
+- Marking it Active saves the day it went live ("On the Market Since"): today, when there was no date or the expected one was still ahead. Days on market and the 45-day listing reminder count from it. With no date on record they count from the older dates, as before.
+- "Why does it keep asking about a listing appointment?" It is still Scheduled ${STALE_APPOINTMENT_DAYS}+ days after its date with no expected date. Add the date, or update the status.
 
 ### Conversion Funnel (pipeline-forecast-engine.ts)
 Shows stage-by-stage conversion rates for each pipeline source:
@@ -969,10 +979,13 @@ Each contact has a decayed engagement score based on recent activity history.
 5. A logged activity (call, email, text, etc.) resets the timer
 
 **"I dismissed briefing items and they came back"** / **"The ✕ on Today's briefing doesn't stick"**
-→ Since 2026-11-17 the ✕ on a "Today's briefing" item (CRM tab) is saved, so it stays gone after a refresh and is left out of the dashboard's Daily Briefing and the phone's Today's Focus too. The toast after a dismiss offers Undo. An item can come back on purpose: a contact check-in (or a VIP, In-Flight, new-lead or going-quiet item) returns only after a newer contact is logged and the client goes quiet again, and a birthday, anniversary or renewal returns with next year's. The briefing shows at most 10 check-ins, so with more waiting, dismissing one lets the next one move up: that's a different client, not the dismissed one coming back. To clear them all at once, use "Dismiss all N check-ins" above the list. If the same item keeps returning after a refresh, the save failed (an error toast says so); report it with the item's type, never the client's name.
+→ Since 2026-11-17 the ✕ on a "Today's briefing" item (CRM tab) is saved, so it stays gone after a refresh and is left out of the dashboard's Daily Briefing too. The iPhone app no longer shows this list (since 2026-12-22): its Today's Briefing is the morning briefing, which has no ✕ of its own. The toast after a dismiss offers Undo. An item can come back on purpose: a contact check-in (or a VIP, In-Flight, new-lead or going-quiet item) returns only after a newer contact is logged and the client goes quiet again, and a birthday, anniversary or renewal returns with next year's. The briefing shows at most 10 check-ins, so with more waiting, dismissing one lets the next one move up: that's a different client, not the dismissed one coming back. To clear them all at once, use "Dismiss all N check-ins" above the list. If the same item keeps returning after a refresh, the save failed (an error toast says so); report it with the item's type, never the client's name.
 
 **"The briefing shows an anniversary, a mortgage renewal or 'past client' for a deal that fell through"** / **"Why is a renewal or anniversary reminder missing?"**
-→ The briefing ("Today's briefing" on the CRM tab, "Daily Briefing" on the dashboard, "Today's Focus" in the mobile app) reads closings from each client's Deal History. A deal set to Collapsed never closed, so it gives no closing anniversary, home anniversary or mortgage renewal reminder. A Cruising client whose only deal collapsed isn't a past client, so gets no check-in; nor does anyone who never closed a deal (since 2026-12-22). If the client also has an older deal that did close, that one still counts: renewal reminders follow the most recent deal that closed, and a newer collapsed deal doesn't hide it. If a reminder is missing for a deal that did close, open the client's Deal History and check the deal has a close date and its condition status (next to the condition date) isn't Collapsed. The Lead sources table on the Insights tab also leaves collapsed deals out (Closed and GCI).
+→ The briefing ("Today's briefing" on the CRM tab, "Daily Briefing" on the dashboard; web only since 2026-12-22) reads closings from each client's Deal History. A deal set to Collapsed never closed, so it gives no closing anniversary, home anniversary or mortgage renewal reminder. A Cruising client whose only deal collapsed isn't a past client, so gets no check-in; nor does anyone who never closed a deal (since 2026-12-22). If the client also has an older deal that did close, that one still counts: renewal reminders follow the most recent deal that closed, and a newer collapsed deal doesn't hide it. If a reminder is missing for a deal that did close, open the client's Deal History and check the deal has a close date and its condition status (next to the condition date) isn't Collapsed. The Lead sources table on the Insights tab also leaves collapsed deals out (Closed and GCI).
+
+**"How do I mark someone as family, a friend or a client?"** / **"What is Sort people?"**
+→ Clients → Sort people (/crm/sort, since 2026-12-22). Tick names, then press Family, Friend, Client, Family + client, Friend + client or Someone I know; every change has Undo. Family and friend are one label and client is another, so one person can be both. Family last names saved there mark everyone with that last name as family, new people too. The same labels are on each profile. A deal, a potential deal or an active stage (Boarding, Scheduled, In-Flight) makes someone a client without the mark, so a person marked Someone I know who then gets a deal is treated as a client. Someone not sorted yet gets no personal check-ins and no welcome email.
 
 **"My Lifetime GCI, Total Deals or repeat rate went down"** / **"Why doesn't a deal count toward a client's GCI, badges or gift budget?"**
 → The Clients page totals count every deal in a client's Deal History except deals set to Collapsed. A collapsed deal never closed, so it adds no GCI and isn't counted as a deal. It's also left out of avg / deal, repeat rate, the client's own Lifetime GCI and Deals, top clients, concentration %, badges (High Yield, Frequent Flyer, Silver Wings, Tailwind Club, First Class), client tiers, the Lead sources table and the closing-gift budget. It stays in Deal History. If it was marked Collapsed by mistake, change its condition status back and the totals return. A deal with no close date still counts, because history imports don't always include one. It's left off only what needs a date: the last deal date, the GCI trend line on hover, and anniversaries. The dashboard's GCI comes from Transactions, not Deal History, so it isn't affected.
@@ -1007,7 +1020,7 @@ Each contact has a decayed engagement score based on recent activity history.
 
 | Type | Trigger | Priority |
 |------|---------|----------|
-| Birthday | Birthday within 7 days | High |
+| Birthday | Within ${DATE_REASON_DAYS} days on Scan; drafted overnight from 14 days ahead | High |
 | Deal Close Follow-Up | Transaction closed within 14 days | High |
 | Stale Lead Check-In | Active client, no contact 30+ days | Medium |
 | Mortgage Renewal Due | 4.5–5.5 years post-close — mortgage renewal imminent | High |
@@ -1015,10 +1028,10 @@ Each contact has a decayed engagement score based on recent activity history.
 | Timeframe Approaching | Active buyer/seller reaching their stated deadline | Medium |
 | Seasonal Market Update | Quarterly (configurable) | Medium |
 | Purchase Anniversary | Anniversary of their home purchase | Low |
-| Listing Appointment Overdue | Listing appointment past expected date with no outcome | Medium |
-| Listing Stale | Active listing on market for extended period | Medium |
-| Interest Rate Relevance | Rate changes affecting buyers | Low |
-| New Listing Match | New listing matching client criteria | Low |
+| Listing Appointment Overdue | Still Scheduled ${STALE_APPOINTMENT_DAYS}+ days after its date, unless "Expected on the Market By" is still ahead | Medium |
+| Listing Stale | Active 45+ days, counted from the day it went live ("On the Market Since") when that is on record | Medium |
+
+There is no interest-rate or new-listing reminder: Agent Runway doesn't check rates or listings against a client's criteria.
 
 **Mortgage Renewal Alerts** — Two types based on years since a client's last closed purchase:
 - **mortgage_renewal_due** (4.5–5.5 yrs): Renewal is imminent. Draft is high-touch — agent should contact before the bank does. Common trigger for clients who bought 5 years ago.
@@ -1112,9 +1125,12 @@ Flight Control also includes a newsletter builder for mass updates (market repor
 3. Cron may not have run yet today — check timing
 
 **"Scan only shows a few opportunities" / "Why won't other contacts pop up?"**
-1. Scan Now shows up to 5 cards, one per client. Dated signals and active leads/clients going quiet (Boarding or In-Flight, 14+ days since contact) come first. Idle past clients (18+ months since last in touch: the later of the last deal and the last logged contact; a client with an open Checklist item is skipped, since a follow-up is already planned) and repeat-client milestones fill the remaining slots. A contact with no deal and nothing on record gets no card (since 2026-12-22): every card names a real reason. Quiet-lead cards are call cards: no email draft. Dismissing a quiet lead hides it for the week.
-2. A contact with no closed deal, no birthdate and no first-contact date gives Flight Control nothing to work from. Adding birthdates or linking their deals brings them in.
+1. Scan Now shows up to ${HANDFUL_TARGET} cards, one per client, and only for a real reason on record (since 2026-12-22): a birthday or home anniversary within ${DATE_REASON_DAYS} days, a deal that closed recently, a condition date, a date the client gave (Scheduled), email permission about to end, or an active client (Boarding or In-Flight) with no contact in ${QUIET_LEAD_DAYS}+ days. There is no minimum: a day with two reasons shows two cards, and a day with none says "Nobody to reach out to right now". That is not a fault.
+2. A past client is never listed only because time has passed, and neither is a contact with no deal and nothing on record. Until 2026-12-22 idle past clients filled the empty slots, so shorter lists since then are expected. Adding birthdates, linking closed deals and recording the date a client gave are what bring people in. Quiet-lead cards are call cards: no email draft. Dismissing a quiet lead hides it for the week.
 3. Anyone contacted in the last 14 days (a logged CRM activity, a "Log contact" from a Flight Control card, or a draft marked sent) is held back, so working through the list rotates new people in. Birthday and condition-date cards show regardless.
+
+**"Why is only one of a couple on the Family and friends list?"** / **"Why isn't a friend coming up?"**
+→ Family and friends are their own list, apart from Scan: a personal hello once every ${CHECK_IN_EVERY_DAYS} days, at most ${CHECK_INS_PER_DAY} a day, longest since last contact first and people with no contact logged last. Two people linked as a couple, both marked family or friend, get one hello between them: the card shows both names, and contact with either one, or a Skip, Later or Stop, counts for both. If only one of them has the label, nothing is shared. A friend who isn't coming up was contacted or skipped in the last ${CHECK_IN_EVERY_DAYS} days, is on Later or Stop, is already on another of today's lists, is behind others in the queue, or isn't marked family or friend yet (Clients → Sort people). The drafted text says hello and nothing about real estate.
 
 **"Where did Deal History / the activity log / AI Actions go on the client profile?"**
 → Since 2026-10-09 the client profile has tabs under the header: Overview (contact info, address, details, relationships), Activity (checklist, activity log, notes, messages), Deals (pipeline, Deal History, showings, listing appointments) and Flight Crew (what Agent Runway remembers, AI Actions, Flight Plan templates). Call, Text, Log activity and Add to checklist stay at the top on every tab.
