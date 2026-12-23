@@ -1191,7 +1191,7 @@ export interface Client {
 
   // Family, friends and clients (migration 00222, lib/people-groups.ts). One
   // person can be both: a relative who is selling a home is family and a client.
-  personal_circle?: "family" | "friend" | null;
+  personal_circle?: "family" | "friend" | "acquaintance" | null;
   is_client?:       boolean;
 
   // Buyer profile (migration 00049)

@@ -8,13 +8,13 @@
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { PERSONAL_CIRCLES } from "@agent-runway/core/lib/people-groups";
+import { SAVED_CIRCLES } from "@agent-runway/core/lib/people-groups";
 import { apiError, authenticateRequest } from "@/lib/api-helpers";
 import { MAX_PEOPLE_PER_SORT, labelPeople, saveFamilyLastNames } from "@/lib/crm/people-groups";
 
 const LabelBody = z.object({
   client_ids:      z.array(z.string().uuid()).min(1).max(MAX_PEOPLE_PER_SORT),
-  personal_circle: z.enum(PERSONAL_CIRCLES).nullable().optional(),
+  personal_circle: z.enum(SAVED_CIRCLES).nullable().optional(),
   is_client:       z.boolean().optional(),
 }).strict().refine((b) => b.personal_circle !== undefined || b.is_client !== undefined);
 

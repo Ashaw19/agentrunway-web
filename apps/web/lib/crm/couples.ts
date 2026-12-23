@@ -5,6 +5,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { circleOf } from "@agent-runway/core/lib/people-groups";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 
 type Pair = { id: string; client_id_a: string; client_id_b: string };
@@ -42,5 +43,5 @@ export async function personalSpouse(
     .maybeSingle();
   const spouse = data as { name: string | null; first_name: string | null; personal_circle: string | null; last_contact_at: string | null } | null;
   const firstName = spouse?.first_name?.trim() || spouse?.name?.trim().split(/\s+/)[0];
-  return spouse?.personal_circle && firstName ? { firstName, lastContactAt: spouse.last_contact_at } : null;
+  return spouse && circleOf(spouse) && firstName ? { firstName, lastContactAt: spouse.last_contact_at } : null;
 }

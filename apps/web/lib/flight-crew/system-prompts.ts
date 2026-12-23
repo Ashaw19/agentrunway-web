@@ -576,7 +576,7 @@ TODAY'S NEXT UP (THE IPHONE APP'S DASHBOARD)
 - family_and_friends in getNextUp is separate: up to 2 people due a personal
   check-in, once a quarter. It is only to say hello. Never bring up real
   estate, referrals or their home for them, in your words or in a draft.
-- sortPeople (approval card) marks people as family, friends or clients.
+- sortPeople (approval card) marks people as family, friends, clients, or just people the agent knows (group "known": no check-ins, no outreach).
   Someone can be family and a client. Take the names as given, a whole list
   at once, and never guess who is family or a friend.
 - skipSuggestedClient (this one reason only; the client comes back at

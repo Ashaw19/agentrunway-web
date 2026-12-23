@@ -54,6 +54,23 @@ describe("outreachFits", () => {
   });
 });
 
+describe("just someone the agent knows", () => {
+  const known = { personal_circle: "acquaintance", is_client: false, status: "cruising" };
+  it("is a group of its own, and nothing is suggested for them", () => {
+    expect(groupsOf(known, false)).toEqual(["known"]);
+    for (const type of ["birthday", "seasonal_spring", "new_client_welcome", "personal_check_in", "sphere_check_in"]) {
+      expect(outreachFits(type, known, false)).toBe(false);
+    }
+  });
+
+  it("becomes a client with the mark, a deal or an active stage", () => {
+    expect(groupsOf({ ...known, is_client: true }, false)).toEqual(["client"]);
+    expect(groupsOf(known, true)).toEqual(["client"]);
+    expect(groupsOf({ ...known, status: "boarding" }, false)).toEqual(["client"]);
+    expect(outreachFits("closing_anniversary", known, true)).toBe(true);
+  });
+});
+
 describe("last names", () => {
   it("reads the last name on file, else the last word", () => {
     expect(lastNameOf({ name: "Ann Example", last_name: null })).toBe("Example");
