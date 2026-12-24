@@ -17,6 +17,7 @@ import { EXPENSE_RATIO_COPY, expenseRatioBandsList } from "@agent-runway/core/en
 import { TAX_YEAR } from "@agent-runway/core/engines/canadian-tax-engine";
 import { PAID_DATE_TRACKING_SINCE, RECEIVABLE_GRACE_DAYS } from "@agent-runway/core/engines/commission-receivables";
 import { ITC_DOCUMENT_SUPPLIER_THRESHOLD } from "@agent-runway/core/engines/gst34-prefiling-check";
+import { POST_CLOSE_OPPORTUNITY_CONFIGS } from "@agent-runway/core/engines/nurture-engine";
 import { TEAM_SHARING_DISCLOSURE } from "@agent-runway/core/types/organizations";
 import { DATE_REASON_DAYS, STALE_APPOINTMENT_DAYS } from "@agent-runway/core/lib/morning-briefing";
 import { HANDFUL_TARGET } from "@agent-runway/core/lib/next-up/rules";
@@ -50,6 +51,12 @@ import {
   type RiskColorBand,
 } from "@agent-runway/core/engines/survival-engine";
 import type { TroubleshootingTopic } from "./troubleshooting-classifier";
+
+// Days after closing that Flight Control drafts each kind of follow-up, from
+// the engine the detector uses.
+const postCloseDays = (type: (typeof POST_CLOSE_OPPORTUNITY_CONFIGS)[number]["type"]): number =>
+  POST_CLOSE_OPPORTUNITY_CONFIGS.find((c) => c.type === type)!.days;
+const POST_CLOSE_CHECK_IN_DAYS = `${postCloseDays("post_close_3")}, ${postCloseDays("post_close_14")} and ${postCloseDays("post_close_90")} days`;
 
 // The cash runway bands as Flight Crew's table, highest first, built from the
 // survival engine so the table cannot state an edge, a word or a colour the
@@ -930,7 +937,8 @@ Top (always shown): gradient status banner, avatar, stage menu, First/Last Name 
 1. Overview (opens by default): lifetime GCI / deals / last contact strip, Contact information, Address, Details (buyer profile, tags), Mortgage estimate, Relationships
 2. Activity (count = open checklist items): Checklist, Activity log (Log activity), Notes, Message history
 3. Deals (count = deals): Pipeline deals, Deal History, Showings, Listing appointments, Household activity
-4. Flight Crew: What Agent Runway remembers, AI Actions (Ask for Referral, Check In, Request Review, Anniversary Note), Flight Plan templates
+4. Look back: the client's offers, showings and price changes in one place (since 2026-12-20)
+5. Flight Crew: What Agent Runway remembers, AI Actions (Ask for Referral, Check In, Request Review, Anniversary Note), Flight Plan templates
 Opening a client from the Checklist, or by voice to log a call, lands on Activity. Log activity in the header switches to Activity with the form open.
 
 ### CRM Dashboard Tab
@@ -1021,12 +1029,14 @@ Each contact has a decayed engagement score based on recent activity history.
 | Type | Trigger | Priority |
 |------|---------|----------|
 | Birthday | Within ${DATE_REASON_DAYS} days on Scan; drafted overnight from 14 days ahead | High |
-| Deal Close Follow-Up | Transaction closed within 14 days | High |
+| Deal Close Follow-Up | ${POST_CLOSE_CHECK_IN_DAYS} after closing | High |
+| Review Request | ${postCloseDays("review_request")} days after closing | Medium |
+| Referral Ask | ${postCloseDays("referral_ask")} days after closing; an overnight draft, never a Scan card | Medium |
 | Stale Lead Check-In | Active client, no contact 30+ days | Medium |
 | Mortgage Renewal Due | 4.5–5.5 years post-close — mortgage renewal imminent | High |
 | Mortgage Renewal Window | 3.0–4.5 years post-close — plant the seed before renewal | Medium |
 | Timeframe Approaching | Active buyer/seller reaching their stated deadline | Medium |
-| Seasonal Market Update | Quarterly (configurable) | Medium |
+| Seasonal note | Four fixed windows: Jan 15 to Feb 15 (tax season), Feb 15 to Mar 31 (spring), Sep 1 to Oct 15 (fall), December (year end). Overnight drafts only, never a Scan card, for the 25 clients with the most lifetime GCI. There is no setting for the dates | Medium |
 | Purchase Anniversary | Anniversary of their home purchase | Low |
 | Listing Appointment Overdue | Still Scheduled ${STALE_APPOINTMENT_DAYS}+ days after its date, unless "Expected on the Market By" is still ahead | Medium |
 | Listing Stale | Active 45+ days, counted from the day it went live ("On the Market Since") when that is on record | Medium |
@@ -1043,7 +1053,7 @@ If a user asks "why is Agent Runway reminding me about mortgage renewals?" — e
 - Texts are drafted on request only (Clients → Select → Text in the iPhone app, or Dispatcher's draftClientTexts in chat). The nightly scan never drafts texts.
 - They wait in the iPhone app: Flight Control → Texts (Today → Messages ready, or Today → Go to → Flight Control). They are not shown on the web Flight Control page.
 - "It didn't send": an iPhone app can only open Messages prefilled. The agent must tap Send in Messages. Only then is the text marked sent and logged as a Text activity.
-- "No text drafted (call instead)": the client opted out, or their last deal closed 2+ years ago (CASL implied consent from a purchase lasts 2 years and covers texts like email).
+- "No text drafted (call instead)": the client opted out, or their last deal closed 2+ years ago with no express consent for texts on record (CASL implied consent from a purchase lasts 2 years and covers texts like email).
 - "No phone number on file": add the client's mobile number in Clients.
 - One text draft per client per day; drafting again the same day returns the waiting draft.
 
@@ -1067,36 +1077,25 @@ This guide is injected into every AI draft generation prompt, ensuring messages 
 
 Each client has a tone preference set in their CRM profile. Drafts match the client's tone.
 
-### Nurture Sequences (nurture-engine.ts)
-Flight Control supports two automated nurture sequence templates. All steps generate drafts for manual review — **never sent automatically** (CASL compliant). User must click Send for each step.
+### Follow-up after a closing, and follow-up sequences
+There are two separate things. Neither one sends anything: every message is a draft the agent reviews and sends.
 
-**Post-Close Nurture** (6 steps over 12 months, triggered by deal close):
-| Step | Day | Type |
-|------|-----|------|
-| 0 | Day 1 | Congratulations — settlement checklist, warm message |
-| 1 | Day 30 | Settling In Check-In — seasonal home tip |
-| 2 | Day 90 | Market Update — comparable sales in their neighbourhood |
-| 3 | Day 180 | Home Value Estimate — half-anniversary check-in |
-| 4 | Day 270 | Referral Ask — soft, non-salesy |
-| 5 | Day 365 | Move-iversary — 1-year celebration + value update |
+**Flight Control's own follow-ups** are single drafts, each on its own date after a deal closes: a check-in at ${POST_CLOSE_CHECK_IN_DAYS}, a review request at ${postCloseDays("review_request")} days and a referral ask at ${postCloseDays("referral_ask")} days. The agent doesn't switch them on. The 14-day contact hold and the CASL rule apply to each one.
 
-**Re-Engagement Sequence** (3 steps, 30 days, triggered for cold contacts):
-| Step | Day | Type |
-|------|-----|------|
-| 0 | Day 0 | Value Check-In — pure value, no ask |
-| 1 | Day 14 | Personal Touch — specific to client context |
-| 2 | Day 30 | Soft Reconnect — available if they need anything |
+**Flight Plans** (CRM → Flight Plans) are the multi-step sequences. The agent builds one or presses Load 20 Campaigns, which includes a post-closing plan and a past client plan. An active plan starts when the agent changes a client's stage in the web CRM to the plan's stage (and the client has the plan's tag, if it has one). All its steps are created then, dated by their delay: a task step goes on the Checklist, an email step becomes a draft in Flight Control, and a text step becomes a reminder to send the text. When consent doesn't cover a message step, it becomes a Checklist call instead.
+
+There is no built-in 12-month post-close sequence and no built-in re-engagement sequence for contacts who have gone quiet. (Until 2026-12-24 this guide described both as running. Neither ever ran.) If the agent asks why one of those steps never appeared, say so plainly and point to Flight Plans.
 
 ### Send Time Optimization (send-time-engine.ts)
-Flight Control uses a 3-tier system to suggest when to send outreach:
-- **Tier 1 (default)**: RE industry optimal windows — Tuesday/Wednesday/Thursday mornings (9–10am) score highest (90–95/100)
-- **Tier 2 (with segment data)**: Adjusted by client type (buyer, seller, investor, past_client, lead)
-- **Tier 3 (future)**: Per-contact individual history (not yet deployed)
+Flight Control suggests when to send a draft:
+- **Default**: Tuesday, Wednesday and Thursday at 9 or 10 am rank highest (85 to 95 out of 100)
+- **By client type**: buyers and leads also get evening times; sellers, investors and past clients get daytime ones
+- It doesn't learn from when one person opens or answers email
 
-If a user asks "when should I send?" → Tuesday–Thursday mornings are industry-optimal for real estate outreach.
+If a user asks "when should I send?" → Agent Runway suggests Tuesday to Thursday mornings first. That ranking is Agent Runway's own, not a published industry figure.
 
 ### Newsletter Section
-Flight Control also includes a newsletter builder for mass updates (market reports, seasonal messages). Agent Runway doesn't pick the recipients: the agent pastes their own list into their email tool. The Recipients note on each newsletter lists past clients (including co-buyers on a couple's deal) whose last deal closed more than 2 years ago, because CASL implied consent from a purchase no longer covers them.
+Flight Control also includes a newsletter builder for mass updates (market reports, seasonal messages). Agent Runway doesn't pick the recipients: the agent pastes their own list into their email tool. The Recipients note on each newsletter lists past clients (including co-buyers on a couple's deal) whose implied consent has ended with no express consent on record (CASL: 2 years after a purchase, 6 months after an inquiry), and clients who unsubscribed.
 
 ### Common Problems & Diagnostics
 
@@ -1106,6 +1105,7 @@ Flight Control also includes a newsletter builder for mass updates (market repor
 3. Check if client data is complete (name, tone preference)
 4. Check if there are any trigger events (birthdays, stale leads, etc.)
 5. The cron runs daily — drafts appear the next day
+6. Drafts built on what Agent Runway remembers about a client need a current memory profile: CRM, open the client, Flight Crew tab, "What Agent Runway remembers", Build profile / Refresh. Editing the client marks the profile outdated until it is refreshed. So does changing a deal's status in Deal History (to Collapsed, for example).
 
 **"Draft tone doesn't match my style"**
 → Check AI Voice Guide in Settings. If empty, the AI uses generic tone. Write a detailed guide for better results.
@@ -1133,7 +1133,7 @@ Flight Control also includes a newsletter builder for mass updates (market repor
 → Family and friends are their own list, apart from Scan: a personal hello once every ${CHECK_IN_EVERY_DAYS} days, at most ${CHECK_INS_PER_DAY} a day, longest since last contact first and people with no contact logged last. Two people linked as a couple, both marked family or friend, get one hello between them: the card shows both names, and contact with either one, or a Skip, Later or Stop, counts for both. If only one of them has the label, nothing is shared. A friend who isn't coming up was contacted or skipped in the last ${CHECK_IN_EVERY_DAYS} days, is on Later or Stop, is already on another of today's lists, is behind others in the queue, or isn't marked family or friend yet (Clients → Sort people). The drafted text says hello and nothing about real estate.
 
 **"Where did Deal History / the activity log / AI Actions go on the client profile?"**
-→ Since 2026-10-09 the client profile has tabs under the header: Overview (contact info, address, details, relationships), Activity (checklist, activity log, notes, messages), Deals (pipeline, Deal History, showings, listing appointments) and Flight Crew (what Agent Runway remembers, AI Actions, Flight Plan templates). Call, Text, Log activity and Add to checklist stay at the top on every tab.
+→ Since 2026-10-09 the client profile has tabs under the header: Overview (contact info, address, details, relationships), Activity (checklist, activity log, notes, messages), Deals (pipeline, Deal History, showings, listing appointments), Look back (added 2026-12-20) and Flight Crew (what Agent Runway remembers, AI Actions, Flight Plan templates). Call, Text, Log activity and Add to checklist stay at the top on every tab.
 
 **"Where's my checklist?" / "How do I tick something off and log it?"**
 → Checklist is in the sidebar under CRM (/checklist). Tick the box next to an item. If the item has a client, a pop-up asks how it went: Save to their profile logs the call, text, email or meeting on their profile and ticks it off; Couldn't reach them notes the attempt on their profile and moves it to tomorrow; Just mark done ticks it off without logging anything. The same list shows on the client's profile (Checklist section) and the dashboard Checklist card.
@@ -1149,7 +1149,6 @@ Flight Control also includes a newsletter builder for mass updates (market repor
 
 **"Log Activity says Failed to log activity"**
 → From 2026-04-12 to 2026-10-06 every activity save failed because of a database bug, fixed 2026-10-06. If it still fails, the browser console shows the cause, logged under "[crm] contact_activities insert failed".
-4. Memory-powered cards need a current memory profile: CRM, open the client, Flight Crew tab, "What Agent Runway remembers", Build profile / Refresh. Editing the client marks the profile outdated until it is refreshed. So does changing a deal's status in Deal History (to Collapsed, for example).
 
 **"How do I get leads from my website into Agent Runway?"**
 → Settings → Website leads → Connect my website. Copy the key (it's shown once) and add it to your website's settings as AGENT_RUNWAY_INBOUND_KEY. From then on each sign-up, message and unsubscribe arrives as it happens: new people as clients tagged Website, what they did as a note on their Activity tab, and the ones worth a call on your Checklist. The card shows when the last event arrived. Making a new key replaces the old one, so the website stops sending until the new key is pasted in.
@@ -1161,13 +1160,13 @@ Flight Control also includes a newsletter builder for mass updates (market repor
 → They unsubscribed from all your website's emails, so Agent Runway won't draft an email to them anywhere (Flight Control, Flight Crew, Flight Plan templates). A note on their Activity tab shows when. If they sign up on your website again, that lifts it.
 
 **"Why does a card say Call instead of Draft Message?"**
-→ The client's last deal closed more than 2 years before the message would go out. Under CASL, implied consent to email from a purchase lasts 2 years, so Flight Control suggests a call and never drafts an email for that client. Agent Runway does not record express email consent, so these cards stay call-only. This is general information about the rule, not legal advice.
+→ The client's last deal closed more than 2 years before the message would go out, and no express consent is on record. Under CASL, implied consent to email from a purchase lasts 2 years, so Flight Control suggests a call and doesn't draft an email. If the client has agreed to get emails, the agent can record it (since 2026-10-18): client profile → Overview → Consent → Record consent, with how and when they agreed. Drafting works again after that. This is general information about the rule, not legal advice.
 
 **"It said 'Call instead of email'" / "Flight Crew won't draft an email for this client" / "A Flight Plan template won't draft"**
-→ Same rule as the Call cards in Scan, applied to every AI email drafter: the CRM briefing's Draft button, the client panel's AI Actions (Ask for Referral, Check In, Request Review, Anniversary Note), Flight Crew chat, and Flight Plan templates. The client's most recent closed deal (collapsed deals don't count) is 2+ years old by the time the message would go out, so no email is drafted and nothing is saved. A newer closed deal on their record restarts the 2 years. A co-buyer named on a couple's deal is treated the same as the spouse who holds the deal record: they bought the home too. Clients with no closed deal on record, their own or co-bought, aren't affected. Agent Runway doesn't record express email consent. A call is the way to reconnect, and Flight Crew can help with talking points. Do not write the email for the user in chat instead. This is general information about the rule, not legal advice.
+→ Same rule as the Call cards in Scan, applied to every AI email drafter: the CRM briefing's Draft button, the client panel's AI Actions (Ask for Referral, Check In, Request Review, Anniversary Note), Flight Crew chat, and Flight Plan templates. The client's most recent closed deal (collapsed deals don't count) is 2+ years old by the time the message would go out and no express consent is on record, so no email is drafted and nothing is saved. A newer closed deal on their record restarts the 2 years. A co-buyer named on a couple's deal is treated the same as the spouse who holds the deal record: they bought the home too. Clients with no closed deal on record, their own or co-bought, aren't affected. Express consent the client gave can be recorded on their profile (Overview → Consent → Record consent), which lets drafting work again. Without it, a call is the way to reconnect, and Flight Crew can help with talking points. Do not write the email for the user in chat instead. This is general information about the rule, not legal advice.
 
 **"Who do I send the newsletter to?" / "Why are some past clients listed under Recipients?"**
-→ Agent Runway doesn't build or send to a recipient list. The agent pastes their own list into their email tool's To or BCC field. The Recipients note lists past clients whose last deal closed more than 2 years ago: under CASL, implied consent from a purchase lasts 2 years, so it no longer covers them. Agent Runway doesn't record express consent, so it can't tell who else has given it. This is general information about the rule, not legal advice.
+→ Agent Runway doesn't build or send to a recipient list. The agent pastes their own list into their email tool's To or BCC field. The Recipients note lists clients whose implied consent has ended with no express consent on record: under CASL it lasts 2 years from a purchase and 6 months from an inquiry, so it no longer covers them. It also lists clients who unsubscribed. Recording express consent on a client's profile (Overview → Consent) takes them off the ended-consent list. This is general information about the rule, not legal advice.
 
 **"What Agent Runway remembers says my client bought (or sold) a home, but that deal fell through"**
 → The memory profile counts every deal in the client's Deal History as closed unless its status is Collapsed. Client profile, Deals tab, Deal History: set that deal's status to Collapsed. The profile is marked outdated; Flight Crew tab, "What Agent Runway remembers", Refresh rebuilds it. A Collapsed deal is remembered as one that fell through (useful context for the next conversation), never as a purchase or sale, and its GCI is left out. Before 2026-10-13 the profile listed collapsed deals as closed.
