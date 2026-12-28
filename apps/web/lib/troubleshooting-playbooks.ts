@@ -333,6 +333,9 @@ Required when annual tax owing >$3,000 (>$1,800 in Quebec)
 **"Should I incorporate?"**
 → This is a professional advice question. Explain the tax deferral advantage (combined SBD rate ~12-14% vs personal 30-50%) but emphasize it depends on their total income, retention needs, and accountant guidance. NEVER recommend incorporating — only explain the math.
 
+**"What tax year is my estimate for?" / "Is it using next year's rates?"**
+→ The tax engine holds one set of tables, for ${TAX_YEAR}. Every income tax and CPP estimate uses them, whichever year the income falls in, and the dashboard's Tax Readiness card prints the table year (${TAX_YEAR}) beside the province. For income in any other year, say that the estimate uses ${TAX_YEAR} brackets, basic personal amount and CPP limits, and that CRA publishes new figures for each year, so that year's result can differ. Do not quote another year's brackets or CPP figures from memory; point to CRA's published pages. The same applies to an earlier year picked on the T2125 tab.
+
 **"What's my effective tax rate?"**
 → (Federal + Provincial + CPP) ÷ Net self-employment income. Give the user's own figure from the tax estimate ("Effective Rate"). Do not quote a typical range: the rate depends on province and net income.
 
