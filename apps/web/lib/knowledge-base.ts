@@ -198,6 +198,8 @@ Platform for Canadian real estate agents: income, expenses, pipeline, clients, t
 
 ### ${TAX_REFERENCE_HEADING}
 
+**Year:** These are the engine's only tables (${TAX_YEAR}). Every income tax and CPP estimate uses them, whichever year the income falls in. CRA publishes new figures for each year, so an estimate for another year's income can differ from that year's result.
+
 **Federal:** $0-58,523@14%, $58,523-117,045@20.5%, $117,045-181,440@26%, $181,440-258,482@29%, $258,482+@33%. BPA $16,452 credit @14% = $2,303.28.
 
 **CPP (self-employed = both halves):** CPP1: 11.90% on $3,500-$74,600. Max $8,460.90. CPP2: 8.00% on $74,600-$85,000. Max $832. Deductions: 50% CPP1, 100% CPP2.
