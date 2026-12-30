@@ -58,6 +58,8 @@ export {
 
 export {
   TAX_ENGINE_TABLES,
+  taxYearFiguresNote,
+  taxYearFiguresSummary,
   TAX_ENGINE_TABLES_SUMMARY,
   SELF_EMPLOYED_CPP,
   fmtBracketRate,

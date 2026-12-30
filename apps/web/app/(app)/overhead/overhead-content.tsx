@@ -36,6 +36,7 @@ import Link from "next/link";
 import { fmtCurrency, fmtCompact, fmtPct } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
+import { taxYearFiguresNote } from "@agent-runway/core/tax-copy/engine-tables";
 import { CANONICAL_TAX_DISCLAIMER_SHORT } from "@/lib/flight-crew/constants";
 import { alreadyCapturingNote, INCOME_REPORTING_METHOD_SETTING } from "@agent-runway/core/tax-copy";
 import {
@@ -700,7 +701,7 @@ export function OverheadContent({
   const netForTax = Math.max(0, projectedNet - annualExpenses);
 
   const taxResult = settings
-    ? calculateTax(netForTax, settings.province, Math.max(projectedDealCount, 1))
+    ? calculateTax(netForTax, settings.province, Math.max(projectedDealCount, 1), _currentYear)
     : null;
 
   // Combined federal + provincial rate on the next dollar of net income for
@@ -708,7 +709,7 @@ export function OverheadContent({
   // business income, not on GCI (GCI is before the split, brokerage fees and
   // expenses), so a rate looked up at GCI can sit in a higher bracket.
   const marginalTaxRate = settings
-    ? marginalRate(netForTax, settings.province)
+    ? marginalRate(netForTax, settings.province, _currentYear)
     : 0;
 
   const afterTaxPerDeal =
@@ -720,7 +721,7 @@ export function OverheadContent({
     if (!settings || annualExpenses <= 0) return 0;
     let guess = annualExpenses * 1.5;
     for (let i = 0; i < 15; i++) {
-      const tax = calculateTax(guess, settings.province, 12).totalBurden;
+      const tax = calculateTax(guess, settings.province, 12, _currentYear).totalBurden;
       const next = annualExpenses + tax;
       if (Math.abs(next - guess) < 50) { guess = next; break; }
       guess = next;
@@ -770,6 +771,7 @@ export function OverheadContent({
           compensationMethod:
             (settings.compensation_method as "salary" | "dividends" | "mixed") ?? "salary",
           dealCount: Math.max(projectedDealCount, 1),
+          taxYear: _currentYear,
         })
       : null;
 
@@ -976,6 +978,7 @@ export function OverheadContent({
                 </div>
                 <p className="mt-3 text-[10px] text-amber-700/70 leading-relaxed">
                   {CANONICAL_TAX_DISCLAIMER_SHORT}
+                  {" "}{taxYearFiguresNote(_currentYear, settings.province)}
                 </p>
               </CardContent>
             </Card>
@@ -1144,7 +1147,7 @@ export function OverheadContent({
         <TaxSavingsSection
           taxOptResult={taxOptResult}
           annualExpenses={annualExpenses}
-          deductionRate={settings ? deductionTaxRate(netForTax, settings.province) : 0}
+          deductionRate={settings ? deductionTaxRate(netForTax, settings.province, _currentYear) : 0}
           userId={settings?.user_id ?? null}
           initialDismissed={(settings?.tax_opt_dismissed as string[]) ?? []}
         />

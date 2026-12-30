@@ -110,7 +110,7 @@ describe("planTakeHome", () => {
     const r = planTakeHome({ gci: 80_000, settings, expenses: 12_000, dealCount: 6, year: 2027 });
     const { grossAfterPlan } = computePlanGross(settings, 80_000, { dealCount: 6, asOf: `2027-${PLAN_AS_OF_MONTH_DAY}` });
     const netForTax = grossAfterPlan - settings.monthly_brokerage_fee * 12 - 12_000;
-    const tax = calculate(netForTax, settings.province, 6).totalBurden;
+    const tax = calculate(netForTax, settings.province, 6, 2027).totalBurden;
 
     expect(r.gci).toBe(80_000);
     expect(r.afterPlan).toBeCloseTo(grossAfterPlan, 6);

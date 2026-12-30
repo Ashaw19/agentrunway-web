@@ -141,7 +141,7 @@ export function planTakeHome(input: {
   const expenses = Math.max(0, input.expenses);
   const netForTax = Math.max(0, afterPlanAndFees - expenses);
   const incomeTaxAndCpp = netForTax > 0
-    ? calculateCanadianTax(netForTax, settings.province, Math.max(dealCount ?? 1, 1)).totalBurden
+    ? calculateCanadianTax(netForTax, settings.province, Math.max(dealCount ?? 1, 1), year).totalBurden
     : 0;
   return {
     gci,

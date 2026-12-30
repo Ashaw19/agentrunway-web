@@ -93,6 +93,7 @@ import {
 import { computeHSTCollected } from "@/lib/engines/hst-engine";
 import { recordedCommissionHst, statementHstShare } from "@agent-runway/core/engines/commission-hst-engine";
 import { gstHstReportNote, INCOME_REPORTING_METHOD_SETTING } from "@agent-runway/core/tax-copy";
+import { taxYearFiguresNote } from "@agent-runway/core/tax-copy/engine-tables";
 import { incomeReportingMethod, taxYearGCIAdjustment, taxYearProjectedGCI } from "@agent-runway/core/engines/tax-year";
 import type { BusinessReportPDFProps } from "@/components/pdf/business-report-pdf";
 import { compare, COHORT_LABELS } from "@/lib/engines/benchmark-engine";
@@ -402,15 +403,17 @@ export function ReportsContent({
   );
   const projectedNet = computeProjectedNet(taxProjectedGCI, settings, projectedDeals);
   const netForTax = Math.max(0, projectedNet - annualExpenses);
-  const personalTaxResult = calculateTax(netForTax, settings.province, Math.max(projectedDeals, 1));
+  const personalTaxResult = calculateTax(netForTax, settings.province, Math.max(projectedDeals, 1), currentYear);
   const corpTaxResult = settings.is_incorporated
     ? calculateCorporateTax({
         corporateIncome: netForTax,
         province: settings.province,
         compensationMethod: (settings.compensation_method as "salary" | "dividends" | "mixed") ?? "salary",
         dealCount: Math.max(projectedDeals, 1),
+        taxYear: currentYear,
       })
     : null;
+  const taxFiguresNote = taxYearFiguresNote(currentYear, settings.province);
   const taxResult = personalTaxResult; // keep for detailed breakdown display
   const taxBurden = corpTaxResult ? corpTaxResult.totalCombinedTax : personalTaxResult.totalBurden;
   const taxLabel = gstHstLabel(settings.province);
@@ -643,6 +646,7 @@ export function ReportsContent({
 
         // Tax
         projectedNet,
+        taxFiguresNote,
         taxResult,
         gstHstCollectedYTD,
         gstHstStatementDeals: hstStatementDeals,
@@ -1289,6 +1293,7 @@ export function ReportsContent({
               statementDeals: hstStatementDeals,
             })}
           </p>
+          {taxFiguresNote && <p className="mt-1.5 text-[11px] text-muted-foreground">{taxFiguresNote}</p>}
         </CardContent>
       </Card>
 

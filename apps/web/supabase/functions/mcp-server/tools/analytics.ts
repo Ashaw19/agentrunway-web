@@ -13,6 +13,7 @@ import {
 } from "../lib/hst-engine.ts";
 // The core helper (not the mirror): it takes the HST commission statements
 // show (transactions.commission_hst), as the web does.
+import { taxYearFiguresNote } from "../../_shared/core/tax-copy/engine-tables.ts";
 import { computeHSTCollected } from "../../_shared/core/engines/hst-engine.ts";
 import { statementHstShare } from "../../_shared/core/engines/commission-hst-engine.ts";
 import {
@@ -581,7 +582,8 @@ export function getAnalyticsTools(supabase: SupabaseClient, userId: string): Mcp
           projectedYearEndTransactions(transactions.length, deals.length, fraction),
         );
 
-        const taxResult = calculateTax(netIncome, province, projectedDealCount);
+        const taxResult = calculateTax(netIncome, province, projectedDealCount, taxYear);
+        const figuresNote = taxYearFiguresNote(taxYear, province);
 
         return {
           content: [{
@@ -589,6 +591,7 @@ export function getAnalyticsTools(supabase: SupabaseClient, userId: string): Mcp
             text: JSON.stringify({
               disclaimer: CANONICAL_TAX_DISCLAIMER,
               tax_year: taxResult.taxYear,
+              ...(figuresNote ? { tax_year_note: figuresNote } : {}),
               province: taxResult.provinceName,
               projected_net_income: netIncome,
               gross_income: Math.round(taxResult.grossIncome),

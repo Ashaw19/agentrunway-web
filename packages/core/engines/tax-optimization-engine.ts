@@ -13,6 +13,8 @@ import { fmtCurrency, fmtPct } from "../formatters";
 import {
   calculate as calculatePersonalTax,
   marginalRate,
+  taxTables,
+  TAX_YEAR,
   gstHstRate,
   gstHstLabel,
 } from "./canadian-tax-engine";
@@ -25,7 +27,7 @@ import {
   type TrackedExpenseLine,
 } from "./t2125-expenses-engine";
 
-// ⚠️  TAX_YEAR = 2026 — Update all FOUR tax files together:
+// ⚠️  A new tax year: update all FOUR tax files together:
 // - canadian-tax-engine.ts
 // - corporate-tax-engine.ts
 // - tax-optimization-engine.ts
@@ -33,9 +35,9 @@ import {
 
 // ── CRA-sourced constants (2026 tax year; verified 2026-06-26) ───────────────
 
-/** 2026 RRSP dollar limit (CRA, verified 2026-06-26).
+/** RRSP dollar limit by year (CRA; 2026 verified 2026-06-26, 2027 on 2026-12-03).
  *  Source: canada.ca/en/revenue-agency/services/tax/registered-plans-administrators/pspa/mp-rrsp-dpsp-tfsa-limits-ympe.html */
-const RRSP_DOLLAR_LIMIT = 33_810;
+const RRSP_DOLLAR_LIMITS: Record<number, number> = { 2026: 33_810, 2027: 35_390 };
 const RRSP_CONTRIBUTION_RATE = 0.18;
 
 // CRA's per-km allowance rates (employer → employee) are NOT the T2125
@@ -225,8 +227,8 @@ function currentMonth(): number {
  * Exported so a surface that prices the deductions already recorded (the
  * Overhead page's "Already Capturing") uses the rule the cards use.
  */
-export function deductionTaxRate(netIncome: number, province: Province): number {
-  return netIncome > 0 ? marginalRate(netIncome, province) : 0;
+export function deductionTaxRate(netIncome: number, province: Province, year: number = TAX_YEAR): number {
+  return netIncome > 0 ? marginalRate(netIncome, province, year) : 0;
 }
 
 // ── Main engine ──────────────────────────────────────────────────────────────
@@ -240,14 +242,15 @@ export function generateTaxOptimizations(
   }
 
   const cards: TaxOptimizationCard[] = [];
-  const mRate = deductionTaxRate(input.netIncome, input.province);
+  const mRate = deductionTaxRate(input.netIncome, input.province, input.taxYear);
+  const rrspDollarLimit = RRSP_DOLLAR_LIMITS[taxTables(input.taxYear).year];
 
   // ── Rule 1: RRSP Optimization ────────────────────────────────────────────
   if (
     input.netIncome > 0 &&
     (!input.isIncorporated || input.compensationMethod !== "dividends")
   ) {
-    const rrspRoom = Math.min(input.netIncome * RRSP_CONTRIBUTION_RATE, RRSP_DOLLAR_LIMIT);
+    const rrspRoom = Math.min(input.netIncome * RRSP_CONTRIBUTION_RATE, rrspDollarLimit);
     const savings = rrspRoom * mRate;
 
     if (savings >= MIN_SAVINGS_THRESHOLD) {
@@ -259,7 +262,7 @@ export function generateTaxOptimizations(
         title: "RRSP Contribution Opportunity",
         evidence: [
           `Your combined marginal rate is ${fmtPct(mRate)} — each $1 contributed could reduce tax by ${Math.round(mRate * 100)}\u00A2`,
-          `Estimated contribution room based on income: ${fmtCurrency(rrspRoom)} (18% of net income, max $${RRSP_DOLLAR_LIMIT.toLocaleString()})`,
+          `Estimated contribution room based on income: ${fmtCurrency(rrspRoom)} (18% of net income, max $${rrspDollarLimit.toLocaleString()})`,
         ],
         action: `Ask your accountant about maximizing your RRSP contribution. At your marginal rate, a full contribution of ${fmtCurrency(rrspRoom)} could reduce your tax by ${savingsLabel(savings).replace("/yr", "")}.`,
         disclaimer:
@@ -278,6 +281,7 @@ export function generateTaxOptimizations(
       input.netIncome,
       input.province,
       Math.max(input.dealCount, 1),
+      input.taxYear,
     );
     // Test all three compensation methods and pick the best
     const corpSalary = calculateCorporateTax({
@@ -285,18 +289,21 @@ export function generateTaxOptimizations(
       province: input.province,
       compensationMethod: "salary",
       dealCount: Math.max(input.dealCount, 1),
+      taxYear: input.taxYear,
     });
     const corpDividends = calculateCorporateTax({
       corporateIncome: input.netIncome,
       province: input.province,
       compensationMethod: "dividends",
       dealCount: Math.max(input.dealCount, 1),
+      taxYear: input.taxYear,
     });
     const corpMixed = calculateCorporateTax({
       corporateIncome: input.netIncome,
       province: input.province,
       compensationMethod: "mixed",
       dealCount: Math.max(input.dealCount, 1),
+      taxYear: input.taxYear,
     });
     // Find the lowest combined tax across all three methods
     const bestCorp = [corpSalary, corpDividends, corpMixed].reduce((best, r) =>
@@ -496,6 +503,7 @@ export function generateTaxOptimizations(
       province: input.province,
       compensationMethod: input.compensationMethod,
       dealCount: Math.max(input.dealCount, 1),
+      taxYear: input.taxYear,
     });
 
     const currentTax =
@@ -537,6 +545,7 @@ export function generateTaxOptimizations(
       input.netIncome,
       input.province,
       Math.max(input.dealCount, 1),
+      input.taxYear,
     );
     const totalCPP = taxResult.totalCPP;
     const cpp2Savings = taxResult.cpp2Contribution * mRate;
@@ -586,6 +595,7 @@ export function generateTaxOptimizations(
       input.netIncome,
       input.province,
       Math.max(input.dealCount, 1),
+      input.taxYear,
     );
     const annualTax = taxResult.totalBurden;
     const quarterlyTarget = annualTax / 4;

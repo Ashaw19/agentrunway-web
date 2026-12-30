@@ -21,9 +21,11 @@ import {
   calculate as calcPersonalTax,
   bracketTax,
   provincialInfo,
+  TAX_YEAR,
+  taxTables,
 } from "./canadian-tax-engine";
 
-// ⚠️  TAX_YEAR = 2026 — Update all FOUR tax files together:
+// ⚠️  A new tax year: update all FOUR tax files together:
 // - canadian-tax-engine.ts
 // - corporate-tax-engine.ts
 // - tax-optimization-engine.ts
@@ -99,11 +101,11 @@ export interface CorporateTaxInput {
   passiveIncome?: number;
   /** Deal count for per-deal set-aside calculation */
   dealCount?: number;
+  /** The year the income falls in: the personal tables used. Default `TAX_YEAR`. */
+  taxYear?: number;
 }
 
 // ── Constants ────────────────────────────────────────────────────────────────
-
-const TAX_YEAR = 2026;
 
 // Federal corporate rates (2026; unchanged from 2025)
 const FED_SBD_RATE     = 0.09;    // After Small Business Deduction
@@ -117,19 +119,6 @@ const SBD_REDUCTION_FACTOR  = 5;        // $5 reduction in SBD limit per $1 over
 // Non-eligible dividend gross-up (15%) and federal DTC
 const NEL_GROSS_UP  = 0.15;
 const FED_NEL_DTC   = 0.090301;   // 9.0301% of grossed-up amount
-
-// Federal BPA + 2026 first-bracket rate (mirrors canadian-tax-engine.ts; verified 2026-06-26)
-const FED_BPA      = 16_452;
-const FED_BPA_RATE = 0.14;
-
-// 2026 Federal brackets (mirrors canadian-tax-engine.ts)
-const FED_BRACKETS: [number, number][] = [
-  [58_523,   0.14],
-  [117_045,  0.205],
-  [181_440,  0.260],
-  [258_482,  0.290],
-  [Infinity, 0.330],
-];
 
 // ── Provincial corporate rate table (2025) ───────────────────────────────────
 
@@ -216,9 +205,11 @@ export function calculateCorporateTax(input: CorporateTaxInput): CorporateTaxRes
     salaryAmount,
     passiveIncome = 0,
     dealCount = 1,
+    taxYear: requestedYear = TAX_YEAR,
   } = input;
+  const taxYear = taxTables(requestedYear).year;
 
-  if (corporateIncome <= 0) return zeroResult(province);
+  if (corporateIncome <= 0) return zeroResult(province, taxYear);
 
   const provInfo = provCorpInfo(province);
 
@@ -272,7 +263,7 @@ export function calculateCorporateTax(input: CorporateTaxInput): CorporateTaxRes
   // calcPersonalTax includes CPP (both employer + employee halves for self-employed)
   let personalTaxOnSalary = 0;
   if (salaryTaken > 0) {
-    const salaryTaxResult = calcPersonalTax(salaryTaken, province, dealCount);
+    const salaryTaxResult = calcPersonalTax(salaryTaken, province, dealCount, taxYear);
     personalTaxOnSalary = salaryTaxResult.totalBurden;
   }
 
@@ -281,7 +272,7 @@ export function calculateCorporateTax(input: CorporateTaxInput): CorporateTaxRes
   const dividendTaken = afterTaxCorporateIncome;
   let personalTaxOnDividend = 0;
   if (dividendTaken > 0 && compensationMethod !== "salary") {
-    personalTaxOnDividend = calcPersonalTaxOnDividend(dividendTaken, province, provInfo);
+    personalTaxOnDividend = calcPersonalTaxOnDividend(dividendTaken, province, provInfo, taxYear);
   }
 
   const totalPersonalTax = personalTaxOnSalary + personalTaxOnDividend;
@@ -292,12 +283,12 @@ export function calculateCorporateTax(input: CorporateTaxInput): CorporateTaxRes
   const combinedEffectiveRate = corporateIncome > 0 ? totalCombinedTax / corporateIncome : 0;
 
   // ── Step 8: Sole-proprietor comparison ───────────────────────────────────
-  const soleProprietorTax = calcPersonalTax(corporateIncome, province, dealCount).totalBurden;
+  const soleProprietorTax = calcPersonalTax(corporateIncome, province, dealCount, taxYear).totalBurden;
   const taxSavingVsSoleProp = soleProprietorTax - totalCombinedTax;
 
   // ── Step 9: Optimizer — 100% salary vs 100% dividends ────────────────────
   // All-salary scenario: no corp tax on salary; personal tax on full income
-  const allSalaryTotalTax = calcPersonalTax(corporateIncome, province, dealCount).totalBurden;
+  const allSalaryTotalTax = calcPersonalTax(corporateIncome, province, dealCount, taxYear).totalBurden;
 
   // All-dividends scenario: corp pays tax on full corporateIncome; remainder distributed
   // IMPORTANT: Recompute SBD splits on full corporateIncome (not salary-adjusted corpTaxableIncome)
@@ -309,7 +300,7 @@ export function calculateCorporateTax(input: CorporateTaxInput): CorporateTaxRes
   const allDivProvCorpTax = allDivProvSbdIncome * provInfo.sbdRate  + allDivProvGenIncome * provInfo.generalRate;
   const allDivCorpTax     = allDivFedCorpTax + allDivProvCorpTax;
   const allDivAfterCorpTax = Math.max(0, corporateIncome - allDivCorpTax);
-  const allDivPersonalTax  = calcPersonalTaxOnDividend(allDivAfterCorpTax, province, provInfo);
+  const allDivPersonalTax  = calcPersonalTaxOnDividend(allDivAfterCorpTax, province, provInfo, taxYear);
   const allDividendsTotalTax = allDivCorpTax + allDivPersonalTax;
 
   const optimalMethod: "salary" | "dividends" =
@@ -340,7 +331,7 @@ export function calculateCorporateTax(input: CorporateTaxInput): CorporateTaxRes
     optimalSaving,
     passiveIncomeWarning,
     sbdReductionAmount,
-    taxYear: TAX_YEAR,
+    taxYear,
   };
 }
 
@@ -365,19 +356,21 @@ function calcPersonalTaxOnDividend(
   dividend: number,
   province: Province,
   pCorpInfo: ProvCorpInfo,
+  taxYear: number,
 ): number {
+  const tables = taxTables(taxYear);
   if (dividend <= 0) return 0;
 
   const grossedUp = dividend * (1 + NEL_GROSS_UP); // D × 1.15
 
   // Federal tax on grossed-up amount
-  let fedTax = bracketTax(grossedUp, FED_BRACKETS);
-  fedTax = Math.max(0, fedTax - FED_BPA * FED_BPA_RATE);     // BPA credit
+  let fedTax = bracketTax(grossedUp, tables.federalBrackets);
+  fedTax = Math.max(0, fedTax - tables.federalBpa * tables.federalBpaRate);     // BPA credit
   fedTax = Math.max(0, fedTax - grossedUp * FED_NEL_DTC);     // Federal DTC
   if (province === "quebec") fedTax *= (1 - 0.165);           // Quebec abatement
 
   // Provincial tax on grossed-up amount
-  const pInfo = provincialInfo(province);
+  const pInfo = provincialInfo(province, taxYear);
   let provTax = bracketTax(grossedUp, pInfo.brackets);
   provTax = Math.max(0, provTax - pInfo.basicPersonalAmount * pInfo.lowestRate); // BPA
   provTax = Math.max(0, provTax - grossedUp * pCorpInfo.nelDTCRate);              // Prov DTC
@@ -399,7 +392,7 @@ export function combinedSBDRate(province: Province): number {
 
 // ── Zero result ───────────────────────────────────────────────────────────────
 
-function zeroResult(province: Province): CorporateTaxResult {
+function zeroResult(province: Province, taxYear: number): CorporateTaxResult {
   const provInfo = provCorpInfo(province);
   return {
     corporateIncome: 0,
@@ -425,6 +418,6 @@ function zeroResult(province: Province): CorporateTaxResult {
     optimalSaving: 0,
     passiveIncomeWarning: false,
     sbdReductionAmount: 0,
-    taxYear: TAX_YEAR,
+    taxYear,
   };
 }

@@ -14,7 +14,8 @@
  */
 
 import { EXPENSE_RATIO_COPY, expenseRatioBandsList } from "@agent-runway/core/engines/expense-ratio-bands";
-import { TAX_YEAR } from "@agent-runway/core/engines/canadian-tax-engine";
+import { taxYearFiguresNote, taxYearFiguresSummary } from "@agent-runway/core/tax-copy/engine-tables";
+import { FIRST_TABLE_YEAR, LATEST_TABLE_YEAR, TAX_YEAR } from "@agent-runway/core/engines/canadian-tax-engine";
 import { PAID_DATE_TRACKING_SINCE, RECEIVABLE_GRACE_DAYS } from "@agent-runway/core/engines/commission-receivables";
 import { ITC_DOCUMENT_SUPPLIER_THRESHOLD } from "@agent-runway/core/engines/gst34-prefiling-check";
 import { POST_CLOSE_OPPORTUNITY_CONFIGS } from "@agent-runway/core/engines/nurture-engine";
@@ -334,7 +335,10 @@ Required when annual tax owing >$3,000 (>$1,800 in Quebec)
 → This is a professional advice question. Explain the tax deferral advantage (combined SBD rate ~12-14% vs personal 30-50%) but emphasize it depends on their total income, retention needs, and accountant guidance. NEVER recommend incorporating — only explain the math.
 
 **"What tax year is my estimate for?" / "Is it using next year's rates?"**
-→ The tax engine holds one set of tables, for ${TAX_YEAR}. Every income tax and CPP estimate uses them, whichever year the income falls in, and the dashboard's Tax Readiness card prints the table year (${TAX_YEAR}) beside the province. For income in any other year, say that the estimate uses ${TAX_YEAR} brackets, basic personal amount and CPP limits, and that CRA publishes new figures for each year, so that year's result can differ. Do not quote another year's brackets or CPP figures from memory; point to CRA's published pages. The same applies to an earlier year picked on the T2125 tab.
+→ The tax engine holds a table for each year from ${FIRST_TABLE_YEAR} to ${LATEST_TABLE_YEAR} and uses the one for the year the income falls in: this year on the dashboard, Forecast, Overhead and Reports, next year in the dashboard's next-year plan, and the year picked on the T2125 tab. The dashboard's Tax Readiness card prints the table year beside the province. Added 2026-12-30: before that every estimate used the ${FIRST_TABLE_YEAR} tables. A year outside that range uses the nearest table, so that year's result can differ. ${taxYearFiguresSummary(LATEST_TABLE_YEAR, "newBrunswick")} ${taxYearFiguresNote(LATEST_TABLE_YEAR, "newBrunswick")} Of the provinces, New Brunswick is the one with a ${LATEST_TABLE_YEAR} table. Do not quote any other year's brackets or CPP figures from memory; point to CRA's published pages.
+
+**"Why did my tax estimate change on January 1?"**
+→ The dashboard moved to the new year: its income and expenses start over and the estimate uses the new year's brackets, basic personal amount and CPP figures.
 
 **"What's my effective tax rate?"**
 → (Federal + Provincial + CPP) ÷ Net self-employment income. Give the user's own figure from the tax estimate ("Effective Rate"). Do not quote a typical range: the rate depends on province and net income.

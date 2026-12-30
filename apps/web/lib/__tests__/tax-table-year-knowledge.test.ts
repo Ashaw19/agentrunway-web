@@ -1,21 +1,24 @@
 /**
- * The tax engine holds one year's tables and `calculate()` takes no year, so
- * once the calendar passes TAX_YEAR an estimate for the new year still runs on
- * the old tables. Flight Crew says so (2026-12-28).
+ * The tax engine holds a table per year and an estimate uses its income's year
+ * (2026-12-30). Flight Crew names the years, and the latest year's figures.
  */
 import { describe, expect, it } from "vitest";
-import { TAX_YEAR } from "@agent-runway/core/engines/canadian-tax-engine";
+import { FIRST_TABLE_YEAR, LATEST_TABLE_YEAR } from "@agent-runway/core/engines/canadian-tax-engine";
 import { KNOWLEDGE_BASE } from "../knowledge-base";
 import { classifyTopic } from "../troubleshooting-classifier";
 import { getPlaybook } from "../troubleshooting-playbooks";
 
 describe("which year the tax tables are for", () => {
-  it("the knowledge base names the engine's year", () => {
-    expect(KNOWLEDGE_BASE).toContain(`the engine's only tables (${TAX_YEAR})`);
+  it("the knowledge base names the engine's years", () => {
+    expect(KNOWLEDGE_BASE).toContain(`a table for each year from ${FIRST_TABLE_YEAR} to ${LATEST_TABLE_YEAR}`);
   });
 
-  it("the tax playbook names the engine's year", () => {
-    expect(getPlaybook("tax")).toContain(`one set of tables, for ${TAX_YEAR}`);
+  it("the tax playbook names the engine's years", () => {
+    expect(getPlaybook("tax")).toContain(`a table for each year from ${FIRST_TABLE_YEAR} to ${LATEST_TABLE_YEAR}`);
+  });
+
+  it("both carry New Brunswick's 2027 thresholds", () => {
+    for (const text of [KNOWLEDGE_BASE, getPlaybook("tax")]) expect(text).toContain("$53,693");
   });
 
   it.each(["what tax year is my estimate for", "is my tax estimate using next year's rates"])("%s", (message) => {

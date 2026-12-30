@@ -24,12 +24,18 @@ import {
   CPP_YMPE,
   FEDERAL_BPA,
   FEDERAL_BRACKETS,
+  FIRST_TABLE_YEAR,
+  hasProvincialTableFor,
+  LATEST_TABLE_YEAR,
+  provincialInfo,
   QPP1_SELF_RATE,
   QPP2_SELF_RATE,
+  taxTables,
   TAX_YEAR,
 } from "../engines/canadian-tax-engine";
 import { fmtCurrency } from "../formatters";
-import { asTaxCopy } from "./validate";
+import { PROVINCE_LABELS, type Province } from "../types/database";
+import { asTaxCopy, type TaxCopy } from "./validate";
 
 /** A bracket rate as CRA prints it: "14%", "20.5%". */
 export function fmtBracketRate(rate: number): string {
@@ -123,3 +129,47 @@ export const SELF_EMPLOYED_CPP = {
     "A Quebec resident contributes to the Quebec Pension Plan (QPP) instead, at Quebec's own rates.",
   ),
 } as const;
+
+/** CRA's pages the 2027 figures were read from (2026-12-30). */
+export const CRA_2027_TABLES_URL =
+  "https://www.canada.ca/en/revenue-agency/services/forms-publications/payroll/t4032-payroll-deductions-tables/t4032nb-jan/t4032nb-january-general-information.html";
+
+/**
+ * What a screen prints under an estimate for income of `year`, when the year's
+ * figures carry a caveat; null when they don't (2026 and earlier).
+ */
+export function taxYearFiguresNote(year: number, province: Province): TaxCopy | null {
+  if (year <= FIRST_TABLE_YEAR) return null;
+  const used = taxTables(year).year;
+  const parts = [
+    year > LATEST_TABLE_YEAR
+      ? `Agent Runway doesn't hold CRA's ${year} figures yet, so this estimate uses the ${used} ones.`
+      : `The ${used} federal and CPP figures are from CRA's January ${used} payroll tables.`,
+  ];
+  if (used === 2027) {
+    parts.push("CRA notes that some of the proposed changes in those tables were not law when it published them.");
+  }
+  if (!hasProvincialTableFor(province, used)) {
+    parts.push(`The ${PROVINCE_LABELS[province]} brackets have not been updated for ${used}.`);
+  }
+  return asTaxCopy(parts.join(" "));
+}
+
+/** One year's figures in a line each, for Flight Crew: read from the engine. */
+export function taxYearFiguresSummary(year: number, province: Province): TaxCopy {
+  const t = taxTables(year);
+  const span = (brackets: [number, number][]) => brackets
+    .map(([limit, rate], i) => {
+      const from = fmtCurrency(i === 0 ? 0 : brackets[i - 1][0]);
+      return Number.isFinite(limit) ? `${from} to ${fmtCurrency(limit)} at ${fmtBracketRate(rate)}` : `over ${from} at ${fmtBracketRate(rate)}`;
+    })
+    .join("; ");
+  const p = provincialInfo(province, t.year);
+  return asTaxCopy(
+    `${t.year} federal: ${span(t.federalBrackets)}; basic personal amount ${fmtCurrency(t.federalBpa)}. ` +
+    `${t.year} CPP, self-employed: ${fmtContributionRate(t.cpp1SelfRate)} from ${fmtCurrency(t.cppBasicExemption)} to ${fmtCurrency(t.cppYmpe)}, ${fmtContributionRate(t.cpp2SelfRate)} (CPP2) from there to ${fmtCurrency(t.cppYampe)}.` +
+    (hasProvincialTableFor(province, t.year)
+      ? ` ${PROVINCE_LABELS[province]}: ${span(p.brackets)}; basic personal amount ${fmtCurrency(p.basicPersonalAmount)}.`
+      : ""),
+  );
+}

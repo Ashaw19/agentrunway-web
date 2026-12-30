@@ -142,7 +142,7 @@ function dashboard(s: UserSettings, rows: Row[], carryOver: Row[] = []) {
     computePlanGross(s, projectedGCI, { dealCount: projectedDealCount, asOf: localISODate() }).grossAfterPlan -
     s.monthly_brokerage_fee * 12;
   const netForTax = Math.max(0, projectedNet - 0);
-  const taxResult = calculateTax(netForTax, s.province, Math.max(projectedDealCount, 1));
+  const taxResult = calculateTax(netForTax, s.province, Math.max(projectedDealCount, 1), now.getFullYear());
 
   const ytdHstCollected = computeHSTCollected({
     ytdGCI,
