@@ -7,7 +7,8 @@
 
 import { CHECK_INS_PER_DAY, CHECK_IN_EVERY_DAYS } from "@agent-runway/core/lib/personal-check-ins";
 import { EXPENSE_RATIO_BANDS, EXPENSE_RATIO_COPY } from "@agent-runway/core/engines/expense-ratio-bands";
-import { TAX_YEAR } from "@agent-runway/core/engines/canadian-tax-engine";
+import { taxYearFiguresNote, taxYearFiguresSummary } from "@agent-runway/core/tax-copy/engine-tables";
+import { FIRST_TABLE_YEAR, LATEST_TABLE_YEAR, TAX_YEAR } from "@agent-runway/core/engines/canadian-tax-engine";
 import { SCORE_VERSION, SURVIVAL_SCORE_STEPS, stateLabel } from "@agent-runway/core/engines/runway-score-engine";
 import { RISK_BAND_LADDER, RISK_BAND_LEVELS, RISK_LEVEL_LABEL } from "@agent-runway/core/engines/survival-engine";
 import { CRA_INSTALMENT_INTEREST_QUARTER, CRA_INSTALMENT_INTEREST_RATE } from "@agent-runway/core/engines/tax-optimization-engine";
@@ -198,7 +199,8 @@ Platform for Canadian real estate agents: income, expenses, pipeline, clients, t
 
 ### ${TAX_REFERENCE_HEADING}
 
-**Year:** These are the engine's only tables (${TAX_YEAR}). Every income tax and CPP estimate uses them, whichever year the income falls in. CRA publishes new figures for each year, so an estimate for another year's income can differ from that year's result.
+**Year:** The engine holds a table for each year from ${FIRST_TABLE_YEAR} to ${LATEST_TABLE_YEAR}, and an estimate uses the one for the year the income falls in (the current year on the dashboard, next year in the next-year plan, the year picked on the T2125 tab). A year outside that range uses the nearest table. The public estimator and articles are on ${TAX_YEAR}. The figures below are ${TAX_YEAR}'s.
+${taxYearFiguresSummary(LATEST_TABLE_YEAR, "newBrunswick")} ${taxYearFiguresNote(LATEST_TABLE_YEAR, "newBrunswick")} Of the provinces, New Brunswick is the one with a ${LATEST_TABLE_YEAR} table.
 
 **Federal:** $0-58,523@14%, $58,523-117,045@20.5%, $117,045-181,440@26%, $181,440-258,482@29%, $258,482+@33%. BPA $16,452 credit @14% = $2,303.28.
 

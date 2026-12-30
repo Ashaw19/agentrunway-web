@@ -104,6 +104,7 @@ import { Tailfin } from "@/components/icons/brand-icons";
 import Link from "next/link";
 import { fmtCurrency, fmtCompact, fmtPct } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
+import { taxYearFiguresNote } from "@agent-runway/core/tax-copy/engine-tables";
 import { CANONICAL_TAX_DISCLAIMER, CANONICAL_TAX_DISCLAIMER_SHORT } from "@/lib/flight-crew/constants";
 import type { MonthlyDataPoint } from "@/components/monthly-chart";
 import { computePlanGross, toPlanDeals } from "@/lib/engines/real-compensation-engine";
@@ -771,7 +772,7 @@ export function DashboardContent({
   // Net self-employment income = gross-of-brokerage minus all business expenses
   const netForTax = Math.max(0, projectedNet - annualExpenses);
   const taxResult = settings
-    ? calculateTax(netForTax, settings.province, Math.max(projectedDealCount, 1))
+    ? calculateTax(netForTax, settings.province, Math.max(projectedDealCount, 1), currentYear)
     : null;
   // The cash position below feeds the cash runway and the Runway Score, which
   // stay on closing dates, in lockstep with computeEffectiveCashForSurvival
@@ -779,7 +780,7 @@ export function DashboardContent({
   // projection. Equal to taxResult's for an accrual agent.
   const closingYearNetForTax = Math.max(0, computeProjectedNet(projectedGCI, settings, projectedDealCount) - annualExpenses);
   const closingYearTaxBurden = settings
-    ? calculateTax(closingYearNetForTax, settings.province, Math.max(projectedDealCount, 1)).totalBurden
+    ? calculateTax(closingYearNetForTax, settings.province, Math.max(projectedDealCount, 1), currentYear).totalBurden
     : 0;
 
   // ── Cash Position (implied from YTD data) ─────────────────────────────
@@ -977,7 +978,7 @@ export function DashboardContent({
   // ── Value-add metrics ─────────────────────────────────────────────────────
   // Marginal tax rate (combined federal + provincial at projected income level)
   const marginalTaxRate = settings
-    ? marginalRate(netForTax, settings.province)
+    ? marginalRate(netForTax, settings.province, currentYear)
     : 0;
 
   // After-tax take-home per projected deal
@@ -992,7 +993,7 @@ export function DashboardContent({
     if (!settings || annualExpenses <= 0) return 0;
     let guess = annualExpenses * 1.5;
     for (let i = 0; i < 15; i++) {
-      const tax = calculateTax(guess, settings.province, 12).totalBurden;
+      const tax = calculateTax(guess, settings.province, 12, currentYear).totalBurden;
       const next = annualExpenses + tax;
       if (Math.abs(next - guess) < 50) { guess = next; break; }
       guess = next;
@@ -1009,6 +1010,7 @@ export function DashboardContent({
           compensationMethod:
             (settings.compensation_method as "salary" | "dividends" | "mixed") ?? "salary",
           dealCount: Math.max(projectedDealCount, 1),
+          taxYear: currentYear,
         })
       : null;
 
@@ -2315,6 +2317,7 @@ export function DashboardContent({
               </div>
               <p className="mt-3 text-[10px] text-amber-700/70 leading-relaxed">
                 {CANONICAL_TAX_DISCLAIMER_SHORT}
+                {" "}{taxYearFiguresNote(currentYear, settings!.province)}
               </p>
             </CardContent>
           </Card>

@@ -95,11 +95,10 @@ export function computeClientValuations(
   }
 
   // Tax efficiency is the same for all clients (same marginal bracket)
-  const margRate = netIncome > 0 ? marginalRate(netIncome, province) : 0;
-  const taxEffCents = Math.round((1 - margRate) * 100);
-
   const now = new Date();
   const currentYear = now.getFullYear();
+  const margRate = netIncome > 0 ? marginalRate(netIncome, province, currentYear) : 0;
+  const taxEffCents = Math.round((1 - margRate) * 100);
 
   // Compute raw valuations
   const raw = clients.map((c) => {

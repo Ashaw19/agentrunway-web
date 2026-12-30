@@ -589,9 +589,11 @@ function diagTax(ctx: DiagContext): string {
     netSEIncome,
     (s.province ?? "ontario") as Province,
     projDeals,
+    ctx.today.getFullYear(),
   );
 
   return `[TAX DIAGNOSTIC]
+Tax Tables Year: ${taxResult.taxYear}
 Province: ${s.province}
 Business Structure: ${s.business_structure ?? "sole_prop"}
 GST/HST Registered: ${(s.gst_hst_registered ?? false) ? "Yes" : "No"}

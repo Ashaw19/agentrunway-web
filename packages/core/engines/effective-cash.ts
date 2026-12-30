@@ -263,6 +263,7 @@ export function computeEffectiveCashForSurvival(
       compensationMethod:
         (settings.compensation_method as "salary" | "dividends" | "mixed") ?? "salary",
       dealCount: Math.max(projectedDealCount, 1),
+      taxYear: now.getFullYear(),
     });
     annualTaxBurden = corpResult.totalCombinedTax;
   } else {
@@ -270,6 +271,7 @@ export function computeEffectiveCashForSurvival(
       netForTax,
       settings.province,
       Math.max(projectedDealCount, 1),
+      now.getFullYear(),
     );
     annualTaxBurden = taxResult.totalBurden;
   }

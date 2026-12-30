@@ -629,7 +629,7 @@ export function computeT2125(input: T2125Input): T2125Result {
 
   // ── 6. Tax engine (on net income after T2125 deductions) ──────────────────
   const dealCount = incomeDeals.length;
-  const taxResult = calculateTax(line8270_netBusinessIncome, settings.province, Math.max(dealCount, 1));
+  const taxResult = calculateTax(line8270_netBusinessIncome, settings.province, Math.max(dealCount, 1), taxYear);
 
   const cppContribution = taxResult.cpp1Contribution + taxResult.cpp2Contribution;
   const cppDeductible = taxResult.cpp1Contribution * 0.5 + taxResult.cpp2Contribution;

@@ -223,7 +223,7 @@ describe("Overhead's net income for tax is the dashboard's", () => {
     expect(overhead).toContain("const { grossAfterPlan } = computePlanGross(settings, taxProjectedGCI, {");
     expect(overhead).toContain("return grossAfterPlan - brokerageFeeAnnual;");
     expect(overhead).toContain(NET_FOR_TAX);
-    expect(overhead).toContain("calculateTax(netForTax, settings.province, Math.max(projectedDealCount, 1))");
+    expect(overhead).toContain("calculateTax(netForTax, settings.province, Math.max(projectedDealCount, 1), _currentYear)");
   });
 
   it("the old lookup at GCI is gone", () => {
@@ -343,7 +343,7 @@ describe("the Savings Impact bar", () => {
 
   it("Overhead hands the bar deductionTaxRate at netForTax, and the bar prices the year's expenses with it", () => {
     const overhead = source(OVERHEAD);
-    expect(overhead).toContain("deductionRate={settings ? deductionTaxRate(netForTax, settings.province) : 0}");
+    expect(overhead).toContain("deductionRate={settings ? deductionTaxRate(netForTax, settings.province, _currentYear) : 0}");
     expect(overhead).toContain("const captured = annualExpenses * deductionRate;");
     expect(overhead).toContain("title={alreadyCapturingNote(captured, annualExpenses, deductionRate)}");
     expect(overhead).not.toMatch(/annualExpenses \* marginalTaxRate/);

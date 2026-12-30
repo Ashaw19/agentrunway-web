@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { CalendarRange, Target, Layers, Wallet, Loader2 } from "lucide-react";
 import { fmtCurrency } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
+import { taxYearFiguresNote } from "@agent-runway/core/tax-copy/engine-tables";
 import { CANONICAL_TAX_DISCLAIMER_SHORT } from "@/lib/flight-crew/constants";
 import {
   pipelineLinedUpForYear,
@@ -303,7 +304,9 @@ export function NextYearPlan({
               start date. Monthly figures on expense items count for 12 months. One-time receipts are not carried
               into {year}.
             </p>
-            <p className="mt-1.5 text-[11px] text-slate-400">{CANONICAL_TAX_DISCLAIMER_SHORT}</p>
+            <p className="mt-1.5 text-[11px] text-slate-400">
+              {CANONICAL_TAX_DISCLAIMER_SHORT} {taxYearFiguresNote(year, settings.province)}
+            </p>
           </CardContent>
         </Card>
       )}

@@ -1,13 +1,15 @@
 // CanadianTaxEngine — ported from Swift
 // Comprehensive Canadian self-employed income tax estimator.
 // Federal + all 13 provinces/territories, CPP/QPP, Ontario surtax, Quebec abatement.
-// Tax year: 2026 (primary source: CRA / canada.ca; verified 2026-06-26).
+// Tax years: 2026 (CRA / canada.ca; verified 2026-06-26) and 2027 (CRA's January
+// 2027 payroll tables, T4127 124th Ed. and T4032-NB; verified 2026-12-30).
 //
 // ESTIMATE ONLY — Not legal or tax advice.
 
 import type { Province } from "../types/database";
 
-// ⚠️  TAX_YEAR = 2026 — Update all FOUR tax files together:
+// ⚠️  A new year is a new entry in TAX_TABLES; the years before it stay, because
+// a return is filed the spring after its year. Update all FOUR tax files together:
 // - canadian-tax-engine.ts
 // - corporate-tax-engine.ts
 // - tax-optimization-engine.ts
@@ -38,40 +40,120 @@ export interface CanadianTaxResult {
 // ── Constants ───────────────────────────────────────────────────────────────
 
 /**
- * The tax year these tables are for. Every year label in copy prints this
- * (or `calculate(...).taxYear`), so a label cannot name a year the engine is
- * not on: apps/web/lib/__tests__/tax-year-label-copy.test.ts.
+ * The year the estimate is on when no year is passed: the public pages,
+ * articles and estimator, which print it beside every figure
+ * (apps/web/lib/__tests__/tax-year-label-copy.test.ts).
+ *
+ * The app's own estimates pass the year the income falls in
+ * (apps/web/lib/__tests__/tax-year-callers.test.ts holds every caller to it).
  */
 export const TAX_YEAR = 2026;
 
-// Federal 2026 (CRA, verified 2026-06-26). First-bracket rate is a flat 14%
-// (the 2025 mid-year 15%→14% cut is fully in effect; no more blended 14.5%).
-// Source: canada.ca/en/revenue-agency/services/tax/individuals/frequently-asked-questions-individuals/canadian-income-tax-rates-individuals-current-previous-years/current-year.html
-export const FEDERAL_BPA = 16_452;     // 2026 federal BPA max (NI ≤ $181,440); TD1 2026 + T4127 122nd Ed.
-export const FEDERAL_BPA_RATE = 0.14;  // 2026 first-bracket / BPA credit rate
+/** One year's federal and CPP figures. The provincial ones are in {@link provincialInfo}. */
+export interface TaxTables {
+  year: number;
+  /** Federal basic personal amount, at its maximum. */
+  federalBpa: number;
+  /** First-bracket rate, which is also the credit rate. */
+  federalBpaRate: number;
+  federalBrackets: [number, number][];
+  cppBasicExemption: number;
+  /** Year's Maximum Pensionable Earnings (first ceiling). */
+  cppYmpe: number;
+  /** Year's Additional Maximum Pensionable Earnings (second ceiling). */
+  cppYampe: number;
+  /** Self-employed rates: the employee and employer halves together. */
+  cpp1SelfRate: number;
+  cpp2SelfRate: number;
+  qpp1SelfRate: number;
+  qpp2SelfRate: number;
+}
 
-export const FEDERAL_BRACKETS: [number, number][] = [
-  [58_523,  0.14],  // 2026
-  [117_045, 0.205],
-  [181_440, 0.260],
-  [258_482, 0.290],
-  [Infinity, 0.330],
+const TAX_TABLES: readonly TaxTables[] = [
+  {
+    // Federal 2026 (CRA, verified 2026-06-26). First-bracket rate is a flat 14%
+    // (the 2025 mid-year 15%→14% cut is fully in effect; no more blended 14.5%).
+    // Source: canada.ca/en/revenue-agency/services/tax/individuals/frequently-asked-questions-individuals/canadian-income-tax-rates-individuals-current-previous-years/current-year.html
+    // CPP: canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/payroll-deductions-contributions/canada-pension-plan-cpp/cpp-contribution-rates-maximums-exemptions.html
+    // CPP2: canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/calculating-deductions/making-deductions/second-additional-cpp-contribution-rates-maximums.html
+    // CPP pages re-read 2026-10-13: 2026 rows unchanged.
+    year: 2026,
+    federalBpa: 16_452, // NI ≤ $181,440; TD1 2026 + T4127 122nd Ed.
+    federalBpaRate: 0.14,
+    federalBrackets: [
+      [58_523,  0.14],
+      [117_045, 0.205],
+      [181_440, 0.260],
+      [258_482, 0.290],
+      [Infinity, 0.330],
+    ],
+    cppBasicExemption: 3_500,
+    cppYmpe: 74_600,
+    cppYampe: 85_000,
+    cpp1SelfRate: 0.0595 * 2, // 11.90%
+    cpp2SelfRate: 0.04   * 2, //  8.00%
+    qpp1SelfRate: 0.064  * 2, // 12.80%
+    qpp2SelfRate: 0.04   * 2, //  8.00%
+  },
+  {
+    // 2027 (CRA, verified 2026-12-30): T4127 124th Edition, Table 8.1, and
+    // T4032-NB effective January 1, 2027. Base CPP goes from 4.95% to 4.75%
+    // each side, so the rate with the first additional 1% is 5.75%.
+    // Source: canada.ca/en/revenue-agency/services/forms-publications/payroll/t4127-payroll-deductions-formulas/t4127-jan/t4127-jan-payroll-deductions-formulas-computer-programs.html
+    // Source: canada.ca/en/revenue-agency/services/forms-publications/payroll/t4032-payroll-deductions-tables/t4032nb-jan/t4032nb-january-general-information.html
+    year: 2027,
+    federalBpa: 16_879,
+    federalBpaRate: 0.14,
+    federalBrackets: [
+      [60_044,  0.14],
+      [120_088, 0.205],
+      [186_157, 0.260],
+      [265_203, 0.290],
+      [Infinity, 0.330],
+    ],
+    cppBasicExemption: 3_500,
+    cppYmpe: 76_700,
+    cppYampe: 87_400,
+    cpp1SelfRate: 0.0575 * 2, // 11.50%
+    cpp2SelfRate: 0.04   * 2, //  8.00%
+    // QPP: the 2026 rates, not checked for 2027 (Quebec is not offered).
+    qpp1SelfRate: 0.064  * 2,
+    qpp2SelfRate: 0.04   * 2,
+  },
 ];
 
-// CPP/QPP 2026 (CRA, verified 2026-06-26)
-// Source: canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/payroll-deductions-contributions/canada-pension-plan-cpp/cpp-contribution-rates-maximums-exemptions.html
-// CPP2: canada.ca/en/revenue-agency/services/tax/businesses/topics/payroll/calculating-deductions/making-deductions/second-additional-cpp-contribution-rates-maximums.html
-// Both pages re-read 2026-10-13: 2026 rows unchanged.
-// Exported so copy prints these figures instead of retyping them (tax-copy/engine-tables.ts).
-export const CPP_BASIC_EXEMPTION = 3_500;
-export const CPP_YMPE  = 74_600; // 2026 Year's Maximum Pensionable Earnings (first ceiling)
-export const CPP_YAMPE = 85_000; // 2026 Year's Additional Maximum Pensionable Earnings (second ceiling)
+/** The first and last years there are tables for. */
+export const FIRST_TABLE_YEAR = TAX_TABLES[0].year;
+export const LATEST_TABLE_YEAR = TAX_TABLES[TAX_TABLES.length - 1].year;
 
-// Self-employed rates (employee + employer combined)
-export const CPP1_SELF_RATE = 0.0595 * 2; // 11.90%
-export const CPP2_SELF_RATE = 0.04   * 2; //  8.00%
-export const QPP1_SELF_RATE = 0.064  * 2; // 12.80%
-export const QPP2_SELF_RATE = 0.04   * 2; //  8.00%
+/**
+ * The tables for a year. A year before the first or after the last uses the
+ * nearest one, and `year` on the result (and `calculate(...).taxYear`) says
+ * which, so a label never names a year whose figures weren't used.
+ */
+export function taxTables(year: number): TaxTables {
+  const y = Math.min(Math.max(year, FIRST_TABLE_YEAR), LATEST_TABLE_YEAR);
+  return TAX_TABLES.find((t) => t.year === y) ?? TAX_TABLES[TAX_TABLES.length - 1];
+}
+
+/** The {@link provincialInfo} tables that are kept per year. The others hold one set. */
+export function hasProvincialTableFor(province: Province, year: number): boolean {
+  return year <= FIRST_TABLE_YEAR || province === "newBrunswick";
+}
+
+// `TAX_YEAR`'s figures, so copy prints them instead of retyping them
+// (tax-copy/engine-tables.ts).
+const DEFAULT_TABLES = taxTables(TAX_YEAR);
+export const FEDERAL_BPA = DEFAULT_TABLES.federalBpa;
+export const FEDERAL_BPA_RATE = DEFAULT_TABLES.federalBpaRate;
+export const FEDERAL_BRACKETS = DEFAULT_TABLES.federalBrackets;
+export const CPP_BASIC_EXEMPTION = DEFAULT_TABLES.cppBasicExemption;
+export const CPP_YMPE = DEFAULT_TABLES.cppYmpe;
+export const CPP_YAMPE = DEFAULT_TABLES.cppYampe;
+export const CPP1_SELF_RATE = DEFAULT_TABLES.cpp1SelfRate;
+export const CPP2_SELF_RATE = DEFAULT_TABLES.cpp2SelfRate;
+export const QPP1_SELF_RATE = DEFAULT_TABLES.qpp1SelfRate;
+export const QPP2_SELF_RATE = DEFAULT_TABLES.qpp2SelfRate;
 
 // ── Main calculation ────────────────────────────────────────────────────────
 
@@ -79,11 +161,14 @@ export function calculate(
   netIncome: number,
   province: Province,
   dealCount: number,
+  /** The year the income falls in. */
+  year: number = TAX_YEAR,
 ): CanadianTaxResult {
-  if (netIncome <= 0) return zeroResult(province, dealCount);
+  const tables = taxTables(year);
+  if (netIncome <= 0) return zeroResult(province, dealCount, tables.year);
 
   // Step 1: CPP/QPP contributions
-  const { cpp1, cpp2 } = cppContributions(netIncome, province);
+  const { cpp1, cpp2 } = cppContributions(netIncome, province, tables);
   const totalCPP = cpp1 + cpp2;
 
   // Self-employed deduction:
@@ -93,14 +178,14 @@ export function calculate(
 
   // Step 2: Federal income tax
   const fedTaxable = Math.max(0, netIncome - cppDeduction);
-  let fedTax = bracketTax(fedTaxable, FEDERAL_BRACKETS);
+  let fedTax = bracketTax(fedTaxable, tables.federalBrackets);
 
   // Federal BPA non-refundable credit
-  fedTax = Math.max(0, fedTax - FEDERAL_BPA * FEDERAL_BPA_RATE);
+  fedTax = Math.max(0, fedTax - tables.federalBpa * tables.federalBpaRate);
 
   // CPP employee-portion credit (14.5% of employee-half CPP1 only; CPP2 is a deduction)
   const cppEmployeeHalf = cpp1 * 0.5;
-  const cppFedCredit = cppEmployeeHalf * FEDERAL_BPA_RATE;
+  const cppFedCredit = cppEmployeeHalf * tables.federalBpaRate;
   fedTax = Math.max(0, fedTax - cppFedCredit);
 
   // Quebec Abatement: 16.5% off federal tax
@@ -108,7 +193,7 @@ export function calculate(
 
   // Step 3: Provincial income tax (includes provincial CPP credit)
   const provTaxable = fedTaxable;
-  const provTax = provincialTax(provTaxable, province, cppEmployeeHalf);
+  const provTax = provincialTax(provTaxable, province, cppEmployeeHalf, tables.year);
 
   const totalTax = fedTax + provTax;
   const totalBurden = totalTax + totalCPP;
@@ -128,7 +213,7 @@ export function calculate(
     perDealSetAside: cents(dealCount > 0 ? totalBurden / dealCount : 0),
     projectedDealCount: dealCount,
     provinceName: province,
-    taxYear: TAX_YEAR,
+    taxYear: tables.year,
   };
 }
 
@@ -137,20 +222,21 @@ export function calculate(
 function cppContributions(
   netIncome: number,
   province: Province,
+  tables: TaxTables,
 ): { cpp1: number; cpp2: number } {
   const isQuebec = province === "quebec";
-  const rate1 = isQuebec ? QPP1_SELF_RATE : CPP1_SELF_RATE;
-  const rate2 = isQuebec ? QPP2_SELF_RATE : CPP2_SELF_RATE;
+  const rate1 = isQuebec ? tables.qpp1SelfRate : tables.cpp1SelfRate;
+  const rate2 = isQuebec ? tables.qpp2SelfRate : tables.cpp2SelfRate;
 
   // CPP1/QPP1: on earnings from $3,500 up to YMPE
   const cpp1Earnings = Math.max(
     0,
-    Math.min(netIncome, CPP_YMPE) - CPP_BASIC_EXEMPTION,
+    Math.min(netIncome, tables.cppYmpe) - tables.cppBasicExemption,
   );
   const cpp1 = cpp1Earnings * rate1;
 
   // CPP2/QPP2: on earnings above YMPE up to YAMPE
-  const cpp2Earnings = Math.max(0, Math.min(netIncome, CPP_YAMPE) - CPP_YMPE);
+  const cpp2Earnings = Math.max(0, Math.min(netIncome, tables.cppYampe) - tables.cppYmpe);
   const cpp2 = cpp2Earnings * rate2;
 
   return { cpp1, cpp2 };
@@ -158,8 +244,8 @@ function cppContributions(
 
 // ── Provincial tax dispatcher ───────────────────────────────────────────────
 
-function provincialTax(income: number, province: Province, cppEmployeeHalf: number = 0): number {
-  const info = provincialInfo(province);
+function provincialTax(income: number, province: Province, cppEmployeeHalf: number, year: number): number {
+  const info = provincialInfo(province, year);
   let tax = bracketTax(income, info.brackets);
 
   // Provincial BPA credit
@@ -214,7 +300,7 @@ interface ProvincialInfo {
   brackets: [number, number][];
 }
 
-export function provincialInfo(province: Province): ProvincialInfo {
+export function provincialInfo(province: Province, year: number = TAX_YEAR): ProvincialInfo {
   switch (province) {
     case "alberta":
       // 2025: New 8% first bracket introduced; BPA raised to $22,323
@@ -248,6 +334,18 @@ export function provincialInfo(province: Province): ProvincialInfo {
         brackets: [[47_000, 0.108], [100_000, 0.1275], [Infinity, 0.174]],
       };
     case "newBrunswick":
+      // NB 2027 (CRA T4032-NB Jan 2027 and T4127 124th Ed., verified 2026-12-30).
+      if (taxTables(year).year >= 2027) {
+        return {
+          basicPersonalAmount: 14_019, lowestRate: 0.094,
+          brackets: [
+            [53_693,  0.094],
+            [107_388, 0.14],
+            [198_902, 0.16],
+            [Infinity, 0.195],
+          ],
+        };
+      }
       // NB 2026 (CRA T4032-NB Jan 2026, verified 2026-06-26). BPA $13,664.
       // Source: canada.ca/en/revenue-agency/services/forms-publications/payroll/t4032-payroll-deductions-tables/t4032nb-jan/t4032nb-january-general-information.html
       return {
@@ -408,9 +506,9 @@ export function bracketBreakdown(
 // ── Marginal Rate Helper ────────────────────────────────────────────────────
 
 /** Combined marginal rate (federal + provincial) at a given income level. */
-export function marginalRate(income: number, province: Province): number {
-  const info = provincialInfo(province);
-  const fedMarginal = marginalBracketRate(income, FEDERAL_BRACKETS);
+export function marginalRate(income: number, province: Province, year: number = TAX_YEAR): number {
+  const info = provincialInfo(province, year);
+  const fedMarginal = marginalBracketRate(income, taxTables(year).federalBrackets);
   const provMarginal = marginalBracketRate(income, info.brackets);
   const adjFedMarginal =
     province === "quebec" ? fedMarginal * (1.0 - 0.165) : fedMarginal;
@@ -429,12 +527,12 @@ function marginalBracketRate(
 
 // ── Zero result helper ──────────────────────────────────────────────────────
 
-function zeroResult(province: Province, dealCount: number): CanadianTaxResult {
+function zeroResult(province: Province, dealCount: number, taxYear: number): CanadianTaxResult {
   return {
     grossIncome: 0, cpp1Contribution: 0, cpp2Contribution: 0, totalCPP: 0,
     federalTax: 0, provincialTax: 0, totalTax: 0, totalBurden: 0,
     effectiveRate: 0, quarterlyEstimate: 0, perDealSetAside: 0,
-    projectedDealCount: dealCount, provinceName: province, taxYear: TAX_YEAR,
+    projectedDealCount: dealCount, provinceName: province, taxYear,
   };
 }
 

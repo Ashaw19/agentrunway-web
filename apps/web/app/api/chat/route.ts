@@ -58,6 +58,7 @@ import {
   expenseRatioBand,
   expenseRatioBandRange,
 } from "@agent-runway/core/engines/expense-ratio-bands";
+import { taxYearFiguresNote } from "@agent-runway/core/tax-copy/engine-tables";
 import { calculate as calculateTax, type CanadianTaxResult, gstHstRate, gstHstLabel } from "@agent-runway/core/engines/canadian-tax-engine";
 import { computeHSTCollected } from "@agent-runway/core/engines/hst-engine";
 import { statementHstShare } from "@agent-runway/core/engines/commission-hst-engine";
@@ -641,6 +642,7 @@ export async function POST(req: NextRequest) {
           projectedNetIncome,
           (settings.province ?? "ontario") as Province,
           projDeals,
+          currentYear,
         );
         // The cash position below feeds Survival and the Runway Score, which
         // stay on closing dates: its tax to date is the estimate on the
@@ -659,6 +661,7 @@ export async function POST(req: NextRequest) {
               }),
               (settings.province ?? "ontario") as Province,
               projDeals,
+              currentYear,
             ).totalBurden;
 
         // 3. Cash Position Engine — implied business cash from YTD activity.
@@ -879,6 +882,7 @@ export async function POST(req: NextRequest) {
             ? `  - Projected GCI as tax-year income: ${fmtCurrency(taxProjGCI)} (projected GCI ${fmtCurrency(projGCI)} ${taxGCIAdjustment > 0 ? "+" : "-"} ${fmtCurrency(Math.abs(taxGCIAdjustment))} of commissions paid in a different year from closing). The tax figures below are on it; production figures (YTD GCI, deals, pace, Runway Score) stay on closing dates.`
             : null,
           `  - Projected Net Self-Employment Income: ${fmtCurrency(projectedNetIncome)}`,
+          `  - Tax tables used: ${taxResult.taxYear}. ${taxYearFiguresNote(currentYear, (settings.province ?? "ontario") as Province) ?? ""}`.trimEnd(),
           `  - Effective Rate: ${(taxResult.effectiveRate * 100).toFixed(1)}%`,
           `  - Total Tax + CPP Burden: ${fmtCurrency(taxResult.totalBurden)}`,
           projDeals > 0 ? `  - Per-Deal Tax Portion (estimate): ${fmtCurrency(taxResult.perDealSetAside)}` : null,

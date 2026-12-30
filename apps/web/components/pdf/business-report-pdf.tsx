@@ -1230,6 +1230,8 @@ export interface BusinessReportPDFProps {
   // Tax
   projectedNet: number;
   taxResult: TaxSummaryForPDF;
+  /** `taxYearFiguresNote(year, province)`: the caveat on the year's figures, when there is one. */
+  taxFiguresNote?: string | null;
   gstHstCollectedYTD: number;
   /** Deals whose HST is their commission statement's figure (for the note). */
   gstHstStatementDeals?: number;
@@ -1306,6 +1308,7 @@ export function BusinessReportPDF({
   afterTaxNet,
   projectedNet,
   taxResult,
+  taxFiguresNote,
   gstHstCollectedYTD,
   gstHstStatementDeals = 0,
   gstHstLabel,
@@ -1534,6 +1537,7 @@ export function BusinessReportPDF({
           {/* Tax summary */}
           <View style={s.col}>
             <Text style={s.sectionTitle}>Tax Estimate — {taxResult.taxYear}</Text>
+            {taxFiguresNote ? <Text style={[s.taxTileSub, { marginBottom: 6 }]}>{taxFiguresNote}</Text> : null}
             <View style={s.plCard}>
               <View style={s.plCardHeader}>
                 <Text style={s.plCardHeaderText}>Projected Annual Tax Burden</Text>

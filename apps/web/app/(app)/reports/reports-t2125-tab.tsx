@@ -30,7 +30,8 @@ import {
   type VehicleBusinessUse,
 } from "@agent-runway/core/engines/vehicle-logbook-engine";
 import { CCA_FIRST_YEAR_RULE, VEHICLE_BUSINESS_PART_RULE, VEHICLE_FULL_DEDUCTION_RULE, ccaFirstYearNote } from "@agent-runway/core/tax-copy";
-import { TAX_YEAR } from "@agent-runway/core/engines/canadian-tax-engine";
+import { taxTables } from "@agent-runway/core/engines/canadian-tax-engine";
+import { taxYearFiguresNote } from "@agent-runway/core/tax-copy/engine-tables";
 import { earlierYearT2125Notes } from "@/lib/t2125-tax-year";
 import type { YearMileageTotals } from "@/lib/vehicle-logbook/load";
 import { toast } from "sonner";
@@ -226,7 +227,12 @@ export function ReportsT2125Tab({
     });
   }, [localSettings, transactions, expenses, homeOfficeCosts, ccaAssets, taxYear, otherIncome, vehicleUse.pct, currentYear]);
   // An earlier tax year: what it is built from and leaves out (the PDF prints the same list).
-  const yearNotes = earlierYearT2125Notes(taxYear, currentYear, TAX_YEAR);
+  // Then the caveat on the year's own figures, when it has one.
+  const figuresNote = settings ? taxYearFiguresNote(taxYear, settings.province) : null;
+  const yearNotes = [
+    ...earlierYearT2125Notes(taxYear, currentYear, taxTables(taxYear).year),
+    ...(figuresNote ? [figuresNote] : []),
+  ];
 
   // Line 9270 also carries expenses whose key has no line of its own (a
   // custom item, or no category at all). Shown so the amount isn't a

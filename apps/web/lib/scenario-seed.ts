@@ -315,6 +315,7 @@ export function computeScenarioResult(
       province,
       compensationMethod,
       dealCount: dealCount > 0 ? dealCount : 1,
+      taxYear: now.getFullYear(),
     });
     taxOwed = corpResult.totalCombinedTax;
     netIncome = corpResult.netPersonalIncome;
@@ -322,7 +323,7 @@ export function computeScenarioResult(
     quarterlyInstalment = taxOwed / 4;
     perDealSetAside = dealCount > 0 ? taxOwed / dealCount : taxOwed;
   } else {
-    const taxResult = calculateTax(netForTax, province, dealCount > 0 ? dealCount : 1);
+    const taxResult = calculateTax(netForTax, province, dealCount > 0 ? dealCount : 1, now.getFullYear());
     taxOwed = taxResult.totalBurden;
     netIncome = netForTax - taxOwed;
     effectiveRate = taxResult.effectiveRate;

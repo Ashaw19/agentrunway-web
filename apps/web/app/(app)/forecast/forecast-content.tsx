@@ -14,6 +14,7 @@ import { ExplainButton } from "@/components/explain-button";
 import { GuideLink } from "@/components/guide-link";
 import { Separator } from "@/components/ui/separator";
 import { fmtCurrency, fmtCompact, fmtPct } from "@/lib/formatters";
+import { taxYearFiguresNote } from "@agent-runway/core/tax-copy/engine-tables";
 import { CANONICAL_TAX_DISCLAIMER_SHORT } from "@/lib/flight-crew/constants";
 import { GST_HST_TRUST_RULE, INCOME_REPORTING_METHOD_SETTING } from "@agent-runway/core/tax-copy";
 import { incomeReportingMethod, taxYearGCIAdjustment, taxYearProjectedGCI } from "@agent-runway/core/engines/tax-year";
@@ -228,8 +229,8 @@ export function ForecastContent({
 
   // ── Tax estimate ──────────────────────────────────────────────────────
   const netForTax = Math.max(0, projectedNet - annualExpenses);
-  const taxResult = calculateTax(netForTax, settings.province, Math.max(projectedDeals, 1));
-  const marginalTaxRate = marginalRate(netForTax, settings.province);
+  const taxResult = calculateTax(netForTax, settings.province, Math.max(projectedDeals, 1), currentYear);
+  const marginalTaxRate = marginalRate(netForTax, settings.province, currentYear);
 
   // ── Corporate tax estimate (incorporated users only) ──────────────────
   const corpTaxResult = settings.is_incorporated
@@ -239,6 +240,7 @@ export function ForecastContent({
         compensationMethod:
           (settings.compensation_method as "salary" | "dividends" | "mixed") ?? "salary",
         dealCount: Math.max(projectedDeals, 1),
+        taxYear: currentYear,
       })
     : null;
 
@@ -794,6 +796,7 @@ export function ForecastContent({
             )}
             <p className="mt-3 text-[10px] text-muted-foreground/70 leading-relaxed">
               {CANONICAL_TAX_DISCLAIMER_SHORT}
+              {" "}{taxYearFiguresNote(currentYear, settings.province)}
             </p>
           </CardContent>
         </Card>

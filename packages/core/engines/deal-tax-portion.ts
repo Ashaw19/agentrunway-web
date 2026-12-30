@@ -215,7 +215,7 @@ export function yearTaxEstimate(inputs: YearTaxEstimateInputs): YearTaxEstimate 
     projectedDealCount,
     now,
   });
-  const tax = calculate(netForTax, settings.province, Math.max(projectedDealCount, 1));
+  const tax = calculate(netForTax, settings.province, Math.max(projectedDealCount, 1), now.getFullYear());
 
   return { fraction, projectedGCI, taxYearProjectedGCI: taxGCI, projectedDealCount, netForTax, tax };
 }
