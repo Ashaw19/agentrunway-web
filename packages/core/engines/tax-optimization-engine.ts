@@ -37,8 +37,15 @@ import {
 
 /** RRSP dollar limit by year (CRA; 2026 verified 2026-06-26, 2027 on 2026-12-03).
  *  Source: canada.ca/en/revenue-agency/services/tax/registered-plans-administrators/pspa/mp-rrsp-dpsp-tfsa-limits-ympe.html */
-const RRSP_DOLLAR_LIMITS: Record<number, number> = { 2026: 33_810, 2027: 35_390 };
+export const RRSP_DOLLAR_LIMITS: Record<number, number> = { 2026: 33_810, 2027: 35_390 };
 const RRSP_CONTRIBUTION_RATE = 0.18;
+
+/** "$33,810 (2026) or $35,390 (2027)", for Flight Crew's knowledge. */
+export function rrspDollarLimitsText(): string {
+  return Object.entries(RRSP_DOLLAR_LIMITS)
+    .map(([year, limit]) => `${fmtCurrency(limit)} (${year})`)
+    .join(" or ");
+}
 
 // CRA's per-km allowance rates (employer → employee) are NOT the T2125
 // deduction method: the T2125 uses the business part of actual vehicle

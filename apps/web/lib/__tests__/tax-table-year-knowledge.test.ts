@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { FIRST_TABLE_YEAR, LATEST_TABLE_YEAR } from "@agent-runway/core/engines/canadian-tax-engine";
+import { RRSP_DOLLAR_LIMITS } from "@agent-runway/core/engines/tax-optimization-engine";
 import { KNOWLEDGE_BASE } from "../knowledge-base";
 import { classifyTopic } from "../troubleshooting-classifier";
 import { getPlaybook } from "../troubleshooting-playbooks";
@@ -19,6 +20,15 @@ describe("which year the tax tables are for", () => {
 
   it("both carry New Brunswick's 2027 thresholds", () => {
     for (const text of [KNOWLEDGE_BASE, getPlaybook("tax")]) expect(text).toContain("$53,693");
+  });
+
+  it("both give the RRSP dollar limit for every year the engine holds", () => {
+    expect(Object.keys(RRSP_DOLLAR_LIMITS).map(Number)).toEqual([FIRST_TABLE_YEAR, LATEST_TABLE_YEAR]);
+    for (const text of [KNOWLEDGE_BASE, getPlaybook("tax")]) {
+      for (const [year, limit] of Object.entries(RRSP_DOLLAR_LIMITS)) {
+        expect(text).toContain(`$${limit.toLocaleString("en-CA")} (${year})`);
+      }
+    }
   });
 
   it.each(["what tax year is my estimate for", "is my tax estimate using next year's rates"])("%s", (message) => {
