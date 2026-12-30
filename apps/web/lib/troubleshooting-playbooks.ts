@@ -19,6 +19,7 @@ import { FIRST_TABLE_YEAR, LATEST_TABLE_YEAR, TAX_YEAR } from "@agent-runway/cor
 import { PAID_DATE_TRACKING_SINCE, RECEIVABLE_GRACE_DAYS } from "@agent-runway/core/engines/commission-receivables";
 import { ITC_DOCUMENT_SUPPLIER_THRESHOLD } from "@agent-runway/core/engines/gst34-prefiling-check";
 import { POST_CLOSE_OPPORTUNITY_CONFIGS } from "@agent-runway/core/engines/nurture-engine";
+import { rrspDollarLimitsText } from "@agent-runway/core/engines/tax-optimization-engine";
 import { TEAM_SHARING_DISCLOSURE } from "@agent-runway/core/types/organizations";
 import { DATE_REASON_DAYS, STALE_APPOINTMENT_DAYS } from "@agent-runway/core/lib/morning-briefing";
 import { HANDFUL_TARGET } from "@agent-runway/core/lib/next-up/rules";
@@ -307,7 +308,7 @@ Required when annual tax owing >$3,000 (>$1,800 in Quebec)
 - Compensation methods: Salary (generates RRSP room, CPP-deductible), Dividends (no RRSP room, no CPP), Mixed
 
 ### RRSP
-- Limit: 18% of prior year earned income, max $33,810 (2026)
+- Limit: 18% of prior year earned income, max ${rrspDollarLimitsText()}
 - Dividends do NOT generate RRSP room — only salary/self-employment income does
 - PREC/corp owners paying only dividends: $0 RRSP room
 
@@ -2430,6 +2431,12 @@ flow in the app today.
 - **Gmail, Google Calendar, Google Drive and custom SMTP are not
   connected.** Neutral present tense: "Agent Runway does not integrate with
   Gmail or Google accounts."
+
+- **Outlook calendar**: once a night Agent Runway copies the Outlook
+  calendar, 7 days back to 90 days ahead, into its own records. No screen
+  shows those events (they are only in the data export) and Flight Crew
+  can't read them, so for "what's on my calendar" point to Outlook. The copy never changes a client, a deal or a
+  potential deal. Until 2026-12-30 the copy failed every night.
 
 ### What the email assistant does (Outlook)
 - Reads new Inbox and Sent mail every 5 minutes (only mail received after
