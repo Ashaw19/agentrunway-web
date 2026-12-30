@@ -383,6 +383,8 @@ export async function getCalendarEvents(options: {
 export async function syncUserCalendar(userId: string): Promise<{
   synced: number;
   errors: number;
+  /** Google no longer accepts the saved sign-in; only reconnecting brings it back. */
+  disconnected?: boolean;
 }> {
   const admin = createAdminClient();
   let syncedCount  = 0;
@@ -440,7 +442,7 @@ export async function syncUserCalendar(userId: string): Promise<{
           const endAt   = ev.end.dateTime   ?? (ev.end.date   ? `${ev.end.date}T00:00:00Z`   : null);
           if (!startAt || !endAt) continue;
 
-          await admin
+          const { error: upsertError } = await admin
             .from("calendar_events")
             .upsert(
               {
@@ -460,6 +462,7 @@ export async function syncUserCalendar(userId: string): Promise<{
               },
               { onConflict: "user_id,google_event_id" }
             );
+          if (upsertError) throw new Error(`${upsertError.code} ${upsertError.message}`);
           syncedCount++;
         }
       } catch (evErr) {
@@ -542,6 +545,9 @@ export async function syncUserCalendar(userId: string): Promise<{
         .from("google_connections")
         .update({ calendar_sync_token: null })
         .eq("id", conn.id);
+    } else if (err instanceof Error && err.message.includes("invalid_grant")) {
+      console.warn(`[calendar-sync] User ${userId}: Google sign-in has ended, skipped until reconnected`);
+      return { synced: 0, errors: 0, disconnected: true };
     } else {
       console.error(`[calendar-sync] User ${userId} sync failed:`, err);
       errorCount++;

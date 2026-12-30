@@ -3,21 +3,24 @@
  *
  * Bidirectional calendar sync for both Google and Outlook.
  *
- * Called by Vercel Cron (see vercel.json) every 15 minutes.
+ * Called by Vercel Cron (see vercel.json) once a day.
  * Protected by CRON_SECRET — unauthorized requests are rejected.
  *
  * Flow:
  *   1. Verify CRON_SECRET header
  *   2. Find all google_connections with calendar_sync_enabled = true → sync
  *   3. Find all email_connections (microsoft) with calendar_sync_enabled = true → sync
- *   4. Return summary
+ *   4. Record the run: any failure is an "error" beat, so the daily routine
+ *      check emails about it. A Google sign-in that has ended is not a
+ *      failure of the run; it is counted as disconnected.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { writeHeartbeat } from "@/lib/cron/heartbeat";
 import { syncUserCalendar } from "@/lib/actions/calendar-actions";
-import { syncUserOutlookCalendar } from "@/lib/actions/outlook-calendar-actions";
+import { syncOutlookCalendar } from "@/lib/microsoft/calendar-sync";
+import type { MicrosoftConnection } from "@/lib/microsoft/token-manager";
 
 export const runtime = "nodejs";
 export const maxDuration = 300; // 5 min — enough for ~100 users
@@ -47,12 +50,18 @@ export async function GET(req: NextRequest) {
   // ── Outlook Calendar sync ─────────────────────────────────────────────────
   const { data: msConns, error: msError } = await admin
     .from("email_connections")
-    .select("user_id")
+    .select("user_id, id, access_token_enc, refresh_token_enc, expires_at")
     .eq("provider", "microsoft")
     .eq("calendar_sync_enabled", true);
 
   if (msError) {
     console.error("[calendar-sync cron] Failed to fetch Microsoft connections:", msError);
+  }
+
+  if (gError || msError) {
+    const why = [gError, msError].filter(Boolean).map((e) => e!.message).join("; ");
+    await writeHeartbeat("cron:calendar-sync", "error", `connections read failed: ${why}`, admin);
+    return NextResponse.json({ error: "Failed to read calendar connections" }, { status: 500 });
   }
 
   const allGoogle = googleConns ?? [];
@@ -65,6 +74,7 @@ export async function GET(req: NextRequest) {
 
   let totalSynced = 0;
   let totalErrors = 0;
+  let disconnected = 0;
 
   // ── Sync Google Calendar users (batches of 10) ────────────────────────────
   const BATCH = 10;
@@ -72,12 +82,16 @@ export async function GET(req: NextRequest) {
     const batch = allGoogle.slice(i, i + BATCH);
     const batchResults = await Promise.all(
       batch.map((c) =>
-        syncUserCalendar(c.user_id).then((r) => r).catch(() => ({ synced: 0, errors: 1 }))
+        syncUserCalendar(c.user_id).catch((err) => {
+          console.error("[calendar-sync cron] Google sync threw:", err instanceof Error ? err.message : err);
+          return { synced: 0, errors: 1, disconnected: false };
+        })
       )
     );
     for (const r of batchResults) {
       totalSynced += r.synced;
       totalErrors += r.errors;
+      if (r.disconnected) disconnected++;
     }
   }
 
@@ -86,7 +100,12 @@ export async function GET(req: NextRequest) {
     const batch = allMs.slice(i, i + BATCH);
     const batchResults = await Promise.all(
       batch.map((c) =>
-        syncUserOutlookCalendar(c.user_id).then((r) => r).catch(() => ({ synced: 0, errors: 1 }))
+        syncOutlookCalendar(admin, c.user_id, c as unknown as MicrosoftConnection)
+          .then((r) => ({ synced: r.pulled + r.pushed, errors: r.errors }))
+          .catch((err) => {
+            console.error("[calendar-sync cron] Outlook sync failed:", err instanceof Error ? err.message : err);
+            return { synced: 0, errors: 1 };
+          })
       )
     );
     for (const r of batchResults) {
@@ -99,12 +118,14 @@ export async function GET(req: NextRequest) {
     `[calendar-sync] Done. Google: ${allGoogle.length}, Outlook: ${allMs.length}, Synced: ${totalSynced}, Errors: ${totalErrors}`
   );
 
-  await writeHeartbeat("cron:calendar-sync", "ok", `${totalSynced} synced, ${totalErrors} errors`, admin);
+  const note = `${totalSynced} synced, ${totalErrors} errors${disconnected ? `, ${disconnected} disconnected Google account skipped` : ""}`;
+  await writeHeartbeat("cron:calendar-sync", totalErrors > 0 ? "error" : "ok", note, admin);
   return NextResponse.json({
-    ok: true,
+    ok: totalErrors === 0,
     google_users:  allGoogle.length,
     outlook_users: allMs.length,
     synced: totalSynced,
     errors: totalErrors,
+    disconnected,
   });
 }

@@ -450,7 +450,7 @@ Focus on the most actionable observation — what should they prioritize or watc
     }
   }
 
-  await writeHeartbeat("cron:weekly-digest", "ok", `${sent} sent, ${errors} errors`, admin);
+  await writeHeartbeat("cron:weekly-digest", errors > 0 ? "error" : "ok", `${sent} sent, ${errors} errors`, admin);
   return NextResponse.json({
     sent,
     errors,
