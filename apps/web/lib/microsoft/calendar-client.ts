@@ -6,8 +6,7 @@
  */
 
 const GRAPH_EVENTS_BASE = "https://graph.microsoft.com/v1.0/me/events";
-const _GRAPH_CALENDAR_VIEW = "https://graph.microsoft.com/v1.0/me/calendarView";
-const GRAPH_CALENDAR_VIEW_DELTA = "https://graph.microsoft.com/v1.0/me/calendarView/delta";
+const GRAPH_CALENDAR_VIEW = "https://graph.microsoft.com/v1.0/me/calendarView";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -28,14 +27,11 @@ export interface OutlookCalendarEvent {
   isCancelled?: boolean;
   lastModifiedDateTime?: string; // ISO 8601
   webLink?: string;
-  /** Present when event was deleted (returned by delta queries) */
-  "@removed"?: { reason: string };
 }
 
 export interface OutlookListResponse {
   value: OutlookCalendarEvent[];
   "@odata.nextLink"?: string;
-  "@odata.deltaLink"?: string;
 }
 
 export interface OutlookEventInput {
@@ -54,97 +50,35 @@ export interface OutlookEventInput {
 // ── List / Sync ────────────────────────────────────────────────────────────────
 
 /**
- * Fetch events using Microsoft Graph delta query for incremental sync.
- *
- * - Without deltaLink: performs initial sync using calendarView (date range).
- * - With deltaLink: performs incremental sync (only changes since last sync).
- *
- * Returns events and the deltaLink for future incremental syncs.
+ * Every event in a date window, repeating events as their single occurrences,
+ * with times in UTC. Plain calendarView, not its delta query: delta rejects
+ * $top and $select (400 ErrorInvalidUrlQuery) and leaves the title off
+ * occurrences.
  */
-export async function listEvents(
+export async function listCalendarWindow(
   accessToken: string,
-  options: {
-    startDateTime?: string; // ISO 8601
-    endDateTime?: string;   // ISO 8601
-    deltaLink?: string;     // from previous sync
-    nextLink?: string;      // pagination
-  } = {}
-): Promise<OutlookListResponse> {
-  let url: string;
+  window: { startDateTime: string; endDateTime: string }, // ISO 8601
+): Promise<OutlookCalendarEvent[]> {
+  const first = new URL(GRAPH_CALENDAR_VIEW);
+  first.searchParams.set("startDateTime", window.startDateTime);
+  first.searchParams.set("endDateTime", window.endDateTime);
+  first.searchParams.set("$top", "100");
+  first.searchParams.set("$select", "id,subject,bodyPreview,location,start,end,isAllDay,isCancelled,lastModifiedDateTime,webLink");
 
-  if (options.nextLink) {
-    url = options.nextLink;
-  } else if (options.deltaLink) {
-    url = options.deltaLink;
-  } else {
-    // Initial sync — use calendarView/delta to get both events AND a deltaLink for future incremental syncs
-    const u = new URL(GRAPH_CALENDAR_VIEW_DELTA);
-    if (options.startDateTime) u.searchParams.set("startDateTime", options.startDateTime);
-    if (options.endDateTime) u.searchParams.set("endDateTime", options.endDateTime);
-    u.searchParams.set("$top", "250");
-    u.searchParams.set("$select", "id,subject,bodyPreview,location,start,end,isAllDay,isCancelled,lastModifiedDateTime,webLink");
-    url = u.toString();
-  }
-
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-
-    // Delta token expired — Microsoft Graph returns 410, or 400/404 with
-    // "SyncStateNotFound" / "resyncRequired" in the error body
-    if (
-      res.status === 410 ||
-      ((res.status === 400 || res.status === 404) &&
-        (errText.includes("SyncStateNotFound") || errText.includes("resyncRequired")))
-    ) {
-      const err = new Error("Delta token expired — full resync required");
-      (err as Error & { code: number }).code = 410;
-      throw err;
+  const events: OutlookCalendarEvent[] = [];
+  let url: string | undefined = first.toString();
+  while (url) {
+    const res: Response = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}`, Prefer: 'outlook.timezone="UTC"' },
+    });
+    if (!res.ok) {
+      throw new Error(`Outlook calendar list failed: ${res.status} — ${await res.text()}`);
     }
-
-    throw new Error(`Outlook calendar list failed: ${res.status} — ${errText}`);
+    const page = (await res.json()) as OutlookListResponse;
+    events.push(...(page.value ?? []));
+    url = page["@odata.nextLink"];
   }
-
-  return (await res.json()) as OutlookListResponse;
-}
-
-/**
- * Fetches ALL events (handles pagination) and returns the final deltaLink.
- */
-export async function listAllEvents(
-  accessToken: string,
-  options: {
-    startDateTime?: string;
-    endDateTime?: string;
-    deltaLink?: string;
-  } = {}
-): Promise<{ events: OutlookCalendarEvent[]; deltaLink: string | null }> {
-  const allEvents: OutlookCalendarEvent[] = [];
-  let nextLink: string | undefined;
-  let deltaLink: string | null = null;
-
-  // First request
-  let response = await listEvents(accessToken, options);
-  allEvents.push(...(response.value ?? []));
-  nextLink = response["@odata.nextLink"];
-  if (response["@odata.deltaLink"]) {
-    deltaLink = response["@odata.deltaLink"];
-  }
-
-  // Paginate
-  while (nextLink) {
-    response = await listEvents(accessToken, { nextLink });
-    allEvents.push(...(response.value ?? []));
-    nextLink = response["@odata.nextLink"];
-    if (response["@odata.deltaLink"]) {
-      deltaLink = response["@odata.deltaLink"];
-    }
-  }
-
-  return { events: allEvents, deltaLink };
+  return events;
 }
 
 // ── Create ─────────────────────────────────────────────────────────────────────

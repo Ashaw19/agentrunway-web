@@ -62,6 +62,7 @@ export async function GET(req: NextRequest) {
 
   let usersProcessed = 0;
   let totalDetected  = 0;
+  let failed = 0;
 
   for (const userId of userIds) {
     try {
@@ -69,12 +70,13 @@ export async function GET(req: NextRequest) {
       totalDetected += detected;
       usersProcessed++;
     } catch (err) {
+      failed++;
       console.error("[cron/outreach-detector] Error for user", userId, err);
       // Continue processing remaining users
     }
   }
 
   console.log(`[cron/outreach-detector] Done — ${usersProcessed} users, ${totalDetected} opportunities detected`);
-  await writeHeartbeat("cron:outreach-detector", "ok", `${usersProcessed} users, ${totalDetected} detected`, supabaseAdmin);
+  await writeHeartbeat("cron:outreach-detector", failed > 0 ? "error" : "ok", `${usersProcessed} users, ${totalDetected} detected${failed ? `, ${failed} users failed` : ""}`, supabaseAdmin);
   return NextResponse.json({ usersProcessed, totalDetected });
 }

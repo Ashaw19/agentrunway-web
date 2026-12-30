@@ -23,7 +23,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { resend, FROM_ADDRESS } from "@/lib/resend";
-import { writeHeartbeat } from "@/lib/cron/heartbeat";
+import { latestHeartbeats, writeHeartbeat } from "@/lib/cron/heartbeat";
 import {
   ROUTINE_REGISTRY,
   ALERT_REMINDER_DAYS,
@@ -31,7 +31,6 @@ import {
   heartbeatReport,
   routineCheckNote,
   shouldEmailAlert,
-  type HeartbeatRow,
 } from "@agent-runway/core/engines/routine-heartbeats";
 
 export const dynamic = "force-dynamic";
@@ -50,21 +49,14 @@ export async function GET(req: NextRequest) {
   const admin = createAdminClient();
   const now = new Date();
 
-  // The latest beat per routine. 90 days is kept; one row per routine is read.
-  const ids = ROUTINE_REGISTRY.map((r) => r.id);
-  const { data, error } = await admin
-    .from("routine_heartbeats")
-    .select("routine_id, finished_at, outcome, note")
-    .in("routine_id", ids)
-    .order("finished_at", { ascending: false })
-    .limit(ids.length * 20);
+  const { beats, error } = await latestHeartbeats(admin, ROUTINE_REGISTRY.map((r) => r.id));
   if (error) {
     console.error("[routine-check] heartbeats read failed:", error.code ?? "", error.message);
     await writeHeartbeat(SELF, "error", `read failed: ${error.message}`, admin);
     return NextResponse.json({ error: "Failed to read heartbeats" }, { status: 500 });
   }
 
-  const report = heartbeatReport(ROUTINE_REGISTRY, (data ?? []) as HeartbeatRow[], now);
+  const report = heartbeatReport(ROUTINE_REGISTRY, beats, now);
   const lines = heartbeatAlertLines(report);
 
   // The last time this check emailed, and what about.

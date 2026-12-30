@@ -1,18 +1,23 @@
 /**
  * GET /api/cron/db-health
  *
- * Vercel Cron -- runs every hour.
- * Checks database table row counts, recent system activity,
- * and storage bucket accessibility. Logs anomalies to console.error
- * so Sentry captures them.
+ * Vercel Cron -- runs once a day (see vercel.json).
+ * Checks database table row counts, storage bucket accessibility and the last
+ * day's failed AI calls. Logs anomalies to console.error so Sentry captures
+ * them, and records any anomaly as an "error" beat that says what it was, so
+ * the daily routine check emails it.
  *
- * Schedule: "0 * * * *" (see vercel.json)
+ * Until 2026-12-30 it also warned when no deal was entered in 30 days, which
+ * is normal for one agent. That made every run "degraded" and hid 35 failed
+ * email readings, 2026-12-10 to 12-15.
+ *
  * Protected by CRON_SECRET Bearer token.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { writeHeartbeat } from "@/lib/cron/heartbeat";
+import { aiFailureText, failedAIFeatures, healthNote } from "@/lib/cron/db-health-note";
 import { countAIFailures } from "@agent-runway/core/lib/ai-activity-load";
 import { AI_LEDGER_RETENTION_MONTHS, AI_WRITE_IMAGE_RETENTION_DAYS } from "@agent-runway/core/lib/ai-activity";
 
@@ -40,11 +45,6 @@ interface HealthResult {
   status: "healthy" | "degraded" | "unhealthy";
   timestamp: string;
   tables: TableCheck[];
-  recentActivity: {
-    transactionsLast30Days: number | null;
-    ok: boolean;
-    error?: string;
-  };
   storage: {
     bucketAccessible: boolean;
     error?: string;
@@ -114,44 +114,7 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // 2. Check recent system activity (transactions in the last 30 days)
-  let recentActivity: HealthResult["recentActivity"] = {
-    transactionsLast30Days: null,
-    ok: false,
-  };
-
-  try {
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const cutoff = thirtyDaysAgo.toISOString();
-
-    const { count, error } = await admin
-      .from("transactions")
-      .select("*", { count: "exact", head: true })
-      .gte("created_at", cutoff);
-
-    if (error) {
-      const msg = `Recent activity check failed: ${error.message}`;
-      anomalies.push(msg);
-      console.error(`[db-health] ${msg}`);
-      recentActivity = { transactionsLast30Days: null, ok: false, error: error.message };
-    } else {
-      const txCount = count ?? 0;
-      if (txCount === 0) {
-        const msg = "No transactions created in the last 30 days -- system may be inactive or ingestion broken";
-        anomalies.push(msg);
-        console.error(`[db-health] ${msg}`);
-      }
-      recentActivity = { transactionsLast30Days: txCount, ok: !error };
-    }
-  } catch (e) {
-    const msg = `Recent activity check threw: ${e instanceof Error ? e.message : String(e)}`;
-    anomalies.push(msg);
-    console.error(`[db-health] ${msg}`);
-    recentActivity = { transactionsLast30Days: null, ok: false, error: msg };
-  }
-
-  // 3. Check storage bucket accessibility
+  // 2. Check storage bucket accessibility
   let storage: HealthResult["storage"] = { bucketAccessible: false };
 
   try {
@@ -172,7 +135,7 @@ export async function GET(req: NextRequest) {
     storage = { bucketAccessible: false, error: msg };
   }
 
-  // 4. AI run ledger: failed AI calls and failed Flight Crew writes in the
+  // 3. AI run ledger: failed AI calls and failed Flight Crew writes in the
   //    last 24 hours, across all users. A write path that breaks (every
   //    activity insert failed 2026-04-12 → 2026-10-06, found six months
   //    later) shows here, and in Sentry, the next morning.
@@ -185,7 +148,7 @@ export async function GET(req: NextRequest) {
       anomalies.push(msg);
       console.error(`[db-health] ${msg}`);
     } else if (f.failedRuns + f.failedWrites > 0) {
-      const msg = `AI ledger, last 24h: ${f.failedRuns} failed AI calls, ${f.failedWrites} failed AI writes (Flight Crew and the Claude connector)`;
+      const msg = aiFailureText(f.failedRuns, f.failedWrites, f.failedRuns > 0 ? await failedAIFeatures(admin) : []);
       anomalies.push(msg);
       console.error(`[db-health] ${msg}`);
     }
@@ -230,7 +193,7 @@ export async function GET(req: NextRequest) {
     aiLedger = { failedRuns: null, failedWrites: null, imagesCleared: null, runsDeleted: null, writesDeleted: null, error: msg };
   }
 
-  // 5. Determine overall status
+  // 4. Determine overall status
   const allTablesOk = tableChecks.every((t) => t.ok);
   const status: HealthResult["status"] =
     !allTablesOk || !storage.bucketAccessible
@@ -243,7 +206,6 @@ export async function GET(req: NextRequest) {
     status,
     timestamp: new Date().toISOString(),
     tables: tableChecks,
-    recentActivity,
     storage,
     aiLedger,
     anomalies,
@@ -253,6 +215,6 @@ export async function GET(req: NextRequest) {
     console.error(`[db-health] Overall status: ${status}`, JSON.stringify(result));
   }
 
-  await writeHeartbeat("cron:db-health", status === "unhealthy" ? "error" : "ok", status, admin);
+  await writeHeartbeat("cron:db-health", status === "healthy" ? "ok" : "error", healthNote(status, anomalies), admin);
   return NextResponse.json(result, { status: status === "unhealthy" ? 503 : 200 });
 }

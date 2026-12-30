@@ -122,7 +122,7 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  await writeHeartbeat("cron:precompute-briefings", errors > 0 && processed === 0 ? "error" : "ok", `${processed} of ${users.length} users scored, ${errors} errors`);
+  await writeHeartbeat("cron:precompute-briefings", errors > 0 ? "error" : "ok", `${processed} of ${users.length} users scored, ${errors} errors`);
   return NextResponse.json({ status: "ok", processed, errors, total: users.length });
 }
 
