@@ -64,8 +64,8 @@ const HOUR = 3_600_000;
 
 /**
  * The registry: every unattended routine and its expected cadence, with a
- * margin for jitter and the day-of-week gaps (Finn runs Mon/Thu, so up to
- * 4 days can pass; a weekday routine can skip the weekend).
+ * margin for jitter and the day-of-week gaps (Finn and Hugo run on Mondays,
+ * so 7 days can pass; a weekday routine can skip the weekend).
  */
 export const ROUTINE_REGISTRY: readonly RoutineSpec[] = [
   // Vercel cron routes (vercel.json). Each writes a heartbeat on finish.
@@ -79,7 +79,7 @@ export const ROUTINE_REGISTRY: readonly RoutineSpec[] = [
   { id: "cron:mail-sync",            name: "Mail intake (every 5 minutes)",             expectedEveryHours: 1,      watchFrom: "2026-12-10" },
   // Claude Code routines (~/.claude/scheduled-tasks). Each writes a heartbeat
   // through the Supabase MCP at the end of its prompt.
-  { id: "routine:finn",   name: "Finn, field intelligence (Mon/Thu)",   expectedEveryHours: 5 * 24,  watchFrom: "2026-11-02" },
+  { id: "routine:finn",   name: "Finn, field intelligence (Mon)",       expectedEveryHours: 8 * 24,  watchFrom: "2026-11-02" },
   { id: "routine:owen",   name: "Owen, AI knowledge audit (weekdays)",  expectedEveryHours: 4 * 24,  watchFrom: "2026-11-02" },
   { id: "routine:marcus", name: "Marcus, SR&ED daily log",             expectedEveryHours: 30,      watchFrom: "2026-11-04" },
   { id: "routine:hugo",   name: "Hugo, weekly bookkeeping scan (Mon)", expectedEveryHours: 8 * 24,  watchFrom: "2026-11-04" },
