@@ -115,6 +115,8 @@ export {
   craAllowanceRates,
   AUTOMOBILE_LIMITS,
   latestAutomobileLimits,
+  allowanceRatesFrom,
+  class101CeilingsFrom,
   type AutomobileLimits,
   allowanceRatesSentence,
   ALLOWANCE_RATE_NOTE,

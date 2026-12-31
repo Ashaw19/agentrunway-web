@@ -380,8 +380,8 @@ describe("get_mileage_summary — km × CRA's allowance rates is a benchmark, ne
   });
 
   it("a year CRA has not published rates for uses the latest year's, and says which", async () => {
-    const out = await callTool<Mileage>(await expenseTools(fakeSupabase(craExample())), "get_mileage_summary", { year: 2027 });
-    expect(out).toMatchObject({ year: 2027, total_km: 0, allowance_rate_figure: 0, allowance_rates_year: 2026 });
+    const out = await callTool<Mileage>(await expenseTools(fakeSupabase(craExample())), "get_mileage_summary", { year: 2028 });
+    expect(out).toMatchObject({ year: 2028, total_km: 0, allowance_rate_figure: 0, allowance_rates_year: 2027 });
   });
 
   it("no logbook: the declared share", async () => {

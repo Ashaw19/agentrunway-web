@@ -67,10 +67,10 @@ const dollars = (n: number) => `$${n.toLocaleString("en-CA")}`;
 describe("the newest published limits", () => {
   const { current, previous } = latestAutomobileLimits();
 
-  it("AUTOMOBILE_LIMITS: newest year first, 2026's ceiling up from 2025's", () => {
-    expect(AUTOMOBILE_LIMITS.map((r) => r.year)).toEqual([2026, 2025]);
-    expect(current).toMatchObject({ year: 2026, ccaCeiling: 39_000, zeroEmissionCeiling: 61_000, leasePerMonth: 1_100, interestPerMonth: 350 });
-    expect(previous?.ccaCeiling).toBe(38_000);
+  it("AUTOMOBILE_LIMITS: newest year first, 2027's ceiling up from 2026's", () => {
+    expect(AUTOMOBILE_LIMITS.map((r) => r.year)).toEqual([2027, 2026, 2025]);
+    expect(current).toMatchObject({ year: 2027, ccaCeiling: 40_000, zeroEmissionCeiling: 61_000, leasePerMonth: 1_100, interestPerMonth: 350 });
+    expect(previous?.ccaCeiling).toBe(39_000);
   });
 
   it("the page prints them, with their year, in the body and the title", () => {
@@ -83,7 +83,7 @@ describe("the newest published limits", () => {
   });
 
   it("no limit is typed in the page's source", () => {
-    expect(source(PAGE)).not.toMatch(/\$3[789],000|\$1,0[05]0|\$1,100|\$350\b|\$61,000/);
+    expect(source(PAGE)).not.toMatch(/\$3[789],000|\$40,000|\$1,0[05]0|\$1,100|\$350\b|\$61,000/);
   });
 });
 

@@ -34,7 +34,7 @@ import {
   SIMPLIFIED_LOGBOOK_RULE,
   TAX_ENGINE_TABLES,
   VEHICLE_LOGBOOK_RULE,
-  allowanceRatesSentence,
+  allowanceRatesFrom,
 } from "@agent-runway/core/tax-copy";
 import {
   SCORE_VERSION,
@@ -641,7 +641,7 @@ The item decides three things: the row the expense shows under on the Expenses p
 - There is no travel item. Flights and hotels go under Other: Miscellaneous unless the agent names another item.
 
 ### Mileage: CRA's per-km allowance rates, and the logbook
-- CRA's per-km allowance rates: ${allowanceRatesSentence(TAX_YEAR)}.
+- CRA's per-km allowance rates: ${allowanceRatesFrom(TAX_YEAR)}.
 - The Mileage tab shows business km × those rates as "At CRA's per-km allowance rates". ${ALLOWANCE_RATE_NOTE} Until 2026-10-18 it was labelled "Total deduction", and the rates were 2025's under the current year's label.
 - Vehicle business use: ${SIMPLIFIED_LOGBOOK_RULE} The share applied to vehicle costs is the logbook's for a year it covers (a finished January-to-December base year, or a finished sample period after a base year, within CRA's 10% range), and the declared Settings % for any other year. See VEHICLE LOGBOOK in the knowledge base.
 
@@ -768,7 +768,7 @@ If a user asks "what are these tips?" or "why is Agent Runway showing me this?" 
 → OCR works best with clear photos, good lighting, and flat receipts. Crumpled/faded receipts may need manual entry.
 
 **"My mileage figure seems low" / "Where is my mileage deduction?"**
-1. The Mileage tab's dollar figure is business km × CRA's per-km allowance rates (${allowanceRatesSentence(TAX_YEAR)}): an employer-allowance benchmark, not the T2125 deduction.
+1. The Mileage tab's dollar figure is business km × CRA's per-km allowance rates (${allowanceRatesFrom(TAX_YEAR)}): an employer-allowance benchmark, not the T2125 deduction.
 2. The T2125 vehicle deduction is the business part of actual vehicle costs (line 9281), at the logbook's business-use share for a year it covers, else the declared % in Settings.
 
 **"What's the difference between YTD and monthly recurring?"**
@@ -2288,7 +2288,7 @@ Expenses → Mileage (/expenses?tab=mileage) holds the trip log and CRA's vehicl
 **The logbook in Agent Runway:** vehicles, and per vehicle a base year (12 months) or a sample period (3 months), each from the 1st of a month, with the odometer as it begins, at its end, and at each month end of a base year. The vehicle business-use share for a year is the full logbook's when a finished base year runs January to December of that year, or CRA's simplified figure ((sample % ÷ base-year same-period %) × base-year annual %, within 10 percentage points of the base year) when a finished sample period in that year follows a finished base year. Any other year uses the declared % in Settings, labelled as declared. That one share is applied to T2125 line 9281, Est. Tax Deductible, the GST/HST return's vehicle ITC and the tax estimate everywhere.
 
 ### CRA's per-km allowance rates
-- ${allowanceRatesSentence(TAX_YEAR)}.
+- ${allowanceRatesFrom(TAX_YEAR)}.
 - km × those rates shows as "At CRA's per-km allowance rates". ${ALLOWANCE_RATE_NOTE}
 
 ### Common Issues
