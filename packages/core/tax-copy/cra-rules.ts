@@ -704,7 +704,9 @@ export const VEHICLE_FULL_DEDUCTION_RULE: TaxCopy = asTaxCopy(
  * (read 2026-10-18). The 2026 row matches the Department of Finance news
  * release of 2026-01-14 ("73 cents per kilometre for the first 5,000
  * kilometres driven, and to 67 cents for each additional kilometre"; 77 and
- * 71 cents in the territories).
+ * 71 cents in the territories). The 2027 row is the Department of Finance news
+ * release of 2026-12-22 (77 and 71 cents; 81 and 75 in the territories; read
+ * 2026-12-31).
  *
  * These are what an EMPLOYER can pay an EMPLOYEE as a reasonable allowance.
  * They are not how a self-employed agent's motor vehicle expenses are
@@ -733,6 +735,7 @@ const rates = (year: number, p1: number, p2: number, t1: number, t2: number): Al
 
 /** CRA's table, newest first. Add a row when CRA publishes the next year's rates. */
 export const CRA_ALLOWANCE_RATES: readonly AllowanceRates[] = [
+  rates(2027, 0.77, 0.71, 0.81, 0.75),
   rates(2026, 0.73, 0.67, 0.77, 0.71),
   rates(2025, 0.72, 0.66, 0.76, 0.70),
   rates(2024, 0.70, 0.64, 0.74, 0.68),
@@ -759,6 +762,14 @@ export function allowanceRatesSentence(year: number): string {
   return `$${r.first5000.toFixed(2)}/km for the first ${r.threshold.toLocaleString("en-CA")} km and $${r.beyond5000.toFixed(2)}/km after (CRA's ${r.year} rates for the provinces)`;
 }
 
+/** The rates for `year` and every later year published, oldest first, for Flight Crew's knowledge. */
+export function allowanceRatesFrom(year: number): string {
+  return CRA_ALLOWANCE_RATES.filter((r) => r.year >= year)
+    .map((r) => allowanceRatesSentence(r.year))
+    .reverse()
+    .join("; ");
+}
+
 /**
  * The passenger vehicle limits the Department of Finance publishes each
  * year: the capital cost ceiling for Class 10.1, the ceiling for a
@@ -768,6 +779,10 @@ export function allowanceRatesSentence(year: number): string {
  * typed year.
  *
  * Sources (read 2026-10-21):
+ *   2027: Finance news release, 2026-12-22 (read 2026-12-31): the Class 10.1
+ *         ceiling goes from $39,000 to $40,000, before tax, for vehicles
+ *         acquired on or after January 1, 2027; the zero-emission ceiling,
+ *         leasing and interest limits are unchanged.
  *   2026: Finance news release, 2026-01-14: the Class 10.1 ceiling "will
  *         increase from $38,000 to $39,000, before tax"; the zero-emission
  *         ceiling of $61,000 "will remain the same for 2026"; leasing $1,100
@@ -790,6 +805,17 @@ export interface AutomobileLimits {
 }
 
 export const AUTOMOBILE_LIMITS: readonly AutomobileLimits[] = [
+  {
+    year: 2027,
+    ccaCeiling: 40_000,
+    zeroEmissionCeiling: 61_000,
+    leasePerMonth: 1_100,
+    interestPerMonth: 350,
+    source: {
+      label: "Department of Finance Canada: the 2027 automobile deduction limits and expense benefit rates for businesses",
+      url: "https://www.canada.ca/en/department-finance/news/2026/12/government-announces-the-2027-automobile-deduction-limits-and-expense-benefit-rates-for-businesses.html",
+    },
+  },
   {
     year: 2026,
     ccaCeiling: 39_000,
@@ -817,6 +843,14 @@ export const AUTOMOBILE_LIMITS: readonly AutomobileLimits[] = [
 /** The newest limits published, and the year before them (for "up from ..."). */
 export function latestAutomobileLimits(): { current: AutomobileLimits; previous: AutomobileLimits | null } {
   return { current: AUTOMOBILE_LIMITS[0], previous: AUTOMOBILE_LIMITS[1] ?? null };
+}
+
+/** "$39,000 for a vehicle bought in 2026, $40,000 for one bought in 2027", before tax. */
+export function class101CeilingsFrom(year: number): string {
+  return AUTOMOBILE_LIMITS.filter((r) => r.year >= year)
+    .map((r) => `${fmtCurrency(r.ccaCeiling)} for a vehicle bought in ${r.year}`)
+    .reverse()
+    .join(", ");
 }
 
 /** What a km × rate figure is, and what it is not. */

@@ -11,7 +11,7 @@ import { KNOWLEDGE_BASE } from "@/lib/knowledge-base";
 import { buildPersonaPrefix } from "@/lib/flight-crew/system-prompts";
 import { DEFAULT_PERSONA, type Persona } from "@/lib/flight-crew/personas";
 import { CANONICAL_TAX_DISCLAIMER } from "@/lib/flight-crew/constants";
-import { INCOME_REPORTING_METHOD_SETTING, SMALL_SUPPLIER_RULE } from "@agent-runway/core/tax-copy";
+import { INCOME_REPORTING_METHOD_SETTING, SMALL_SUPPLIER_RULE, class101CeilingsFrom } from "@agent-runway/core/tax-copy";
 import { incomeReportingMethod, taxYearGCIAdjustment, taxYearProjectedGCI } from "@agent-runway/core/engines/tax-year";
 import {
   flightCrewEnabled,
@@ -59,7 +59,7 @@ import {
   expenseRatioBandRange,
 } from "@agent-runway/core/engines/expense-ratio-bands";
 import { taxYearFiguresNote } from "@agent-runway/core/tax-copy/engine-tables";
-import { calculate as calculateTax, type CanadianTaxResult, gstHstRate, gstHstLabel } from "@agent-runway/core/engines/canadian-tax-engine";
+import { TAX_YEAR, calculate as calculateTax, type CanadianTaxResult, gstHstRate, gstHstLabel } from "@agent-runway/core/engines/canadian-tax-engine";
 import { computeHSTCollected } from "@agent-runway/core/engines/hst-engine";
 import { statementHstShare } from "@agent-runway/core/engines/commission-hst-engine";
 import { compare as benchmarkCompare, COHORT_LABELS, type BenchmarkResult } from "@agent-runway/core/engines/benchmark-engine";
@@ -1343,7 +1343,7 @@ TOOL TRIGGERS:
 - Commission paid on a date ("the Elm St commission came in January 9") → searchTransactions → updateTransaction with commissionPaidDate (on or after the close date). Under the cash method it decides the tax year; under accrual it is only recorded.
 - HST from a commission statement ("the brokerage paid me $777 HST on Wasson Court") → searchTransactions → updateTransaction with commissionHst (the statement's figure only; never compute it from a rate). Placing commissions on the GST/HST return by the date paid instead of the closing date → updateGstHstCommissionTiming, only when the agent asks.
 - Switch income reporting method ("I report on the cash method", "switch me to accrual") → updateIncomeReportingMethod with the method the agent names. Never suggest a method or say which is better; state CRA's rule on changing (the tool returns it) and that an accountant confirms it. Which figures move: tax estimates, take-home, instalments, T2125. Which do not: deal counts, GCI by year, History, the Runway Score, GST/HST (the GST/HST return has its own date setting: updateGstHstCommissionTiming).
-- Buy business equipment (laptop, camera, car, office furniture) → addCCAAsset with the right CCA class (8=office/furniture 20%, 10=vehicles 30%, 10.1=passenger vehicles >$37K 30%, 12=software/tools <$500 100%, 50=computers 55%).
+- Buy business equipment (laptop, camera, car, office furniture) → addCCAAsset with the right CCA class (8=office/furniture 20%, 10=vehicles 30%, 10.1=passenger vehicles over the CRA ceiling before tax (${class101CeilingsFrom(TAX_YEAR)}) 30%, 12=software/tools <$500 100%, 50=computers 55%).
 - Listing update ("that listing at 44 Main went live" / "sold" / "expired") → searchListingAppointments → updateListingAppointment.
 - Client summary → searchClients → getClientSummary
 - Filter clients → searchClientsByFilter

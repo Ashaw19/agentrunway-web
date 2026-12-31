@@ -78,7 +78,7 @@ const JSON_LD_ARTICLE = articleSchema({
   description: DESCRIPTION,
   url: "/vehicle-expenses-real-estate-agents-canada",
   datePublished: "2026-05-09",
-  dateModified: "2026-10-21",
+  dateModified: "2026-12-31",
 });
 
 // ─── Primary sources ──────────────────────────────────────────────────────────

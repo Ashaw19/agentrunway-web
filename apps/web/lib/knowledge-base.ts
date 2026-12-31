@@ -26,7 +26,8 @@ import {
   VEHICLE_FULL_DEDUCTION_RULE,
   GST_HST_COMMISSION_TIMING_RULE,
   VEHICLE_LOGBOOK_RULE,
-  craAllowanceRates,
+  allowanceRatesFrom,
+  class101CeilingsFrom,
 } from "@agent-runway/core/tax-copy";
 import {
   DEAL_DEADLINE_DAYS,
@@ -57,9 +58,6 @@ const KB_SURVIVAL_SCORE_BY_BAND = RISK_BAND_LEVELS.map((level) => {
 
 // CRA's per-km allowance rates for the tax engine's year, from the one table
 // (tax-copy/cra-rules.ts). The year printed is the rates' own year.
-const KB_ALLOWANCE = craAllowanceRates(TAX_YEAR).rates;
-const KB_MILEAGE_FIRST_5K = `$${KB_ALLOWANCE.first5000.toFixed(2)}/km`;
-const KB_MILEAGE_AFTER_5K = `$${KB_ALLOWANCE.beyond5000.toFixed(2)}/km`;
 
 export const KNOWLEDGE_BASE = `
 ## AGENT RUNWAY — KNOWLEDGE BASE (COMPACT)
@@ -214,7 +212,8 @@ ${taxYearFiguresSummary(LATEST_TABLE_YEAR, "newBrunswick")} ${taxYearFiguresNote
 **Corporate CCPC:** SBD 9% on first $500K. General 15%. Phase-out $5/$1 over $50K AAII. Non-eligible gross-up 15%, DTC 9.0301%.
 
 **RRSP:** 18% prior year income, max ${rrspDollarLimitsText()}. Dividend-only = $0 room.
-**Mileage (CRA per-km allowance rates, ${KB_ALLOWANCE.year}):** ${KB_MILEAGE_FIRST_5K} first 5K km, ${KB_MILEAGE_AFTER_5K} after. An employer-allowance benchmark, not the T2125 vehicle deduction (vehicle costs × business use; see VEHICLE LOGBOOK).
+**Mileage (CRA per-km allowance rates):** ${allowanceRatesFrom(TAX_YEAR)}. Trips use the rates for their year. An employer-allowance benchmark, not the T2125 vehicle deduction (vehicle costs × business use; see VEHICLE LOGBOOK).
+**Class 10.1 (passenger vehicle) capital cost ceiling, before tax:** ${class101CeilingsFrom(TAX_YEAR)} (Department of Finance Canada).
 **Home office:** CRA actual-cost method only — Canada has no IRS-style simplified $5/sqft method. Deduction = actual costs (rent or mortgage interest, utilities, property tax, insurance, maintenance, condo fees) x business-use% (office area / total home area). Must be principal place of business or used exclusively and regularly to meet clients. The costs come from two places. (1) Real bills logged under the **Home Office** expense category on the Expenses page (Electricity, Heat & Water; Home Internet; Home Insurance; Repairs & Maintenance; Property Tax; Mortgage Interest; Rent; Condo Fees), each for its FULL amount, by receipt photo, manual entry, voice or Flight Crew. (2) Estimates typed in Reports → T2125 → Home Office. For each kind of cost, logged bills replace the estimate; the two are never added. The home office % (user_settings.home_office_business_use_pct, set in the Home Office category on Expenses or on the T2125 tab) applies to both. A home bill is a household bill, so in every expense TOTAL (YTD Expenses, expense ratio, dashboard, cash position, weekly digest, what Flight Crew reports) it counts at that share only: a $300 heating bill at 15% counts as $45. Each receipt still shows the full amount. On the T2125 home bills are line 9945, never an expense line or line 9369. GST/HST registrant: the ITC on a home bill is the same share of the GST/HST on it (10% or less = none, 90% or more = all, per CRA's ITC eligibility table for operating expenses); residential rent, mortgage interest, property tax, home insurance and condo fees normally have no GST/HST on them at all. Home office % of 0 = home bills count for $0, and the Home Office category shows "Set your home office %". CRA: only mortgage INTEREST counts, not principal; business-use-of-home expenses cannot create or increase a business loss, and the unused part carries forward (Agent Runway does not track that carry-forward). Canonical: expense-totals-engine.ts (the share in totals), gst34-engine.ts (the ITC), t2125-engine.ts (line 9945). Information only: whether a workspace qualifies and what share is reasonable is a question for their accountant.
 **Instalments:** Annual tax / 4. Required if >$3K owing ($1.8K QC). Interest ${Math.round(CRA_INSTALMENT_INTEREST_RATE * 100)}% (CRA ${CRA_INSTALMENT_INTEREST_QUARTER}; adjusts quarterly).
 **Effective rate:** (Federal + provincial + CPP) / net self-employment income.

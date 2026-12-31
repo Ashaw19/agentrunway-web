@@ -479,13 +479,19 @@ describe("the per-km allowance-rate figure", () => {
     expect(f.exactYear).toBe(true);
   });
 
+  it("2027: $0.77 and $0.71", () => {
+    const f = allowanceRateFigure(6_000, 2027);
+    expect(f.amount).toBeCloseTo(4_560, 6);
+    expect(f.exactYear).toBe(true);
+  });
+
   it("2025: $0.72 and $0.66", () => {
     expect(allowanceRateFigure(6_000, 2025).amount).toBeCloseTo(4_260, 6);
   });
 
   it("a year CRA has not published uses the latest published year, and says so", () => {
-    const f = allowanceRateFigure(100, 2027);
-    expect(f.rates.year).toBe(2026);
+    const f = allowanceRateFigure(100, 2028);
+    expect(f.rates.year).toBe(2027);
     expect(f.exactYear).toBe(false);
   });
 });
