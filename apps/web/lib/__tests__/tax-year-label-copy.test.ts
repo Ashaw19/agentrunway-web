@@ -62,6 +62,7 @@ vi.mock("@/components/marketing-footer", () => ({ MarketingFooter: () => null })
 import {
   calculate,
   FEDERAL_BRACKETS,
+  LATEST_TABLE_YEAR,
   TAX_YEAR,
 } from "@agent-runway/core/engines/canadian-tax-engine";
 import {
@@ -80,6 +81,7 @@ import {
   fmtBracketRate,
   validateTaxCopy,
 } from "@agent-runway/core/tax-copy";
+import { taxYearFiguresSummary } from "@agent-runway/core/tax-copy/engine-tables";
 import EstimatorPage, { metadata as estimatorMetadata } from "@/app/tools/realtor-tax-estimator/page";
 import ToolsPage, { metadata as toolsMetadata } from "@/app/tools/page";
 import HowMuchPage, { metadata as howMuchMetadata } from "@/app/how-much-should-real-estate-agents-save-for-taxes-canada/page";
@@ -581,8 +583,16 @@ describe("what the AI reads about the tax estimate", () => {
     expect(playbook).not.toMatch(/blended rate/i);
   });
 
-  it("Navigator's sample answer names the engine's year", () => {
-    expect(systemPrompts).toContain("Per CRA's ${TAX_YEAR} federal brackets (applied in canadian-tax-engine)");
+  it("Navigator's sample answer takes its year from the agent's own estimate, not the public pages' year", () => {
+    expect(systemPrompts).toContain("Per CRA's federal brackets for [year from the Tax tables used line] (applied in canadian-tax-engine)");
+  });
+
+  it("the worked steps give the latest table year's federal and CPP figures before the typed ones", () => {
+    const latest = taxYearFiguresSummary(LATEST_TABLE_YEAR, "newBrunswick");
+    const playbook = getPlaybook("tax");
+    const at = playbook.indexOf("**Which year's figures to use in the steps below:**");
+    expect(at).toBeGreaterThan(-1);
+    expect(playbook.slice(at, playbook.indexOf("**Step 1: CPP/QPP**"))).toContain(latest);
   });
 });
 

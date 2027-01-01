@@ -20,7 +20,7 @@
  * `yearTaxEstimate(...).netForTax` and `ytdExpenseTotals(...)` the way the
  * dashboard does, and hands both to the client valuation.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -147,6 +147,10 @@ describe("the CRM's client valuation", () => {
 // ─────────────────────────────────────────────────────────────────────────
 
 const NOW = new Date(2026, 6, 15, 12); // July 15, 2026
+// computeClientValuations reads today's date for the tax year and for how long
+// ago each deal closed. Held here, so the examples don't change with the calendar.
+vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+afterAll(() => { vi.useRealTimers(); });
 const PROVINCE = "newBrunswick" as const;
 const SETTINGS = createTestSettings({
   province: PROVINCE,
@@ -194,7 +198,7 @@ const byId = (vs: ReturnType<typeof computeClientValuations>["valuations"]) =>
 describe("worked example: After Tax (New Brunswick, 80/20)", () => {
   const before = computeClientValuations(input({ netIncome: SETTINGS.ytd_gci }));
   const after = computeClientValuations(input({ netIncome: YEAR.netForTax }));
-  const cents = Math.round((1 - marginalRate(YEAR.netForTax, PROVINCE)) * 100);
+  const cents = Math.round((1 - marginalRate(YEAR.netForTax, PROVINCE, NOW.getFullYear())) * 100);
 
   it("before: a 0% rate, so After Tax read 100¢ for every client", () => {
     for (const v of before.valuations) expect(v.taxEfficiencyCents).toBe(100);
@@ -211,7 +215,7 @@ describe("worked example: After Tax (New Brunswick, 80/20)", () => {
   });
 
   it("a GCI figure would have priced it at a higher bracket than the agent is in", () => {
-    expect(marginalRate(YEAR.projectedGCI, PROVINCE)).toBeGreaterThan(marginalRate(YEAR.netForTax, PROVINCE));
+    expect(marginalRate(YEAR.projectedGCI, PROVINCE, NOW.getFullYear())).toBeGreaterThan(marginalRate(YEAR.netForTax, PROVINCE, NOW.getFullYear()));
   });
 
   it("every composite drops by the same points, so the order and the tiers hold here", () => {
