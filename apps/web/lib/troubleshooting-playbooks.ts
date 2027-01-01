@@ -260,6 +260,8 @@ Common questions:
 - "Which deals have no paid date?" Transactions → Deals shows a notice listing closed deals from ${PAID_DATE_TRACKING_SINCE} on with no Commission paid date once ${RECEIVABLE_GRACE_DAYS} days have passed since closing (commission-receivables.ts), and the morning briefing carries the same line. The GST/HST return's "Before you file" list names the ones sitting on that return by closing date when commissions are placed by the date paid.
 - Changing method: ${INCOME_REPORTING_METHOD_RULES.accrualToCash} ${INCOME_REPORTING_METHOD_RULES.cashToAccrual} Never say which method to use.
 
+**Which year's figures to use in the steps below:** the steps print ${TAX_YEAR}'s. For income of ${LATEST_TABLE_YEAR}, work Steps 1 and 3 with these instead: ${taxYearFiguresSummary(LATEST_TABLE_YEAR, "newBrunswick")} The "Tax tables used" context line says which year the agent's own estimate is on; name that year with any bracket or CPP figure.
+
 **Step 1: CPP/QPP** (self-employed pay both halves)
 - CPP1: 11.90% on income between $3,500 (basic exemption) and $74,600 (YMPE ${TAX_YEAR})
   - Max CPP1 = ($74,600 − $3,500) × 11.90% = $8,460.90

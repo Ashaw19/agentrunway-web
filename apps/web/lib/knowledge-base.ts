@@ -197,7 +197,7 @@ Platform for Canadian real estate agents: income, expenses, pipeline, clients, t
 
 ### ${TAX_REFERENCE_HEADING}
 
-**Year:** The engine holds a table for each year from ${FIRST_TABLE_YEAR} to ${LATEST_TABLE_YEAR}, and an estimate uses the one for the year the income falls in (the current year on the dashboard, next year in the next-year plan, the year picked on the T2125 tab). A year outside that range uses the nearest table. The public estimator and articles are on ${TAX_YEAR}. The figures below are ${TAX_YEAR}'s.
+**Year:** The engine holds a table for each year from ${FIRST_TABLE_YEAR} to ${LATEST_TABLE_YEAR}, and an estimate uses the one for the year the income falls in (the current year on the dashboard, next year in the next-year plan, the year picked on the T2125 tab). A year outside that range uses the nearest table. The public estimator and articles are on ${TAX_YEAR}. The federal and CPP figures below are ${TAX_YEAR}'s; for income of ${LATEST_TABLE_YEAR} use the ${LATEST_TABLE_YEAR} line that follows.
 ${taxYearFiguresSummary(LATEST_TABLE_YEAR, "newBrunswick")} ${taxYearFiguresNote(LATEST_TABLE_YEAR, "newBrunswick")} Of the provinces, New Brunswick is the one with a ${LATEST_TABLE_YEAR} table.
 
 **Federal:** $0-58,523@14%, $58,523-117,045@20.5%, $117,045-181,440@26%, $181,440-258,482@29%, $258,482+@33%. BPA $16,452 credit @14% = $2,303.28.
