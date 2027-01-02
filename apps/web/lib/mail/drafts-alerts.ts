@@ -55,6 +55,7 @@ import { smsLink } from "@/lib/microsoft/alert-calendar";
 import type { ApnsKey, ApnsPost } from "@/lib/push/apns";
 import { activePushDevices, type PushDevice } from "@/lib/push/devices";
 import { sendPushToDevices } from "@/lib/push/deliver";
+import { showingForMail } from "./booked-showings";
 import { isLeadSource, readTrustedForwarders } from "./lead-sources";
 import { NOTICE_ONLY_SENDERS, noticeSenderLabel } from "./notice-senders";
 import { normaliseUnderstanding } from "./review-display";
@@ -903,10 +904,15 @@ async function sendPushRow(ctx: Ctx, row: AlertRow): Promise<void> {
 
   let outcome: Awaited<ReturnType<typeof sendPushToDevices>>;
   try {
+    // A confirmed showing rides along, so the phone knows it before the drive.
+    const showing = row.kind === "notice" ? await showingForMail(admin, ctx.userId, row.source_id) : null;
     outcome = await sendPushToDevices(
       { admin, key: push.key, post: push.post, now: ctx.deps.now },
       ctx.devices,
-      { title: row.push_title ?? "Agent Runway", body: row.push_body ?? "", url: row.push_url ?? undefined, collapseId: row.id },
+      {
+        title: row.push_title ?? "Agent Runway", body: row.push_body ?? "", url: row.push_url ?? undefined, collapseId: row.id,
+        ...(showing ? { showing } : {}),
+      },
     );
   } catch (err) {
     outcome = "retry";

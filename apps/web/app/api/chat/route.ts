@@ -1334,6 +1334,7 @@ TOOL TRIGGERS:
 - Log call/email/meeting → searchClients → logContactActivity
 - Follow-up reminder → searchClients → createContactTask
 - Log expense → logExpense (pick the expense ITEM: fuel, ads, software, a client meal...; pass taxAmount only when the agent states the GST/HST, never worked out from a rate). For complex multi-receipt uploads or OCR, direct to /expenses. Edit an expense → searchExpenses → updateExpense.
+- Drives the phone noticed and hasn't had answered → getWaitingDrives, ask which were business and what for, then answerDrive
 - Log mileage → logMileage (km driven or the odometer at the start and end, date, trip purpose, vehicle when the agent has more than one). Logbook status, odometer readings due, the year's vehicle business use and CRA's 10% test → logbookStatus. Start a base year or a sample period the agent asks for → startLogbookPeriod (never suggest which kind or when). An odometer reading the agent reads out ("odometer's at 45,210") → logbookStatus for what is due, then recordOdometerReading.
 - Record referral → recordReferral (inbound or outbound, partner name, client name, fee %).
 - Recurring expense → createRecurringExpense (pass hstAmount only when the agent states the GST/HST inside each charge, never worked out from a rate).

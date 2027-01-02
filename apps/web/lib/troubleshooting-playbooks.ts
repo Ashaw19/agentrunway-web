@@ -2298,6 +2298,8 @@ Expenses → Mileage (/expenses?tab=mileage) holds the trip log and CRA's vehicl
 - **"My vehicle % on the T2125 is not what I typed in Settings"**: the logbook covers that year, so its figure applies. The CRA logbook card shows how it was worked out (the formula with the agent's numbers, and CRA's range).
 - **"The logbook shows no figure for this year"**: the card lists why (a base year still running or not January to December, a sample period not finished, a missing odometer reading, or a calculated figure outside CRA's 10% range).
 - **"I forgot to log trips"**: trips can be backdated. Flight Crew: "I drove 45 km to a showing last Tuesday."
+- **"My phone didn't notice a drive"** (iPhone app, since 2027-01-02): Money → Mileage shows whether drive tracking is on and what is missing (Location set to Always, Precise Location, notifications). Swiping the app closed can stop it noticing drives until the phone wakes it or the app is opened. Drives under half a km are left out. The missed drive can be added with Log a trip.
+- **"A showing wasn't logged by itself"**: the phone logs a drive as a showing only when a Touchbase confirmation email gives that address and time. Any other drive asks Business, Personal or Not my car.
 - **"Which km count?"**: the trip log is business trips only. Total km come from the odometer readings.
 
 ### Where to Find It

@@ -69,6 +69,12 @@ export function scheduleLine(showings: number, appointments: number, t: Translat
   return null;
 }
 
+/** Drives to answer count as waiting, so "Nothing waiting" never sits above one. */
+export function withDrives(context: NextUpView["context"], drives: number): NextUpView["context"] {
+  if (drives === 0 || context.kind === "schedule") return context;
+  return { kind: "waiting", count: drives + (context.kind === "waiting" ? context.count : 0) };
+}
+
 /** The one line of context under the greeting. */
 export function contextLine(context: NextUpView["context"], t: Translate): string {
   if (context.kind === "schedule") return scheduleLine(context.showings, context.appointments, t) ?? t("welcome.allClear");

@@ -58,7 +58,7 @@ import {
   textPlan,
   type HandfulShown,
 } from "@/lib/next-up-view";
-import { handledToast } from "@/lib/next-up-copy";
+import { handledToast, withDrives } from "@/lib/next-up-copy";
 import { scoreView } from "@/lib/score-view";
 import { SCORE_SHEETS_CLOSED, scoreSheets } from "@/lib/score-sheets";
 import { localISODate } from "@agent-runway/core/lib/local-date";
@@ -67,6 +67,8 @@ import { sendQueuedText } from "@/lib/send-queued-text";
 import { queuedTextDeps } from "@/lib/queued-text-deps";
 import { WelcomeHeader } from "@/components/next-up/WelcomeHeader";
 import { NextUpStack } from "@/components/next-up/NextUpStack";
+import { DriveQuestion } from "@/components/drives/DriveQuestion";
+import { useDrivesStore } from "@/stores/drives-store";
 import { AlsoWaitingList } from "@/components/next-up/AlsoWaitingList";
 import { AllClearCard } from "@/components/next-up/AllClearCard";
 import { LaterSheet } from "@/components/next-up/LaterSheet";
@@ -240,16 +242,21 @@ export default function DashboardScreen() {
     setRefreshing(false);
   };
 
+  // With drive tracking on, the phone asks about each drive itself.
+  const drivesWaiting = useDrivesStore((d) => d.rows.filter((r) => !r.showing).length);
+  const drivesTracked = useDrivesStore((d) => d.status?.enabled === true && d.status.access === "always");
+
   // Next up, rebuilt from the stores on every change and every clock tick.
   const { clock, view } = useMemo(() => {
     const clock = nextUpClock(now);
     const view = buildNextUp(nextUpInput({
-      clients, tasks, pipeline, clientRecords, receipts, outreachQueue, schedule, tripsLoggedToday,
+      clients, tasks, pipeline, clientRecords, receipts, outreachQueue, schedule,
+      tripsLoggedToday: drivesTracked ? Math.max(1, tripsLoggedToday) : tripsLoggedToday,
       briefingCount: briefingItemCount(dailyBriefing, morningList, clock.today),
       payload, localSnoozes, voiceNoteDoneOn, handfulShown,
     }, clock, now));
     return { clock, view };
-  }, [now, clients, tasks, pipeline, clientRecords, receipts, outreachQueue, schedule, tripsLoggedToday,
+  }, [now, clients, tasks, pipeline, clientRecords, receipts, outreachQueue, schedule, tripsLoggedToday, drivesTracked,
       dailyBriefing, morningList, payload, localSnoozes, voiceNoteDoneOn, handfulShown]);
 
   // The handful row's tap lasts until the band changes: then let it go.
@@ -544,6 +551,8 @@ export default function DashboardScreen() {
 
       <ScrollView
         ref={scrollRef}
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: Space.xl, paddingBottom: addButtonClearance(0) }}
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={c.primary} />}
@@ -553,7 +562,7 @@ export default function DashboardScreen() {
           <WelcomeHeader
             firstName={displayName.split(" ")[0]}
             band={clock.band}
-            context={view.context}
+            context={withDrives(view.context, drivesWaiting)}
             progress={view.progress}
             streak={streak}
             badge={<ScoreBadge view={score} onPress={() => dispatchSheets({ type: "open_score" })} />}
@@ -589,6 +598,13 @@ export default function DashboardScreen() {
           </Pressable>
         )}
 
+        {/* ── A drive to answer, while it's fresh ── */}
+        {drivesWaiting > 0 && (
+          <View style={{ marginBottom: Space.xl }}>
+            <DriveQuestion />
+          </View>
+        )}
+
         {/* ── 3. Next up, or (with nothing on it) all clear and what's next, in its place ── */}
         {view.stack.length > 0 ? (
           <FadeIn delay={60}>
@@ -596,7 +612,7 @@ export default function DashboardScreen() {
               <NextUpStack cards={view.stack} onAction={handleAction} busyKey={busyKey} focus={stackFocus} />
             </View>
           </FadeIn>
-        ) : (
+        ) : drivesWaiting > 0 ? null : (
           <FadeIn delay={60}>
             <View style={{ marginBottom: Space.xl }}>
               <AllClearCard allClear={view.allClear} hasRows={view.alsoWaiting.length > 0} today={clock.today} />

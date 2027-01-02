@@ -149,6 +149,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = async () => {
     // Before the session goes: the server needs it to switch this phone off.
     await import("./notifications").then((m) => m.unregisterPushToken()).catch(() => undefined);
+    // Drive tracking stops, and nothing about a drive stays on the phone.
+    await import("../modules/drive-tracker").then((m) => m.default?.clear()).catch(() => undefined);
     // With no connection the server can't be told, and the session would
     // stay: sign this phone out on its own.
     const { error } = await supabase.auth.signOut();

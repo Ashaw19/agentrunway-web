@@ -44,6 +44,11 @@ export interface ApnsMessage {
   url?: string;
   /** Apple shows only the newest notification with the same id. */
   collapseId?: string;
+  /**
+   * A showing just confirmed by email. Also wakes the app so the phone has
+   * the showing before he drives to it (modules/drive-tracker).
+   */
+  showing?: { id: string; address: string; startsAt: string; endsAt: string };
 }
 
 export type ApnsResult =
@@ -100,7 +105,9 @@ export function apnsPayload(message: ApnsMessage): string {
     aps: {
       alert: { title: clip(message.title, TITLE_MAX), body: clip(message.body, BODY_MAX) },
       sound: "default",
+      ...(message.showing ? { "content-available": 1 } : {}),
     },
+    ...(message.showing ? { showing: message.showing } : {}),
     ...(message.url ? { body: { url: message.url } } : {}),
   });
 }

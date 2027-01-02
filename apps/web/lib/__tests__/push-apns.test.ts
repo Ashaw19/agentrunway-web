@@ -43,6 +43,14 @@ describe("apnsPayload", () => {
     expect(p.body).toEqual({ url: "https://agentrunway.ca/assistant" });
     expect(JSON.parse(apnsPayload({ title: "a", body: "b" })).body).toBeUndefined();
   });
+
+  it("a confirmed showing rides along and wakes the app", () => {
+    const showing = { id: "s1", address: "12 Sample Drive", startsAt: "2026-12-20T17:00:00.000Z", endsAt: "2026-12-20T17:30:00.000Z" };
+    const p = JSON.parse(apnsPayload({ title: "a", body: "b", showing }));
+    expect(p.showing).toEqual(showing);
+    expect(p.aps["content-available"]).toBe(1);
+    expect(JSON.parse(apnsPayload({ title: "a", body: "b" })).aps["content-available"]).toBeUndefined();
+  });
 });
 
 describe("sendApns", () => {

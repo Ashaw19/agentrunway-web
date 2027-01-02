@@ -208,6 +208,7 @@ import {
 import { createAssistantTools, describeContactTrust } from "@/lib/ai/assistant-tools";
 import { createPeopleTools } from "@/lib/ai/people-tools";
 import { createOfferTools } from "@/lib/ai/offer-tools";
+import { createDriveTools } from "@/lib/ai/drive-tools";
 import { unsureWrite } from "@/lib/ai/tool-failure";
 
 /**
@@ -254,6 +255,7 @@ export const NEEDS_APPROVAL_TOOLS = new Set([
   "deleteRecurringExpense",
   "logExpense",
   "logMileage",
+  "answerDrive",
   // Vehicle logbook (CRA's simplified method)
   "startLogbookPeriod",
   "recordOdometerReading",
@@ -366,6 +368,11 @@ export const APPROVAL_DESCRIPTIONS: Record<string, (args: Record<string, unknown
     const km = typeof args.km === "number" ? `${args.km} km` : "a trip";
     const vehicle = typeof args.vehicleName === "string" && args.vehicleName ? ` in ${args.vehicleName}` : "";
     return `Log ${km}${odo}${vehicle} on ${args.tripDate}: "${String(args.description ?? "").slice(0, 60)}"`;
+  },
+  answerDrive: (args) => {
+    if (args.answer === "personal") return "Mark this drive personal. It stays out of the mileage log and its places are removed.";
+    if (args.answer === "not_my_car") return "Mark this drive as not your car. It stays out of the mileage log and its places are removed.";
+    return `Log this drive as a business trip: "${String(args.description || args.purpose || "").slice(0, 80)}"`;
   },
   startLogbookPeriod: (args) => {
     const kind = args.kind === "sample" ? "3-month sample period" : "12-month base year";
@@ -4961,6 +4968,8 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
     ...createPeopleTools(supabase, userId),
     // Offers, listing showings and price changes (lib/ai/offer-tools.ts).
     ...createOfferTools(supabase, userId),
+    // Drives the phone noticed (lib/ai/drive-tools.ts).
+    ...createDriveTools(supabase, userId),
   };
 }
 
@@ -5010,6 +5019,8 @@ export function createCoreAgentTools(supabase: SupabaseClient, userId: string): 
     logExpense: all.logExpense,
     updateExpense: all.updateExpense,
     logMileage: all.logMileage,
+    getWaitingDrives: all.getWaitingDrives,
+    answerDrive: all.answerDrive,
     logbookStatus: all.logbookStatus,
     startLogbookPeriod: all.startLogbookPeriod,
     recordOdometerReading: all.recordOdometerReading,
@@ -5120,6 +5131,8 @@ export function createPersonaAgentTools(
       logExpense: all.logExpense,
       updateExpense: all.updateExpense,
       logMileage: all.logMileage,
+      getWaitingDrives: all.getWaitingDrives,
+      answerDrive: all.answerDrive,
       // CRA's vehicle logbook: status (read), and the writes the agent asks for.
       logbookStatus: all.logbookStatus,
       startLogbookPeriod: all.startLogbookPeriod,

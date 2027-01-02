@@ -13,7 +13,7 @@
  * per-km rate figure is shown here.
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -41,6 +41,9 @@ import { useMileageStore, RECENT_TRIPS_SHOWN, type RecentTrip } from "@/stores/m
 import { Button, EmptyState, Input, Sheet } from "@/components/ui";
 import { DateField } from "@/components/ui/DateField";
 import { useColors, useTheme, shadows, Space, Radius, Type } from "@/lib/theme";
+import { useT } from "@/lib/useT";
+import { syncDrives, useDrivesStore } from "@/stores/drives-store";
+import { DrivesCard } from "./DrivesCard";
 import { ADD_CLEARANCE } from "@/components/add/AddButton";
 import type { ListScrollEvent } from "@/lib/hide-on-scroll";
 import { MILEAGE_TRIP_PURPOSES } from "@agent-runway/core/lib/vehicle-logbook-writes";
@@ -80,7 +83,13 @@ const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 // ── Screen ─────────────────────────────────────────────────────────────────
 
 /** Mileage, a view of the Money tab. `keyboardOffset`: the Money header's height. */
-export default function MileageView({ keyboardOffset = 0, onScroll }: { keyboardOffset?: number; onScroll?: (e: ListScrollEvent) => void } = {}) {
+export default function MileageView({ keyboardOffset = 0, onScroll, addTrip = false, onAddTripHandled }: {
+  keyboardOffset?: number;
+  onScroll?: (e: ListScrollEvent) => void;
+  /** The "+" sheet's Trip: open the by-hand form. */
+  addTrip?: boolean;
+  onAddTripHandled?: () => void;
+} = {}) {
   const c = useColors();
   const { mode } = useTheme();
   const sh = shadows(mode);
@@ -107,11 +116,22 @@ export default function MileageView({ keyboardOffset = 0, onScroll }: { keyboard
   const [readingKm, setReadingKm] = useState("");
   const [savingReading, setSavingReading] = useState(false);
 
+  // With the phone tracking drives, the form is for the odd missed one.
+  const { t } = useT("profile");
+  const tracking = useDrivesStore((d) => d.status?.enabled === true);
+  const [byHand, setByHand] = useState(false);
+  useEffect(() => {
+    if (!addTrip) return;
+    setByHand(true);
+    onAddTripHandled?.();
+  }, [addTrip, onAddTripHandled]);
+
   const [showRules, setShowRules] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
       fetch();
+      void syncDrives();
       // The declared share comes from user_settings; load it if the app has not yet.
       const data = useDataStore.getState();
       if (!data.settings) data.fetchAll();
@@ -217,7 +237,10 @@ export default function MileageView({ keyboardOffset = 0, onScroll }: { keyboard
         : null,
     );
     setSaving(false);
-    if (ok) resetForm();
+    if (ok) {
+      resetForm();
+      setByHand(false);
+    }
   };
 
   const openReading = (r: ReadingDue) => {
@@ -295,119 +318,125 @@ export default function MileageView({ keyboardOffset = 0, onScroll }: { keyboard
           </View>
         )}
 
-        {/* ── Log a trip ── */}
-        <View style={{ gap: Space.sm }}>
-          {sectionTitle("Log a trip")}
-          <View style={card}>
-            {lastTrip && (
-              <Pressable
-                onPress={() => repeatLastTrip(lastTrip)}
-                accessibilityRole="button"
-                accessibilityLabel={`Repeat last trip: ${lastTrip.description}`}
-                style={({ pressed }) => ({
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: Space.md,
-                  padding: Space.md,
-                  borderRadius: Radius.md,
-                  backgroundColor: c.primaryDim,
-                  opacity: pressed ? 0.7 : 1,
-                })}
-              >
-                <Ionicons name="repeat" size={20} color={c.primary} />
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={[Type.bodyBold, { color: c.primary }]}>Repeat last trip</Text>
-                  <Text style={[Type.caption, { color: c.textMuted }]} numberOfLines={1}>
-                    {`${lastTrip.description} · ${fmtKm(lastTrip.km)}`}
-                  </Text>
-                </View>
-              </Pressable>
-            )}
+        <DrivesCard />
 
-            <DateField label="Date" value={tripDate} onChange={setTripDate} />
-
-            {activeVehicles.length > 1 && (
-              <View style={{ gap: Space.xs }}>
-                <Text style={[Type.caption, { color: c.textMuted, marginLeft: Space.xs }]}>Vehicle</Text>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: Space.sm }}>
-                  {activeVehicles.map((v) => chip(v.name, v.id === vehicleId, () => setPickedVehicleId(v.id), v.id))}
-                </View>
-              </View>
-            )}
-
-            <Input
-              label="Description"
-              value={description}
-              onChange={setDescription}
-              placeholder="Where and why, e.g. Client showing, 123 Main St"
-            />
-
-            <View style={{ gap: Space.xs }}>
-              <Text style={[Type.caption, { color: c.textMuted, marginLeft: Space.xs }]}>Purpose</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: Space.sm }}>
-                {PURPOSES.map((p) => chip(p, purpose === p, () => setPurpose(purpose === p ? null : p)))}
-              </View>
-            </View>
-
-            <Input label="From" value={fromLoc} onChange={setFromLoc} placeholder="e.g. Home office" />
-            <Input label="To" value={toLoc} onChange={setToLoc} placeholder="e.g. 123 Main St" />
-            {places.length > 0 && (
-              <View style={{ gap: Space.xs }}>
-                <Text style={[Type.caption, { color: c.textMuted, marginLeft: Space.xs }]}>Saved places</Text>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: Space.sm }}>
-                  {places.map((p) => chip(p.name, sameText(placeText(p), toLoc), () => pickPlace(p), p.id))}
-                </View>
-              </View>
-            )}
-
-            <View style={{ gap: Space.xs }}>
-              <Text style={[Type.caption, { color: c.textMuted, marginLeft: Space.xs }]}>Distance</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: Space.sm }}>
-                {chip("Km driven", distanceMode === "km", () => setDistanceMode("km"))}
-                {chip("Odometer start and end", distanceMode === "odometer", () => setDistanceMode("odometer"))}
-              </View>
-            </View>
-            {distanceMode === "km" ? (
-              <Input label="Km" value={km} onChange={setKm} placeholder="0" keyboardType="decimal-pad" />
-            ) : (
-              <View style={{ gap: Space.xs }}>
-                <View style={{ flexDirection: "row", gap: Space.md }}>
-                  <View style={{ flex: 1 }}>
-                    <Input label="Odometer at start" value={odoStart} onChange={setOdoStart} placeholder="km" keyboardType="decimal-pad" />
+        {/* ── Log a trip: folded away while the phone tracks drives ── */}
+        {tracking && !byHand ? (
+          <Button variant="secondary" icon="add" label={t("drives.addByHand")} onPress={() => setByHand(true)} />
+        ) : (
+          <View style={{ gap: Space.sm }}>
+            {sectionTitle("Log a trip")}
+            <View style={card}>
+              {lastTrip && (
+                <Pressable
+                  onPress={() => repeatLastTrip(lastTrip)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Repeat last trip: ${lastTrip.description}`}
+                  style={({ pressed }) => ({
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: Space.md,
+                    padding: Space.md,
+                    borderRadius: Radius.md,
+                    backgroundColor: c.primaryDim,
+                    opacity: pressed ? 0.7 : 1,
+                  })}
+                >
+                  <Ionicons name="repeat" size={20} color={c.primary} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[Type.bodyBold, { color: c.primary }]}>Repeat last trip</Text>
+                    <Text style={[Type.caption, { color: c.textMuted }]} numberOfLines={1}>
+                      {`${lastTrip.description} · ${fmtKm(lastTrip.km)}`}
+                    </Text>
                   </View>
-                  <View style={{ flex: 1 }}>
-                    <Input label="Odometer at end" value={odoEnd} onChange={setOdoEnd} placeholder="km" keyboardType="decimal-pad" />
+                </Pressable>
+              )}
+
+              <DateField label="Date" value={tripDate} onChange={setTripDate} />
+
+              {activeVehicles.length > 1 && (
+                <View style={{ gap: Space.xs }}>
+                  <Text style={[Type.caption, { color: c.textMuted, marginLeft: Space.xs }]}>Vehicle</Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: Space.sm }}>
+                    {activeVehicles.map((v) => chip(v.name, v.id === vehicleId, () => setPickedVehicleId(v.id), v.id))}
                   </View>
                 </View>
-                {odometerKm != null && (
-                  <Text style={[Type.caption, { color: c.textMuted, marginLeft: Space.xs }]}>
-                    {`Trip: ${fmtKm(odometerKm)}`}
-                  </Text>
-                )}
-              </View>
-            )}
+              )}
 
-            {canSavePlace && (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: Space.md }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[Type.bodyBold, { color: c.text }]}>Save as a place</Text>
-                  <Text style={[Type.caption, { color: c.textDim }]}>
-                    Adds this destination and its km to your saved places.
-                  </Text>
+              <Input
+                label="Description"
+                value={description}
+                onChange={setDescription}
+                placeholder="Where and why, e.g. Client showing, 123 Main St"
+              />
+
+              <View style={{ gap: Space.xs }}>
+                <Text style={[Type.caption, { color: c.textMuted, marginLeft: Space.xs }]}>Purpose</Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: Space.sm }}>
+                  {PURPOSES.map((p) => chip(p, purpose === p, () => setPurpose(purpose === p ? null : p)))}
                 </View>
-                <Switch
-                  value={savePlace}
-                  onValueChange={setSavePlace}
-                  trackColor={{ false: c.textFaint, true: c.primary }}
-                  thumbColor="#FFFFFF"
-                  ios_backgroundColor={c.textFaint}
-                />
               </View>
-            )}
 
-            <Button label="Save trip" icon="checkmark" onPress={saveTrip} loading={saving} />
+              <Input label="From" value={fromLoc} onChange={setFromLoc} placeholder="e.g. Home office" />
+              <Input label="To" value={toLoc} onChange={setToLoc} placeholder="e.g. 123 Main St" />
+              {places.length > 0 && (
+                <View style={{ gap: Space.xs }}>
+                  <Text style={[Type.caption, { color: c.textMuted, marginLeft: Space.xs }]}>Saved places</Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: Space.sm }}>
+                    {places.map((p) => chip(p.name, sameText(placeText(p), toLoc), () => pickPlace(p), p.id))}
+                  </View>
+                </View>
+              )}
+
+              <View style={{ gap: Space.xs }}>
+                <Text style={[Type.caption, { color: c.textMuted, marginLeft: Space.xs }]}>Distance</Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: Space.sm }}>
+                  {chip("Km driven", distanceMode === "km", () => setDistanceMode("km"))}
+                  {chip("Odometer start and end", distanceMode === "odometer", () => setDistanceMode("odometer"))}
+                </View>
+              </View>
+              {distanceMode === "km" ? (
+                <Input label="Km" value={km} onChange={setKm} placeholder="0" keyboardType="decimal-pad" />
+              ) : (
+                <View style={{ gap: Space.xs }}>
+                  <View style={{ flexDirection: "row", gap: Space.md }}>
+                    <View style={{ flex: 1 }}>
+                      <Input label="Odometer at start" value={odoStart} onChange={setOdoStart} placeholder="km" keyboardType="decimal-pad" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Input label="Odometer at end" value={odoEnd} onChange={setOdoEnd} placeholder="km" keyboardType="decimal-pad" />
+                    </View>
+                  </View>
+                  {odometerKm != null && (
+                    <Text style={[Type.caption, { color: c.textMuted, marginLeft: Space.xs }]}>
+                      {`Trip: ${fmtKm(odometerKm)}`}
+                    </Text>
+                  )}
+                </View>
+              )}
+
+              {canSavePlace && (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: Space.md }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[Type.bodyBold, { color: c.text }]}>Save as a place</Text>
+                    <Text style={[Type.caption, { color: c.textDim }]}>
+                      Adds this destination and its km to your saved places.
+                    </Text>
+                  </View>
+                  <Switch
+                    value={savePlace}
+                    onValueChange={setSavePlace}
+                    trackColor={{ false: c.textFaint, true: c.primary }}
+                    thumbColor="#FFFFFF"
+                    ios_backgroundColor={c.textFaint}
+                  />
+                </View>
+              )}
+
+              <Button label="Save trip" icon="checkmark" onPress={saveTrip} loading={saving} />
+            </View>
           </View>
-        </View>
+        )}
 
         {/* ── Odometer readings ── */}
         {showReadings && use && (

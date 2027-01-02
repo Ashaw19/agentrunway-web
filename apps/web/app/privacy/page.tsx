@@ -12,8 +12,8 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-const LAST_UPDATED = "April 25, 2026";
-const EFFECTIVE_DATE = "April 25, 2026";
+const LAST_UPDATED = "January 2, 2027";
+const EFFECTIVE_DATE = "January 2, 2027";
 
 export default function PrivacyPage() {
   return (
@@ -147,6 +147,23 @@ export default function PrivacyPage() {
                   <strong className="text-slate-300">AI interactions</strong>{" "}
                   — prompts, queries, and inputs you provide to AI features,
                   including chat messages and outreach editing.
+                </li>
+                <li>
+                  <strong className="text-slate-300">Drives (iPhone app, only if you turn it on)</strong>{" "}
+                  — when you turn on drive tracking, the app uses your
+                  phone&apos;s location to notice a drive. Location points are
+                  used on the phone to measure the drive and are not sent to
+                  Agent Runway, and no route is saved. Agent Runway receives
+                  the drive&apos;s date, times, distance, and the street and
+                  city where it started and ended. If you mark a drive
+                  personal, or not your car, the places are deleted and only
+                  the date, times and distance are kept (an answer given
+                  through Flight Crew can be undone for 30 days, and the
+                  places are kept with that undo until then). Apple&apos;s map
+                  service turns the start and end points into addresses and
+                  measures the first stretch of road. You
+                  can turn drive tracking off at any time in the app or in
+                  your phone&apos;s settings.
                 </li>
               </ul>
 

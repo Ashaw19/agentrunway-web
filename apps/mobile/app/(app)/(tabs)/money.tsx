@@ -2,7 +2,8 @@
  * Money: Expenses, Mileage and Forecast behind one control (2026-10-20; they
  * were three rows on More, and "Scan Receipt" was the whole Expenses page).
  * `/money?view=expenses|mileage|forecast` picks the view (lib/app-nav.ts);
- * `scan=1` opens the receipt camera once (the "+" sheet's Receipt).
+ * `scan=1` opens the receipt camera once (the "+" sheet's Receipt); `trip=1`
+ * opens the by-hand trip form (the "+" sheet's Trip).
  *
  * All three views stay mounted and only the chosen one shows, so switching
  * views never throws away a receipt being reviewed (as switching tabs
@@ -27,7 +28,7 @@ export default function MoneyScreen() {
   const c = useColors();
   const router = useRouter();
   const { t } = useT("common");
-  const params = useLocalSearchParams<{ view?: string; scan?: string }>();
+  const params = useLocalSearchParams<{ view?: string; scan?: string; trip?: string }>();
   const view = moneyView(params.view);
 
   const select = (next: MoneyView) => {
@@ -36,6 +37,7 @@ export default function MoneyScreen() {
     router.setParams({ view: next });
   };
   const scanHandled = useCallback(() => router.setParams({ scan: undefined }), [router]);
+  const tripHandled = useCallback(() => router.setParams({ trip: undefined }), [router]);
   // Where the views start: the keyboard-avoiding forms in them need it.
   const [viewsTop, setViewsTop] = useState(0);
   const plus = useHideOnScroll(view);
@@ -69,7 +71,7 @@ export default function MoneyScreen() {
           <ExpensesView autoScan={params.scan === "1"} onAutoScanHandled={scanHandled} keyboardOffset={viewsTop} onScroll={plus.onScroll} />
         </View>
         <View style={shown("mileage")}>
-          <MileageView keyboardOffset={viewsTop} onScroll={plus.onScroll} />
+          <MileageView addTrip={params.trip === "1"} onAddTripHandled={tripHandled} keyboardOffset={viewsTop} onScroll={plus.onScroll} />
         </View>
         <View style={shown("forecast")}>
           <ForecastView onScroll={plus.onScroll} />

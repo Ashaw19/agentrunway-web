@@ -70,7 +70,7 @@ export type AddFormAction = "voice" | "log" | "todo" | "potential";
 /** Where the other add actions go. */
 export const ADD_TARGET: Record<Exclude<AddAction, AddFormAction>, string> = {
   receipt: NAV.scanReceipt,
-  trip: NAV.mileage,
+  trip: `${NAV.mileage}&trip=1`,
   client: `${NAV.clients}?add=1`,
   deal: `${NAV.deals}?add=1`,
 };

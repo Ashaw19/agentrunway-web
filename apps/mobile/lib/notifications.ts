@@ -82,6 +82,11 @@ export async function notificationsAllowed(): Promise<boolean> {
   return (await Notifications.getPermissionsAsync()).granted;
 }
 
+/** iOS's own prompt, if it hasn't been shown yet. False: only Settings can turn them on. */
+export async function askForNotifications(): Promise<boolean> {
+  return (await Notifications.requestPermissionsAsync()).granted;
+}
+
 /** Signing out: stop this phone getting the account's notifications. Never throws. */
 export async function unregisterPushToken(): Promise<void> {
   try {
