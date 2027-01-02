@@ -58,7 +58,7 @@ import {
   textPlan,
   type HandfulShown,
 } from "@/lib/next-up-view";
-import { handledToast } from "@/lib/next-up-copy";
+import { handledToast, withDrives } from "@/lib/next-up-copy";
 import { scoreView } from "@/lib/score-view";
 import { SCORE_SHEETS_CLOSED, scoreSheets } from "@/lib/score-sheets";
 import { localISODate } from "@agent-runway/core/lib/local-date";
@@ -243,7 +243,7 @@ export default function DashboardScreen() {
   };
 
   // With drive tracking on, the phone asks about each drive itself.
-  const driveWaiting = useDrivesStore((d) => d.rows.some((r) => !r.showing));
+  const drivesWaiting = useDrivesStore((d) => d.rows.filter((r) => !r.showing).length);
   const drivesTracked = useDrivesStore((d) => d.status?.enabled === true && d.status.access === "always");
 
   // Next up, rebuilt from the stores on every change and every clock tick.
@@ -562,7 +562,7 @@ export default function DashboardScreen() {
           <WelcomeHeader
             firstName={displayName.split(" ")[0]}
             band={clock.band}
-            context={view.context}
+            context={withDrives(view.context, drivesWaiting)}
             progress={view.progress}
             streak={streak}
             badge={<ScoreBadge view={score} onPress={() => dispatchSheets({ type: "open_score" })} />}
@@ -599,7 +599,7 @@ export default function DashboardScreen() {
         )}
 
         {/* ── A drive to answer, while it's fresh ── */}
-        {driveWaiting && (
+        {drivesWaiting > 0 && (
           <View style={{ marginBottom: Space.xl }}>
             <DriveQuestion />
           </View>
@@ -612,7 +612,7 @@ export default function DashboardScreen() {
               <NextUpStack cards={view.stack} onAction={handleAction} busyKey={busyKey} focus={stackFocus} />
             </View>
           </FadeIn>
-        ) : (
+        ) : drivesWaiting > 0 ? null : (
           <FadeIn delay={60}>
             <View style={{ marginBottom: Space.xl }}>
               <AllClearCard allClear={view.allClear} hasRows={view.alsoWaiting.length > 0} today={clock.today} />

@@ -18,6 +18,7 @@ vi.mock("@agent-runway/core/lib/drive-writers", () => ({ ...core, SHOWING_PURPOS
 import { driveRows, lastPurposes, syncPhoneDrives, whatFor, SHOWING_KEPT_MS, type Tracker } from "../drive-sync";
 import { driveStop, houseAndStreet, type StopRecords } from "../drive-stop";
 import { driveWhen } from "../drive-when";
+import { withDrives } from "../next-up-copy";
 
 const NOW = Date.parse("2027-01-05T18:00:00Z");
 const ok = { ok: true, message: "ok" };
@@ -185,6 +186,16 @@ describe("the list and the words", () => {
     expect(driveWhen(at(5, 13, 5), at(5, 13, 22), now, "en", { today: "Today", yesterday: "Yesterday" })).toMatch(/^Today, 1:05\sPM – 1:22\sPM$/);
     expect(driveWhen(at(4, 9, 0), at(4, 9, 10), now, "en", { today: "Today", yesterday: "Yesterday" })).toMatch(/^Yesterday, /);
     expect(driveWhen(at(2, 9, 0), at(2, 9, 10), now, "en", { today: "Today", yesterday: "Yesterday" })).toMatch(/^Saturday, Jan 2, /);
+  });
+});
+
+describe("drives on Today", () => {
+  it("counts them as waiting, and leaves the day's showings line alone", () => {
+    expect(withDrives({ kind: "all_clear" }, 2)).toEqual({ kind: "waiting", count: 2 });
+    expect(withDrives({ kind: "waiting", count: 3 }, 1)).toEqual({ kind: "waiting", count: 4 });
+    expect(withDrives({ kind: "all_clear" }, 0)).toEqual({ kind: "all_clear" });
+    const day = { kind: "schedule", showings: 1, appointments: 0 } as const;
+    expect(withDrives(day, 1)).toBe(day);
   });
 });
 
