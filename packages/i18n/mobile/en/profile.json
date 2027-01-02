@@ -562,6 +562,7 @@
       "home": "Home of {{label}}"
     },
     "today": "Today",
-    "yesterday": "Yesterday"
+    "yesterday": "Yesterday",
+    "more": "More"
   }
 }

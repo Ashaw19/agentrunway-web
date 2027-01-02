@@ -23,6 +23,9 @@ import { Radius, Space, Type, shadows, useColors, useTheme } from "@/lib/theme";
 import { useT } from "@/lib/useT";
 
 const ease = () => LayoutAnimation.configureNext(LayoutAnimation.create(220, "easeInEaseOut", "opacity"));
+/** The everyday reasons, in reach without scrolling; the rest are behind More. */
+const EVERYDAY = ["Client showing", "Listing appointment", "Client meeting", "Open house", "Property inspection"] as const;
+const OTHERS = MILEAGE_TRIP_PURPOSES.filter((p) => p !== "Other business" && !(EVERYDAY as readonly string[]).includes(p));
 const tap = () => void Haptics.selectionAsync().catch(() => undefined);
 
 export function DriveQuestion() {
@@ -41,7 +44,7 @@ function Question({ drive, waiting }: { drive: DriveRow; waiting: DriveRow[] }) 
   const { listings, pipeline, clients } = useDataStore();
   const stop = useMemo(() => driveStop(drive.toPlace, drive.startedAt, { listings, pipeline, clients }), [drive.toPlace, drive.startedAt, listings, pipeline, clients]);
   const likely = stop ? stop.answer : last ?? null;
-  const [step, setStep] = useState<"ask" | "for" | "type">("ask");
+  const [step, setStep] = useState<"ask" | "for" | "more" | "type">("ask");
   const [typed, setTyped] = useState("");
   useEffect(() => setTyped(""), [drive.id]);
 
@@ -78,22 +81,24 @@ function Question({ drive, waiting }: { drive: DriveRow; waiting: DriveRow[] }) 
       })}
     >
       <Ionicons name={icon} size={20} color={filled ? "#FFFFFF" : c.primary} />
-      <Text style={[Type.bodyBold, { color: filled ? "#FFFFFF" : c.primary }]} maxFontSizeMultiplier={1.4}>{label}</Text>
+      <Text style={[Type.bodyBold, { color: filled ? "#FFFFFF" : c.text }]} maxFontSizeMultiplier={1.4}>{label}</Text>
     </Pressable>
   );
 
-  const pick = (label: string, onPress: () => void, filled = false) => (
+  const pick = (label: string, onPress: () => void, quiet = false) => (
     <Pressable
       key={label}
       onPress={onPress}
       accessibilityRole="button"
       style={({ pressed }) => ({
-        minHeight: 44, paddingHorizontal: Space.lg, borderRadius: Radius.pill, justifyContent: "center",
-        backgroundColor: filled ? c.primary : c.primaryDim,
+        flexBasis: "47%", flexGrow: 1, minHeight: 52, paddingHorizontal: Space.sm, paddingVertical: Space.xs, borderRadius: Radius.lg,
+        alignItems: "center", justifyContent: "center",
+        backgroundColor: quiet ? "transparent" : c.primaryDim,
+        borderWidth: 1, borderColor: quiet ? c.cardBorder : "transparent",
         opacity: pressed ? 0.7 : 1,
       })}
     >
-      <Text style={[Type.bodyBold, { color: filled ? "#FFFFFF" : c.primary }]}>{label}</Text>
+      <Text style={[Type.caption, { color: quiet ? c.textSecondary : c.text, fontWeight: "600", textAlign: "center" }]}>{label}</Text>
     </Pressable>
   );
 
@@ -161,14 +166,14 @@ function Question({ drive, waiting }: { drive: DriveRow; waiting: DriveRow[] }) 
         </>
       )}
 
-      {step === "for" && (
+      {(step === "for" || step === "more") && (
         <View style={{ gap: Space.md }}>
           <Text style={[Type.h3, { color: c.text }]}>{t("drives.whatFor")}</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: Space.sm }}>
-            {MILEAGE_TRIP_PURPOSES.filter((p) => p !== "Other business").map((p) => pick(purposeName(p), () => answer("business", p)))}
-            {pick(t("drives.somethingElse"), () => go("type"))}
+            {(step === "for" ? EVERYDAY : OTHERS).map((p) => pick(purposeName(p), () => answer("business", p)))}
+            {step === "for" ? pick(t("drives.more"), () => go("more"), true) : pick(t("drives.somethingElse"), () => go("type"), true)}
           </View>
-          {link(t("drives.back"), () => go("ask"))}
+          {link(t("drives.back"), () => go(step === "for" ? "ask" : "for"))}
         </View>
       )}
 
@@ -176,7 +181,7 @@ function Question({ drive, waiting }: { drive: DriveRow; waiting: DriveRow[] }) 
         <View style={{ gap: Space.md }}>
           <Input label={t("drives.whatFor")} value={typed} onChange={setTyped} placeholder={t("drives.whatForHint")} />
           <Button label={t("drives.save")} icon="checkmark" disabled={!typed.trim()} onPress={() => answer("business", typed.trim())} />
-          {link(t("drives.back"), () => go("for"))}
+          {link(t("drives.back"), () => go("more"))}
         </View>
       )}
     </View>

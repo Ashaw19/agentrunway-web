@@ -532,6 +532,7 @@
       "home": "Domicile de {{label}}"
     },
     "today": "Aujourd'hui",
-    "yesterday": "Hier"
+    "yesterday": "Hier",
+    "more": "Plus"
   }
 }
