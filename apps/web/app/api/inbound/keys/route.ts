@@ -2,7 +2,8 @@
  * Settings → Website leads: the signed-in user's inbound key.
  *
  *   GET    connection status: key prefix, when it was made, last used, and
- *          how many events arrived in the last 7 days
+ *          how many events arrived in the last 7 days, and how many sales
+ *          pitches were kept out of the clients in the last 30
  *   POST   make a new key. Any active key is revoked first, so there is only
  *          ever one. The key is returned ONCE and never stored in the clear.
  *   DELETE revoke the active key (disconnects the website)
@@ -27,7 +28,8 @@ export async function GET() {
   if (!user) return NextResponse.json({ error: "Sign in first." }, { status: 401 });
 
   const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
-  const [keyRes, countRes, lastRes] = await Promise.all([
+  const since30 = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const [keyRes, countRes, lastRes, pitchRes] = await Promise.all([
     supabase.from("inbound_keys")
       .select("key_prefix, created_at, last_used_at")
       .eq("user_id", user.id).is("revoked_at", null)
@@ -39,6 +41,9 @@ export async function GET() {
       .select("received_at")
       .eq("user_id", user.id)
       .order("received_at", { ascending: false }).limit(1).maybeSingle(),
+    supabase.from("inbound_events")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", user.id).eq("outcome", "sales_pitch").gte("received_at", since30),
   ]);
   if (keyRes.error) return NextResponse.json({ error: "Couldn't load the connection." }, { status: 500 });
 
@@ -49,6 +54,7 @@ export async function GET() {
     lastUsedAt:   keyRes.data?.last_used_at ?? null,
     eventsLast7d: countRes.count ?? 0,
     lastEventAt:  lastRes.data?.received_at ?? null,
+    pitchesLast30d: pitchRes.count ?? 0,
   });
 }
 

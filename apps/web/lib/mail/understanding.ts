@@ -329,6 +329,7 @@ ${CATEGORY_LINES}
 Lead:
 - Fill lead only when someone else passes on one person's request to see, buy or sell a home or to work with Andrew: a lead-assignment notice, a website or portal form, a showing request or inquiry sent by a service, or such a notice forwarded by a colleague. Otherwise lead is null.
 - A person writing to Andrew themselves about a home is not a lead: leave lead null and use newPerson for them as usual.
+- Someone selling to Andrew is not a lead, even through a website form: website design, SEO, marketing, lead generation, software, recruiting and the like. Leave lead null, use no newPerson for them, and set replyOwed to false.
 - The lead is the person passed on, never the sender, the forwarder or a service.
 - Copy name, email, phone and property exactly as the email shows them. Use "" for any the email doesn't give.
 - message is the person's own words copied exactly, or "".
