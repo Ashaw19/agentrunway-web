@@ -459,7 +459,7 @@
     },
     "offTitle": "Suivre mes trajets",
     "offBody": "Conduisez, c'est tout. Votre téléphone mesure chaque trajet et vous pose une question après votre stationnement.",
-    "offPoint1": "Une seule touche : personnel, ou le but du trajet",
+    "offPoint1": "Une touche pour un trajet personnel, deux pour un trajet de travail",
     "offPoint2": "Les visites réservées par Touchbase sont consignées toutes seules",
     "offPoint3": "Votre itinéraire n'est pas conservé. Un trajet personnel ne garde que sa date, ses heures et ses km",
     "turnOn": "Activer",

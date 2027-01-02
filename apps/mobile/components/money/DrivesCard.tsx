@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Alert, Linking, Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import tracker from "@/modules/drive-tracker";
+import { askForNotifications } from "@/lib/notifications";
 import { driveWhen } from "@/lib/drive-when";
 import { useDrivesStore } from "@/stores/drives-store";
 import { Button, Sheet } from "@/components/ui";
@@ -19,7 +20,7 @@ export function DrivesCard() {
   const c = useColors();
   const { mode } = useTheme();
   const { t, locale } = useT("profile");
-  const { status, notifications, rows, unsent, setEnabled, notShowing } = useDrivesStore();
+  const { status, notifications, rows, unsent, refresh, setEnabled, notShowing } = useDrivesStore();
   const [about, setAbout] = useState(false);
   const [turning, setTurning] = useState(false);
 
@@ -69,7 +70,11 @@ export function DrivesCard() {
     : !notifications ? "needNotifications"
     : !status.backgroundRefresh ? "needRefresh"
     : null;
-  const fix = () => (status.access === "notAsked" ? void tracker?.askPermission() : openSettings());
+  const fix = async () => {
+    if (status.access === "notAsked") return tracker?.askPermission();
+    if (problem === "needNotifications" && (await askForNotifications().catch(() => false))) return refresh();
+    openSettings();
+  };
 
   const off = () =>
     Alert.alert(t("drives.turnOffTitle"), t("drives.turnOffBody"), [
@@ -84,7 +89,7 @@ export function DrivesCard() {
     <View style={{ gap: Space.lg }}>
       {problem && (
         <Pressable
-          onPress={fix}
+          onPress={() => void fix()}
           accessibilityRole="button"
           style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: Space.md, padding: Space.lg, borderRadius: Radius.xl, backgroundColor: c.warningDim, opacity: pressed ? 0.7 : 1 })}
         >

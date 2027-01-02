@@ -73,6 +73,8 @@ struct DriveDetector: Codable {
   static let farthestStart = 3_000.0
   static let stepMeters = 10.0
   static let impossibleSpeed = 70.0
+  /// Closer readings than this are too near each other to work out a speed from.
+  static let paceSeconds = 5.0
 
   private struct Drive: Codable {
     var startedAt: Double
@@ -80,6 +82,8 @@ struct DriveDetector: Codable {
     var meters: Double
     var last: Fix
     var lastDriving: Double
+    /// The reading a missing speed is worked out from.
+    var paced: Fix
     var gap: Double
     var seen: GeoPoint
   }
@@ -119,7 +123,7 @@ struct DriveDetector: Codable {
       return me.meters(to: fix.point) > max(Self.wakeMeters, fix.accuracy) ? wake(at: fix.time) : []
     case .watching:
       if fix.accuracy <= Self.goodAccuracy {
-        let speed = speed(of: fix, after: recent.last)
+        let speed = speed(of: fix, after: recent.last { fix.time - $0.time >= Self.paceSeconds })
         let fast = speed >= Self.startSpeed
         if fast, let before = recent.last, before.speed >= Self.startSpeed, fix.time - before.time <= 60 {
           startDrive(before, fix)
@@ -171,8 +175,10 @@ struct DriveDetector: Codable {
 
   private func speed(of fix: Fix, after before: Fix?) -> Double {
     if fix.speed >= 0 { return fix.speed }
-    guard let before, fix.time - before.time >= 3 else { return 0 }
-    return before.point.meters(to: fix.point) / (fix.time - before.time)
+    guard let before, fix.time - before.time >= Self.paceSeconds else { return 0 }
+    // A move smaller than the reading's own error is no move: parked, the dot wanders.
+    let moved = before.point.meters(to: fix.point)
+    return moved > fix.accuracy ? moved / (fix.time - before.time) : 0
   }
 
   /// The GPS comes on after the car has left. The missing start is a straight
@@ -198,7 +204,7 @@ struct DriveDetector: Codable {
       meters += last.point.meters(to: next.point)
       last = next
     }
-    drive = Drive(startedAt: startedAt, start: start, meters: meters, last: last, lastDriving: fix.time, gap: gap, seen: seen[from].point)
+    drive = Drive(startedAt: startedAt, start: start, meters: meters, last: last, lastDriving: fix.time, paced: fix, gap: gap, seen: seen[from].point)
     recent = []
     phase = .driving
   }
@@ -208,7 +214,8 @@ struct DriveDetector: Codable {
     let step = drive.last.point.meters(to: fix.point)
     let seconds = max(fix.time - drive.last.time, 1)
     guard step / seconds <= Self.impossibleSpeed else { return }
-    if speed(of: fix, after: drive.last) >= Self.keepSpeed { drive.lastDriving = fix.time }
+    if speed(of: fix, after: drive.paced) >= Self.keepSpeed { drive.lastDriving = fix.time }
+    if fix.time - drive.paced.time >= Self.paceSeconds { drive.paced = fix }
     // Parked and walking away from the car: not part of the drive.
     guard fix.time - drive.lastDriving <= Self.parkingSeconds else { return }
     if step >= Self.stepMeters {

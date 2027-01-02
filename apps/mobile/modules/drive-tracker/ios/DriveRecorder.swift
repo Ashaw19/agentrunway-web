@@ -171,7 +171,7 @@ final class DriveRecorder: NSObject, CLLocationManagerDelegate {
     for l in locations where l.horizontalAccuracy >= 0 {
       handle(detector.add(Fix(
         point: GeoPoint(lat: l.coordinate.latitude, lon: l.coordinate.longitude),
-        accuracy: l.horizontalAccuracy, speed: l.speedAccuracy >= 0 ? l.speed : -1, time: l.timestamp.timeIntervalSince1970
+        accuracy: l.horizontalAccuracy, speed: l.speedAccuracy > 0 ? l.speed : -1, time: l.timestamp.timeIntervalSince1970
       )))
     }
   }

@@ -8,8 +8,8 @@ public class DriveTrackerModule: Module {
     Events("onChange")
 
     OnCreate {
-      DispatchQueue.main.async { [weak self] in
-        DriveRecorder.shared.onChange = { self?.sendEvent("onChange") }
+      DispatchQueue.main.async {
+        DriveRecorder.shared.onChange = { [weak self] in self?.sendEvent("onChange") }
       }
     }
 

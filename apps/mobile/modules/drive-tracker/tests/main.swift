@@ -120,6 +120,20 @@ do {
   check(r.drives.count == 1 && close(r.drives[0].meters, 4_300, within: 80), "worked out from distance: \(r.drives.first?.meters ?? 0)")
 }
 
+// A reading a second with no speed: a drive, and a dot wandering while parked is not.
+do {
+  var r = Run(); r.park(); r.east = 100; r.wake()
+  r.move(4_000, at: 14, reportSpeed: false)
+  check(r.detector.phase == .driving, "a drive without speeds")
+  let stop = r.east
+  for i in 0..<330 { r.now += 1; r.east = stop + (i % 7 < 3 ? 25 : -15); r.fix(speed: -1, accuracy: 40) }
+  check(r.drives.count == 1 && close(r.drives[0].meters, 4_100, within: 120), "ends though the dot wanders: \(r.drives.first?.meters ?? 0)")
+  var p = Run(); p.park(); p.east = 155; p.wake()
+  let spot = p.east
+  for i in 0..<230 { p.now += 1; p.east = spot + (i % 9 < 4 ? 30 : -18); p.fix(speed: -1, accuracy: 48) }
+  check(p.detector.phase != .driving, "a wandering dot is not a drive")
+}
+
 // Readings stop (underground parking): the clock ends the drive.
 do {
   var r = Run(); r.park(); r.wake(); r.move(3_000, at: 14); r.wait(310, fixes: false)
