@@ -23,9 +23,12 @@ import {
   User,
   Calendar,
   MessageSquare,
+  CheckCircle2,
 } from "lucide-react-native";
 import * as Haptics from "expo-haptics";
 import { useDataStore, type OutreachItem } from "@/stores/data-store";
+import { ReachOutSheet } from "@/components/outreach/ReachOutSheet";
+import { useT } from "@/lib/useT";
 import { confirmDiscard } from "@/lib/confirm-discard";
 import Toast from "@/components/Toast";
 import { sendQueuedText, textPhone } from "@/lib/send-queued-text";
@@ -96,6 +99,9 @@ export default function OutreachScreen() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [sendingId, setSendingId] = useState<string | null>(null);
+  // The opened card stays here while its sheet slides away. `seq` is a fresh sheet per opening.
+  const [opened, setOpened] = useState<{ item: OutreachItem; seq: number; visible: boolean } | null>(null);
+  const openedItem = opened && (outreachQueue.find((i) => i.id === opened.item.id) ?? opened.item);
   const [editItem, setEditItem] = useState<OutreachItem | null>(null);
   const [editSubject, setEditSubject] = useState("");
   const [editBody, setEditBody] = useState("");
@@ -152,7 +158,7 @@ export default function OutreachScreen() {
             text: "Skip",
             style: "destructive",
             onPress: async () => {
-              await skipOutreach(item.id);
+              if (!(await skipOutreach(item.id))) return; // a toast says why
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             },
           },
@@ -289,6 +295,7 @@ export default function OutreachScreen() {
                 item={item}
                 sending={sendingId === item.id}
                 onSend={() => (item.channel === "sms" ? handleSendText(item) : handleOpenEmail(item))}
+                onOpen={() => setOpened((o) => ({ item, seq: (o?.seq ?? 0) + 1, visible: true }))}
                 onEdit={() => openEdit(item)}
                 onSkip={() => handleSkip(item)}
                 c={c}
@@ -298,6 +305,17 @@ export default function OutreachScreen() {
           </View>
         )}
       </ScrollView>
+
+      {opened && openedItem && (
+        <ReachOutSheet
+          key={opened.seq}
+          item={openedItem}
+          visible={opened.visible}
+          about={openedItem.opportunity_type !== "text_message" ? opportunityLabel(openedItem.opportunity_type) : ""}
+          onSendDraft={(item) => void (item.channel === "sms" ? handleSendText(item) : handleOpenEmail(item))}
+          onClose={() => setOpened((o) => o && { ...o, visible: false })}
+        />
+      )}
 
       {/* Edit Modal */}
       <Modal
@@ -490,6 +508,7 @@ export default function OutreachScreen() {
 function OutreachCard({
   item,
   sending,
+  onOpen,
   onSend,
   onEdit,
   onSkip,
@@ -498,19 +517,26 @@ function OutreachCard({
 }: {
   item: OutreachItem;
   sending: boolean;
+  /** Opens the card: the whole message, every way to reach them, and "Already in touch?". */
+  onOpen: () => void;
   onSend: () => void;
   onEdit: () => void;
   onSkip: () => void;
   c: ReturnType<typeof useColors>;
   sh: ReturnType<typeof shadows>;
 }) {
+  const { t } = useT("clients");
   const isText = item.channel === "sms";
   const subject = isText ? (textPhone(item) ?? "No phone number") : item.final_subject || item.ai_subject || "No subject";
   const body = item.final_body || item.ai_body || "";
-  const preview = isText ? body : body.length > 100 ? body.slice(0, 100) + "..." : body;
+  // On one line: the blank line after "Hi Pat," used up the two lines shown.
+  const line = body.replace(/\s+/g, " ").trim();
+  const preview = isText ? body : line.length > 100 ? line.slice(0, 100) + "..." : line;
 
   return (
-    <View
+    <Pressable
+      onPress={onOpen}
+      accessible={false}
       style={[{
         padding: Space.lg,
         borderRadius: Radius.xl,
@@ -663,6 +689,25 @@ function OutreachCard({
           )}
         </Pressable>
       </View>
-    </View>
+
+      <Pressable
+        onPress={onOpen}
+        accessibilityRole="button"
+        style={({ pressed }) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 6,
+          paddingVertical: 10,
+          borderRadius: Radius.md,
+          borderWidth: 1,
+          borderColor: c.cardBorder,
+          opacity: pressed ? 0.6 : 1,
+        })}
+      >
+        <CheckCircle2 size={14} color={c.textSecondary} />
+        <Text style={{ color: c.textSecondary, fontSize: 13, fontWeight: "600" }}>{t("reachOut.button")}</Text>
+      </Pressable>
+    </Pressable>
   );
 }

@@ -504,5 +504,22 @@
       "saleToList": "Sale price to list price: {{pct}}%",
       "web": "The full look-back is on this client's profile at agentrunway.ca."
     }
+  },
+  "reachOut": {
+    "button": "Text, Call or Mark Contacted",
+    "reachOut": "Reach out",
+    "already": "Already in touch?",
+    "how": "How",
+    "when": "When",
+    "inPerson": "In person",
+    "today": "Today",
+    "yesterday": "Yesterday",
+    "otherDay": "Another day",
+    "day": "Day",
+    "mark": "Mark as Contacted",
+    "markHint": "Saved on their history, and this comes off your list. Nothing is sent.",
+    "consentNote": "This draft asks for their consent. Marking them contacted doesn't record a yes, so the request comes back until you record one on their profile.",
+    "marked": "Saved. {{name}} is marked as contacted.",
+    "future": "That day hasn't happened yet."
   }
 }
