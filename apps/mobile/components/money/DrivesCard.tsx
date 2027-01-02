@@ -111,7 +111,7 @@ export function DrivesCard() {
             <Text style={[Type.bodyBold, { color: c.text }]}>{t("drives.showingLogged")}</Text>
             <Text style={[Type.caption, { color: c.textSecondary }]} numberOfLines={2}>{s.showing}</Text>
             <Text style={[Type.caption, { color: c.textDim }]}>
-              {`${driveWhen(s.startedAt, s.endedAt, new Date(), locale)} · ${t("drives.km", { km: s.km.toLocaleString(locale) })}`}
+              {`${driveWhen(s.startedAt, s.endedAt, new Date(), locale, { today: t("drives.today"), yesterday: t("drives.yesterday") })} · ${t("drives.km", { km: s.km.toLocaleString(locale) })}`}
             </Text>
             <Pressable onPress={() => void notShowing(s.id)} accessibilityRole="button" hitSlop={8} style={{ alignSelf: "flex-start", paddingTop: 4 }}>
               <Text style={[Type.caption, { color: c.primary, fontWeight: "700" }]}>{t("drives.notShowing")}</Text>

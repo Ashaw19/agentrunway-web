@@ -182,9 +182,9 @@ describe("the list and the words", () => {
   it("says when", () => {
     const now = new Date(2027, 0, 5, 18);
     const at = (d: number, h: number, m: number) => new Date(2027, 0, d, h, m).toISOString();
-    expect(driveWhen(at(5, 13, 5), at(5, 13, 22), now, "en")).toMatch(/^Today, 1:05\sPM – 1:22\sPM$/);
-    expect(driveWhen(at(4, 9, 0), at(4, 9, 10), now, "en")).toMatch(/^Yesterday, /);
-    expect(driveWhen(at(2, 9, 0), at(2, 9, 10), now, "en")).toMatch(/^Saturday, Jan 2, /);
+    expect(driveWhen(at(5, 13, 5), at(5, 13, 22), now, "en", { today: "Today", yesterday: "Yesterday" })).toMatch(/^Today, 1:05\sPM – 1:22\sPM$/);
+    expect(driveWhen(at(4, 9, 0), at(4, 9, 10), now, "en", { today: "Today", yesterday: "Yesterday" })).toMatch(/^Yesterday, /);
+    expect(driveWhen(at(2, 9, 0), at(2, 9, 10), now, "en", { today: "Today", yesterday: "Yesterday" })).toMatch(/^Saturday, Jan 2, /);
   });
 });
 

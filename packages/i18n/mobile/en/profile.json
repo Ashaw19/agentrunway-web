@@ -560,6 +560,8 @@
       "listing": "Your listing: {{label}}",
       "potential": "Potential deal: {{label}}",
       "home": "Home of {{label}}"
-    }
+    },
+    "today": "Today",
+    "yesterday": "Yesterday"
   }
 }

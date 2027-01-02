@@ -112,7 +112,7 @@ function Question({ drive, waiting }: { drive: DriveRow; waiting: DriveRow[] }) 
     <View style={[{ backgroundColor: c.card, borderRadius: Radius.xxl, borderWidth: 1, borderColor: c.cardBorder, padding: Space.xl, gap: Space.lg }, shadows(mode).card]}>
       <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
         <View style={{ flex: 1, gap: 2 }}>
-          <Text style={[Type.caption, { color: c.textMuted }]}>{driveWhen(drive.startedAt, drive.endedAt, new Date(), locale)}</Text>
+          <Text style={[Type.caption, { color: c.textMuted }]}>{driveWhen(drive.startedAt, drive.endedAt, new Date(), locale, { today: t("drives.today"), yesterday: t("drives.yesterday") })}</Text>
           <Text style={[Type.hero, { color: c.text, fontVariant: ["tabular-nums"] }]}>{t("drives.km", { km: km(drive.km) })}</Text>
         </View>
         {waiting.length > 1 && (

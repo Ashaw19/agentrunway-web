@@ -530,6 +530,8 @@
       "listing": "Votre inscription : {{label}}",
       "potential": "Transaction potentielle : {{label}}",
       "home": "Domicile de {{label}}"
-    }
+    },
+    "today": "Aujourd'hui",
+    "yesterday": "Hier"
   }
 }
