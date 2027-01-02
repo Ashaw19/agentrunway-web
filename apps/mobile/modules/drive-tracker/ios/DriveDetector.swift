@@ -218,7 +218,8 @@ struct DriveDetector: Codable {
     if fix.time - drive.paced.time >= Self.paceSeconds { drive.paced = fix }
     // Parked and walking away from the car: not part of the drive.
     guard fix.time - drive.lastDriving <= Self.parkingSeconds else { return }
-    if step >= Self.stepMeters {
+    // Steps no bigger than the reading's own error are the dot wandering.
+    if step > max(Self.stepMeters, fix.accuracy) {
       drive.meters += step
       drive.last = fix
     }
