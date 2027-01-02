@@ -24,6 +24,7 @@ import {
   type MatchedClient,
   type WebsiteEvent,
 } from "@/lib/inbound/website-event";
+import { isSalesPitch } from "@/lib/inbound/sales-pitch";
 import { atlanticISODate } from "@agent-runway/core/lib/local-date";
 
 export const runtime = "nodejs";
@@ -153,10 +154,14 @@ export async function POST(req: Request) {
 
     const plan = planWebsiteEvent(event, match);
     let clientId = match?.id ?? null;
-    let outcome: "created" | "matched" | "no_client" | "ignored" = match ? "matched" : "no_client";
+    let outcome: "created" | "matched" | "no_client" | "ignored" | "sales_pitch" = match ? "matched" : "no_client";
 
     if (plan.skip) {
       outcome = plan.skip === "no_client" ? "no_client" : "ignored";
+    } else if (plan.create && await isSalesPitch(event, userId)) {
+      // Someone selling to the agent is not a lead: nobody is added, and the
+      // event is recorded so Settings can say how many were kept out.
+      outcome = "sales_pitch";
     } else {
       // ── Client ─────────────────────────────────────────────────────────
       if (plan.create) {
@@ -237,8 +242,8 @@ export async function POST(req: Request) {
     }
     await admin.from("inbound_keys").update({ last_used_at: new Date().toISOString() }).eq("id", keyRow.id);
 
-    console.log(`[inbound/website] ${event.event_id} ${source} → ${outcome}${plan.checklist ? " +checklist" : ""}`);
-    return json(200, { ok: true, outcome, checklist: Boolean(plan.checklist) });
+    console.log(`[inbound/website] ${event.event_id} ${source} → ${outcome}${plan.checklist && outcome !== "sales_pitch" ? " +checklist" : ""}`);
+    return json(200, { ok: true, outcome, checklist: outcome !== "sales_pitch" && Boolean(plan.checklist) });
   } catch (err) {
     console.error("[inbound/website] failed:", event.event_id, source, err instanceof Error ? err.message : err);
     return json(500, { error: "Couldn't save the event. Try again." });

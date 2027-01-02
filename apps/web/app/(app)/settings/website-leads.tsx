@@ -24,6 +24,7 @@ interface Status {
   lastUsedAt:   string | null;
   eventsLast7d: number;
   lastEventAt:  string | null;
+  pitchesLast30d: number;
 }
 
 function ago(iso: string | null): string {
@@ -95,7 +96,7 @@ export function WebsiteLeadsCard() {
         <CardDescription>
           Send sign-ups and messages from your own website straight into your CRM. New people arrive as
           clients tagged Website, what they did lands on their Activity tab, and the ones worth a call go
-          on your Checklist. If someone unsubscribes from all your website emails, Agent Runway stops
+          on your Checklist. A message from someone selling to you isn&apos;t added; it still reaches your email. If someone unsubscribes from all your website emails, Agent Runway stops
           drafting emails to them.
         </CardDescription>
       </CardHeader>
@@ -114,6 +115,11 @@ export function WebsiteLeadsCard() {
             <span className="text-muted-foreground">Not connected.</span>
           )}
         </p>
+        {status?.connected && status.pitchesLast30d > 0 && (
+          <p className="text-sm text-muted-foreground">
+            {status.pitchesLast30d} sales {status.pitchesLast30d === 1 ? "pitch" : "pitches"} kept out of your clients in the last 30 days.
+          </p>
+        )}
 
         {newKey && (
           <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2 dark:bg-amber-950/30">

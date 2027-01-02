@@ -20,6 +20,9 @@
  *   - Warm events also put "Contact <name>" on the Checklist, unless they
  *     already have an open item. Never for an open house visitor who already
  *     has an agent, and never for someone in the Hangar.
+ *   - A message that is clearly someone selling to the agent adds nobody
+ *     (sales-pitch.ts, 2027-01-02). The route asks before it creates a new
+ *     person; someone already on file is never checked.
  *   - Consent the site recorded (exact wording, time, IP) is kept per kind.
  *   - Unsubscribing from ALL site email sets clients.email_opt_out_at and,
  *     since 00183, sms_opt_out_at too (the text drafter had always read an
