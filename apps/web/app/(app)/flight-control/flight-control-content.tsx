@@ -38,6 +38,8 @@ import Link from "next/link";
 import type { OutreachQueueItem, OutreachOpportunityType, TopOpportunity, NewsletterQueue, ActivityType } from "@/lib/types/database";
 import { ACTIVITY_TYPE_LABELS, ACTIVITY_TYPE_ICONS } from "@/lib/types/database";
 import { logClientContact } from "@/lib/crm/log-contact";
+import { clearDraftsForReason } from "@agent-runway/core/lib/queued-drafts";
+import { CONSENT_LAPSING_TYPE } from "@agent-runway/core/lib/suggestion-dismissals";
 import {
   applyDismiss, dismissMenuFor, LATER_LABELS, MENU_HEADINGS, SKIP_LABEL, STOP_LABELS,
   type DismissPick,
@@ -1023,6 +1025,12 @@ export function FlightControlContent({
     }
     setDismissedIds((prev) => new Set([...prev, `${opp.client_id}:${opp.opportunity_type}`]));
     markMemoryStaleClient(opp.client_id);
+    // The message drafted for the same reason is out of date too. A consent
+    // request stays: a contact is not a yes (core queued-drafts).
+    if (res.activity && opp.opportunity_type !== CONSENT_LAPSING_TYPE) {
+      await clearDraftsForReason(createClient(), res.activity.user_id, opp);
+      setQueue((prev) => prev.filter((i) => !(i.client_id === opp.client_id && i.opportunity_type === opp.opportunity_type)));
+    }
     const held = !IGNORES_CONTACT_HOLD.has(opp.opportunity_type);
     toast.success(opp.opportunity_type === "personal_check_in"
       ? `Logged. ${opp.client_name} comes up again in three months.`

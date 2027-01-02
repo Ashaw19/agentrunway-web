@@ -66,9 +66,7 @@ import {
   getInitials,
   fmtCurrency,
 } from "@/lib/theme";
-import { loadClientConsent } from "@agent-runway/core/lib/consent-writes";
-import { contactConsent } from "@/lib/contact-consent";
-import { signedInUserId } from "@/lib/signed-in-user";
+import { withConsent } from "@/lib/consent-prompt";
 import { supabase } from "@/lib/supabase";
 import { useHideOnScroll } from "@/lib/hide-on-scroll";
 import { TaskFields } from "@/components/add/TaskSheet";
@@ -332,29 +330,8 @@ export default function ClientsScreen() {
    * once. Lapsed, unsubscribed or not readable: says so, and the choice stays
    * with the agent.
    */
-  const checkingConsent = useRef(false);
-  const withConsent = useCallback(async (client: Client, type: "text" | "email", open: () => void) => {
-    if (checkingConsent.current) return;
-    checkingConsent.current = true;
-    const found = await contactConsent(type === "text" ? "sms" : "email", async () => {
-      const userId = await signedInUserId();
-      return userId ? loadClientConsent(supabase, userId, client.id) : null;
-    });
-    checkingConsent.current = false;
-    if (found.kind === "ok") {
-      open();
-      return;
-    }
-    Alert.alert(
-      found.kind === "warn" ? t(`contact.consent.${found.state}`, { name: client.name }) : t("contact.consent.notChecked"),
-      found.kind === "warn" ? found.reason : t("contact.consent.notCheckedBody", { name: client.name }),
-      [
-        ...(client.phone ? [{ text: t("contact.consent.callInstead"), onPress: () => handleCall(client) }] : []),
-        { text: t(type === "text" ? "contact.consent.textAnyway" : "contact.consent.emailAnyway"), onPress: open },
-        { text: tCommon("nav.cancel"), style: "cancel" as const },
-      ],
-    );
-  }, [handleCall, t, tCommon]);
+  const askConsent = useCallback((client: Client, type: "text" | "email", open: () => void) =>
+    withConsent({ client, type, open, call: () => handleCall(client), t, tCommon }), [handleCall, t, tCommon]);
 
   const handleText = useCallback((client: Client) => {
     const url = telUrl(client.phone)?.replace(/^tel:/, "sms:");
@@ -362,8 +339,8 @@ export default function ClientsScreen() {
       Alert.alert(t("contact.noPhone"), t("contact.noPhoneBody"));
       return;
     }
-    void withConsent(client, "text", () => startContact(client, "text", url, client.phone ?? ""));
-  }, [startContact, withConsent, t]);
+    void askConsent(client, "text", () => startContact(client, "text", url, client.phone ?? ""));
+  }, [startContact, askConsent, t]);
 
   const handleEmail = useCallback((client: Client) => {
     const address = client.email?.trim();
@@ -371,8 +348,8 @@ export default function ClientsScreen() {
       Alert.alert(t("contact.noEmail"), t("contact.noEmailBody"));
       return;
     }
-    void withConsent(client, "email", () => startContact(client, "email", `mailto:${address}`, address));
-  }, [startContact, withConsent, t]);
+    void askConsent(client, "email", () => startContact(client, "email", `mailto:${address}`, address));
+  }, [startContact, askConsent, t]);
 
   const MAX_TEXTS = 10;
 

@@ -12,6 +12,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest } from "@/lib/api-helpers";
+import { skipQueuedDraft, type QueuedDraft } from "@agent-runway/core/lib/queued-drafts";
 
 interface PatchBody {
   status?:              "draft" | "ready" | "sent" | "skipped";
@@ -75,7 +76,7 @@ export async function PATCH(
       updateQuery = updateQuery.eq("updated_at", body.expected_updated_at);
     }
     const { data, error } = await updateQuery
-      .select("updated_at")
+      .select("updated_at, id, client_id, opportunity_type, trigger_date")
       .maybeSingle();
 
     if (error) {
@@ -106,6 +107,12 @@ export async function PATCH(
         }
       }
       return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+
+    // A skipped draft also skips its occasion, or the next scan drafts it again.
+    if (body.status === "skipped") {
+      const skip = await skipQueuedDraft(supabase, userId, data as QueuedDraft);
+      if (!skip.ok) console.error("[outreach-queue] skip not kept for the next scan:", skip.message);
     }
 
     return NextResponse.json({ ok: true, updated_at: data.updated_at });

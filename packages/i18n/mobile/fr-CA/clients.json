@@ -504,5 +504,22 @@
       "saleToList": "Prix de vente par rapport au prix demandé : {{pct}} %",
       "web": "Le bilan complet est sur le profil de ce client à agentrunway.ca."
     }
+  },
+  "reachOut": {
+    "button": "Texter, appeler ou noter le contact",
+    "reachOut": "Communiquer",
+    "already": "Déjà en contact?",
+    "how": "Comment",
+    "when": "Quand",
+    "inPerson": "En personne",
+    "today": "Aujourd'hui",
+    "yesterday": "Hier",
+    "otherDay": "Un autre jour",
+    "day": "Jour",
+    "mark": "Noter comme contacté",
+    "markHint": "Enregistré dans son historique, et retiré de votre liste. Rien n'est envoyé.",
+    "consentNote": "Ce brouillon demande son consentement. Noter le contact n'enregistre pas un oui : la demande revient tant que vous n'en enregistrez pas un dans son profil.",
+    "marked": "Enregistré. Contact noté pour {{name}}.",
+    "future": "Ce jour n'est pas encore arrivé."
   }
 }

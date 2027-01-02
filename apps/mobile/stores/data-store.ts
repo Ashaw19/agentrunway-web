@@ -33,6 +33,7 @@ import {
   reopenItem,
 } from "@agent-runway/core/lib/checklist-actions";
 import type { ChecklistContactMethod } from "@agent-runway/core/lib/checklist";
+import { contactedInsteadOfDraft, skipQueuedDraft, type ContactedHow } from "@agent-runway/core/lib/queued-drafts";
 import { markMemoryStale } from "@agent-runway/core/lib/client-memory-stale";
 import type { OpportunityLossReason } from "@agent-runway/core/lib/opportunity-loss-reasons";
 import { activityRow, clientRow, contactTaskRow, pipelineDealRow, transactionRow } from "@agent-runway/core/lib/write-rows";
@@ -529,6 +530,8 @@ interface DataStore {
   ) => Promise<boolean>;
   updateOutreachDraft: (id: string, subject: string, body: string) => Promise<boolean>;
   skipOutreach: (id: string) => Promise<boolean>;
+  /** They were reached another way: logs it on that day and takes the draft off the list. */
+  markContactedInstead: (item: OutreachItem, contact: { how: ContactedHow; day: string; about: string }) => Promise<boolean>;
   /**
    * Text queue: Flight Crew drafts one short text per client (1–10) on the
    * server, then the queue is refetched. Returns each client's outcome, or
@@ -1131,13 +1134,20 @@ export const useDataStore = create<DataStore>((set, get) => {
    * their row and activity list are re-read (the trigger moves
    * last_contact_at; their stage never changes, 00189).
    */
-  const afterClientContact = async (clientId: string) => {
-    noteActivity(new Date().toISOString());
+  const afterClientContact = async (clientId: string, when = new Date().toISOString()) => {
+    noteActivity(when);
     const { userId, offline } = await whoIsWriting();
     if (!userId || offline) return;
     void markMemoryStale(supabase, userId, clientId);
     set({ _clientActivitiesFetchedAt: { ...get()._clientActivitiesFetchedAt, [clientId]: 0 } });
     await rereadClient(clientId, userId);
+  };
+
+  /** A draft that was sent, skipped or no longer needed leaves the phone's list. */
+  const dropFromOutreach = (id: string) => {
+    const queue = get().outreachQueue.filter((i) => i.id !== id);
+    set({ outreachQueue: queue, outreachReadyCount: queue.filter((i) => i.status === "ready").length });
+    saveCache(get());
   };
 
   /** One client's row, read again (the trigger moved last_contact_at, or it was archived). */
@@ -1212,6 +1222,8 @@ export const useDataStore = create<DataStore>((set, get) => {
   // follow here at once, so a new lead's card leaves once they're reached.
   onNextUpClientChange((clientId, change) => {
     const run = change === "contacted" ? afterClientContact(clientId) : get().refreshClient(clientId);
+    // The same contact may have taken a draft off Flight Control.
+    if (change === "contacted" && get().outreachQueue.some((i) => i.client_id === clientId)) void get().fetchOutreach();
     void run.catch((err) => console.warn("refresh after Next up failed:", err));
   });
 
@@ -2362,24 +2374,33 @@ export const useDataStore = create<DataStore>((set, get) => {
       const user = await userForWrite();
       if (!user) return false;
 
-      const { error } = await supabase
-        .from("outreach_queue")
-        .update({ status: "skipped" })
-        .eq("id", id)
-        .eq("user_id", user.id);
-
-      if (error) {
-        console.error("skipOutreach error:", error);
+      const item = get().outreachQueue.find((i) => i.id === id);
+      if (!item) return true;
+      const out = await skipQueuedDraft(supabase, user.id, item);
+      if (!out.ok) {
+        console.error("skipOutreach error:", out.message);
+        useToastStore.getState().show(out.offline ? tCommon("saves.offline") : "Couldn't skip it. Try again.", "error");
         return false;
       }
+      dropFromOutreach(id);
+      return true;
+    },
 
-      // Remove from local queue
-      const queue = get().outreachQueue.filter((item) => item.id !== id);
-      set({
-        outreachQueue: queue,
-        outreachReadyCount: queue.filter((i) => i.status === "ready").length,
-      });
-      saveCache(get());
+    markContactedInstead: async (item, contact) => {
+      const user = await userForWrite();
+      if (!user) return false;
+      const out = await contactedInsteadOfDraft(supabase, user.id, item, {
+        ...contact, clientName: item.clients?.name ?? "",
+      }, localISODate());
+      if (!out.ok) {
+        console.error("markContactedInstead error:", out.message);
+        useToastStore.getState().show(out.offline ? tCommon("saves.offline") : out.message, "error");
+        return false;
+      }
+      dropFromOutreach(item.id);
+      // Not awaited: it's saved, and the list is already right.
+      void afterClientContact(item.client_id, contact.day === localISODate() ? undefined : `${contact.day}T12:00:00.000Z`)
+        .catch((err) => console.warn("refresh after a contact failed:", err));
       return true;
     },
 

@@ -60,6 +60,7 @@ import {
   writeSuggestionSkip,
   type WriteOutcome,
 } from "@agent-runway/core/lib/record-writers";
+import { clearDraftsForReason } from "@agent-runway/core/lib/queued-drafts";
 
 export interface PendingCall {
   clientId: string;
@@ -625,8 +626,15 @@ export const useNextUpStore = create<NextUpStore>((set, get) => {
     },
 
     logTalkedTo: async (clientId, name, type) => {
+      const payload = get().payload;
+      const reason = [...(payload?.handful ?? []), ...(payload?.check_ins ?? [])].find((h) => h.client_id === clientId)?.opportunity_type;
       const logged = await attempt(
-        (userId) => writeContactActivity(supabase, userId, { clientId, clientName: name, type, description: "" }, localISODate()),
+        async (userId) => {
+          const out = await writeContactActivity(supabase, userId, { clientId, clientName: name, type, description: "" }, localISODate());
+          // The email drafted for the same reason is out of date: off Flight Control too.
+          if (out.ok && reason) await clearDraftsForReason(supabase, userId, { client_id: clientId, opportunity_type: reason });
+          return out;
+        },
         () => tHome("nextUpToast.couldntSave", { name: name.trim() || tHome("nextUpToast.thisClient") }),
       );
       if (!logged) return false;

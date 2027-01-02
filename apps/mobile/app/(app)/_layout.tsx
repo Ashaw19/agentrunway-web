@@ -49,6 +49,10 @@ export default function AppLayout() {
     <Stack
       screenOptions={{
         headerShown: true,
+        // The clock and battery. Each screen decides these on iOS; left out,
+        // it follows the build's fixed dark setting, which put a white clock
+        // on the light theme's pale background.
+        statusBarStyle: c.statusBarStyle,
         headerStyle: { backgroundColor: c.bg },
         headerTintColor: c.primary,
         headerTitleStyle: { color: c.text, fontWeight: "700", fontSize: 17 },

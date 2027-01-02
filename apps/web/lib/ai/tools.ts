@@ -157,6 +157,7 @@ import {
   SIMPLIFIED_LOGBOOK_RULE,
 } from "@agent-runway/core/tax-copy";
 import { loadVehicleLogbook } from "@/lib/vehicle-logbook/load";
+import { contactedInsteadOfDraft, skipQueuedDraft, type QueuedDraft } from "@agent-runway/core/lib/queued-drafts";
 import { hasClosedDeal } from "@/lib/crm/contactable-records";
 import {
   writeClient,
@@ -2331,20 +2332,38 @@ export function createAgentTools(supabase: SupabaseClient, userId: string): Tool
 
     // ── SKIP OUTREACH ITEM ───────────────────────────────────────────────────
     skipOutreachItem: tool({
-      description: "Skip/dismiss a pending outreach item (e.g., 'I already talked to Dave, skip that follow-up'). Always searchOutreachQueue first to find the ID.",
+      description: "Take a pending outreach draft off Flight Control. Always searchOutreachQueue first to find the ID. If the agent already reached the person another way (e.g., 'I texted Dave on his birthday', 'I already called her about that'), pass contactedBy, and contactedOn when it wasn't today: that logs the contact on their history too, so don't also call logContactActivity. Leave contactedBy out to just skip the draft.",
       inputSchema: z.object({
         outreachId: z.string().uuid().describe("The outreach item UUID from searchOutreachQueue"),
         outreachDescription: z.string().describe("Brief description for confirmation"),
+        contactedBy: z.enum(["text", "call", "meeting", "email"]).optional().describe("How the agent already reached them; meeting is in person. Only when the agent said so."),
+        contactedOn: z.string().optional().describe("The day they were reached, YYYY-MM-DD. Defaults to today."),
       }),
-      execute: async ({ outreachId, outreachDescription }) => {
+      execute: async ({ outreachId, outreachDescription, contactedBy, contactedOn }) => {
         try {
-          const { error } = await supabase
+          const { data: draft, error } = await supabase
             .from("outreach_queue")
-            .update({ status: "skipped", updated_at: new Date().toISOString() })
+            .select("id, client_id, opportunity_type, trigger_date, clients(name)")
             .eq("id", outreachId)
-            .eq("user_id", userId);
+            .eq("user_id", userId)
+            .maybeSingle();
+          if (error) return `Failed to read the outreach item: ${error.message}`;
+          if (!draft) return "That outreach item wasn't found. Search the outreach queue again.";
 
-          if (error) return `Failed to skip outreach: ${error.message}`;
+          if (contactedBy) {
+            const today = atlanticISODate();
+            const { clients } = draft as unknown as { clients: { name: string } | null };
+            const out = await contactedInsteadOfDraft(supabase, userId, draft as unknown as QueuedDraft, {
+              how: contactedBy,
+              day: contactedOn ?? today,
+              clientName: clients?.name ?? "",
+              about: outreachDescription,
+            }, today);
+            return out.ok ? `✓ ${out.message} ${outreachDescription} is off Flight Control.` : out.message;
+          }
+
+          const out = await skipQueuedDraft(supabase, userId, draft as unknown as QueuedDraft);
+          if (!out.ok) return `Failed to skip outreach: ${out.message}`;
 
           return `✓ Outreach skipped — ${outreachDescription}. It won't appear in your queue anymore.`;
         } catch {
