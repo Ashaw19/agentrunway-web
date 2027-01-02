@@ -4,7 +4,6 @@
 // so everything up to the saved answer happens here. lib/drives.ts sends it on.
 // Everything here runs on the main queue.
 import CoreLocation
-import ExpoNotifications
 import MapKit
 import UIKit
 import UserNotifications
@@ -26,6 +25,7 @@ final class DriveRecorder: NSObject, CLLocationManagerDelegate {
   private var wantsAlways = false
   private var working = false
   private var workAgain = false
+  private var placesTask = UIBackgroundTaskIdentifier.invalid
 
   // MARK: - Starting
 
@@ -228,7 +228,9 @@ final class DriveRecorder: NSObject, CLLocationManagerDelegate {
       return
     }
     working = true
-    let task = UIApplication.shared.beginBackgroundTask(withName: "drive-places")
+    letGo()
+    // iOS may call time before the lookups end: let go, or it closes the app.
+    placesTask = UIApplication.shared.beginBackgroundTask(withName: "drive-places") { [weak self] in self?.letGo() }
     Task { @MainActor in
       repeat {
         workAgain = false
@@ -237,8 +239,14 @@ final class DriveRecorder: NSObject, CLLocationManagerDelegate {
       } while workAgain
       working = false
       changed()
-      UIApplication.shared.endBackgroundTask(task)
+      letGo()
     }
+  }
+
+  private func letGo() {
+    guard placesTask != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(placesTask)
+    placesTask = .invalid
   }
 
   @MainActor private func lookUp() async {
