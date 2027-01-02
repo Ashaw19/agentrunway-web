@@ -7,6 +7,7 @@
     "./engines/*": "./engines/*.ts",
     "./lib/opportunity-loss-reasons": "./lib/opportunity-loss-reasons.ts",
     "./lib/local-date": "./lib/local-date.ts",
+    "./lib/drive-writers": "./lib/drive-writers.ts",
     "./lib/listing-go-live": "./lib/listing-go-live.ts",
     "./lib/morning-briefing": "./lib/morning-briefing.ts",
     "./lib/people-groups": "./lib/people-groups.ts",

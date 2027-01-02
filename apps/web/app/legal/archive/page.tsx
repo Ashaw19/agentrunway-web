@@ -36,7 +36,8 @@ const VERSION_HISTORY: Record<keyof typeof POLICY_VERSIONS, ArchivedVersion[]> =
     { version: "2026-04-16",         status: "archived", notes: "Sole proprietorship → Agent Runway Inc. transition." },
   ],
   privacy: [
-    { version: POLICY_VERSIONS.privacy, status: "current", notes: "Cox & Palmer track-changes; OPC abbreviation; Bill C-27 paragraph removed; financial-data-sharing reworded; CREA section reserved." },
+    { version: POLICY_VERSIONS.privacy, status: "current", notes: "Drive tracking in the iPhone app added to the information collected (only when turned on)." },
+    { version: "2026-04-25",            status: "archived", notes: "Cox & Palmer track-changes; OPC abbreviation; Bill C-27 paragraph removed; financial-data-sharing reworded; CREA section reserved." },
     { version: "2026-04-16",            status: "archived", notes: "Sole proprietorship → Agent Runway Inc. transition." },
   ],
   acceptable_use: [

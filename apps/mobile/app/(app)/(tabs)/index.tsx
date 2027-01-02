@@ -67,6 +67,8 @@ import { sendQueuedText } from "@/lib/send-queued-text";
 import { queuedTextDeps } from "@/lib/queued-text-deps";
 import { WelcomeHeader } from "@/components/next-up/WelcomeHeader";
 import { NextUpStack } from "@/components/next-up/NextUpStack";
+import { DriveQuestion } from "@/components/drives/DriveQuestion";
+import { useDrivesStore } from "@/stores/drives-store";
 import { AlsoWaitingList } from "@/components/next-up/AlsoWaitingList";
 import { AllClearCard } from "@/components/next-up/AllClearCard";
 import { LaterSheet } from "@/components/next-up/LaterSheet";
@@ -240,16 +242,21 @@ export default function DashboardScreen() {
     setRefreshing(false);
   };
 
+  // With drive tracking on, the phone asks about each drive itself.
+  const driveWaiting = useDrivesStore((d) => d.rows.some((r) => !r.showing));
+  const drivesTracked = useDrivesStore((d) => d.status?.enabled === true && d.status.access === "always");
+
   // Next up, rebuilt from the stores on every change and every clock tick.
   const { clock, view } = useMemo(() => {
     const clock = nextUpClock(now);
     const view = buildNextUp(nextUpInput({
-      clients, tasks, pipeline, clientRecords, receipts, outreachQueue, schedule, tripsLoggedToday,
+      clients, tasks, pipeline, clientRecords, receipts, outreachQueue, schedule,
+      tripsLoggedToday: drivesTracked ? Math.max(1, tripsLoggedToday) : tripsLoggedToday,
       briefingCount: briefingItemCount(dailyBriefing, morningList, clock.today),
       payload, localSnoozes, voiceNoteDoneOn, handfulShown,
     }, clock, now));
     return { clock, view };
-  }, [now, clients, tasks, pipeline, clientRecords, receipts, outreachQueue, schedule, tripsLoggedToday,
+  }, [now, clients, tasks, pipeline, clientRecords, receipts, outreachQueue, schedule, tripsLoggedToday, drivesTracked,
       dailyBriefing, morningList, payload, localSnoozes, voiceNoteDoneOn, handfulShown]);
 
   // The handful row's tap lasts until the band changes: then let it go.
@@ -544,6 +551,8 @@ export default function DashboardScreen() {
 
       <ScrollView
         ref={scrollRef}
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: Space.xl, paddingBottom: addButtonClearance(0) }}
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={c.primary} />}
@@ -587,6 +596,13 @@ export default function DashboardScreen() {
               {tCommon("saves.refusedLine", { count: refusedSaves.length })}
             </Text>
           </Pressable>
+        )}
+
+        {/* ── A drive to answer, while it's fresh ── */}
+        {driveWaiting && (
+          <View style={{ marginBottom: Space.xl }}>
+            <DriveQuestion />
+          </View>
         )}
 
         {/* ── 3. Next up, or (with nothing on it) all clear and what's next, in its place ── */}

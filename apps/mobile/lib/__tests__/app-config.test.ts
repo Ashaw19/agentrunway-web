@@ -17,6 +17,13 @@ describe("app.json", () => {
     expect(audio?.[1].enableBackgroundRecording).toBe(false);
   });
 
+  it("asks for location with a plain reason, for drives with the app closed", () => {
+    const info = app.expo.ios.infoPlist as Record<string, unknown>;
+    expect(info.NSLocationWhenInUseUsageDescription).toMatch(/mileage log/);
+    expect(info.NSLocationAlwaysAndWhenInUseUsageDescription).toMatch(/Your route isn't kept/);
+    expect(info.UIBackgroundModes).toEqual(["location", "remote-notification"]);
+  });
+
   it("keeps the iOS 27 scene plugin last", () => {
     expect(plugins[plugins.length - 1]).toBe("./plugins/with-ios-scene-lifecycle");
   });

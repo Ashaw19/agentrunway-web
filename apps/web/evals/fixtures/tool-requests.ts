@@ -42,6 +42,7 @@ export const TOOL_REQUESTS: ToolRequestCase[] = [
 
   // ── Navigator: money, expenses, mileage, tax settings ─────────────────────
   { persona: "navigator", request: "spent $62.40 at Esso on gas today", first: ["logExpense"] },
+  { persona: "navigator", request: "are there any drives my phone is still asking me about?", first: ["getWaitingDrives"] },
   { persona: "navigator", request: "drove 48 km to a showing in Quispamsis yesterday", first: ["logMileage"] },
   { persona: "navigator", request: "I pay $29 a month for Canva", first: ["createRecurringExpense", "searchRecurringExpenses"] },
   { persona: "navigator", request: "Canva stopped at the end of September", first: ["searchRecurringExpenses", "updateRecurringExpense"] },

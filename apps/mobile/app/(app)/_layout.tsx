@@ -5,6 +5,7 @@ import { Stack } from "expo-router";
 import { notificationUrl, registerForPushNotifications } from "@/lib/notifications";
 import { useColors } from "@/lib/theme";
 import { useT } from "@/lib/useT";
+import { useDriveSync } from "@/hooks/useDriveSync";
 
 /** A link straight to a pushed screen still has the tabs under it, so Back works. */
 export const unstable_settings = { initialRouteName: "(tabs)" };
@@ -24,6 +25,8 @@ function usePush() {
   useEffect(() => {
     registerForPushNotifications().catch(() => undefined);
     const open = (response: Notifications.NotificationResponse | null) => {
+      // A button on a drive's notification answers it without opening a screen.
+      if (response && response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
       const id = response?.notification.request.identifier ?? null;
       const url = notificationUrl(response);
       if (!url || !id || handled.current === id) return;
@@ -38,6 +41,7 @@ function usePush() {
 
 export default function AppLayout() {
   usePush();
+  useDriveSync();
   const c = useColors();
   const { t } = useT("profile");
   const { t: tClients } = useT("clients");

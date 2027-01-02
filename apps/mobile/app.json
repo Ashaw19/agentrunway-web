@@ -12,7 +12,10 @@
       "bundleIdentifier": "com.agentrunway.app",
       "infoPlist": {
         "NSCameraUsageDescription": "Agent Runway needs camera access to scan receipts for expense tracking.",
-        "NSPhotoLibraryUsageDescription": "Agent Runway needs photo library access to upload receipt images."
+        "NSPhotoLibraryUsageDescription": "Agent Runway needs photo library access to upload receipt images.",
+        "NSLocationWhenInUseUsageDescription": "Agent Runway uses your location to notice when you drive and measure the km for your mileage log. Your route isn't kept.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "With Always, Agent Runway notices a drive and measures its km without being open, then asks if it was business or personal. Your route isn't kept.",
+        "UIBackgroundModes": ["location", "remote-notification"]
       },
       "config": {
         "usesNonExemptEncryption": false

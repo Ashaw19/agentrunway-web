@@ -41,6 +41,7 @@ import { createReplyDraft, findDraftInConversation } from "@/lib/microsoft/mail-
 import { runDraftsAndAlerts } from "@/lib/mail/drafts-alerts";
 import { apnsKeyFromEnv } from "@/lib/push/apns";
 import { fileMissingReceipts } from "@/lib/mail/receipt-catchup";
+import { syncBookedShowings } from "@/lib/mail/booked-showings";
 import { draftsAlertsAllFailed, draftsAlertsNote } from "@/lib/mail/drafts-alerts-note";
 import { mailSyncOutcome, runMailSync, supabaseMailSyncDb, type MailSyncConnection } from "@/lib/mail/sync";
 
@@ -139,6 +140,16 @@ export async function POST(req: NextRequest) {
       receiptsNote = ", receipt filing failed";
     }
 
+    // Before the alerts: a confirmation's push carries its showing to the phone.
+    let showingsNote = "";
+    try {
+      const showings = await syncBookedShowings(db);
+      if (showings) showingsNote = `, ${showings} booked showings on file`;
+    } catch (err) {
+      console.error("[mail-sync] booked showings failed:", err instanceof Error ? err.message : "unknown");
+      showingsNote = ", booked showings failed";
+    }
+
     let alertsNote = "";
     try {
       const alerts = await sendConditionAlerts(
@@ -182,6 +193,7 @@ export async function POST(req: NextRequest) {
       `${result.capped ? `, ${result.capped} at daily cap` : ""}` +
       docsNote +
       receiptsNote +
+      showingsNote +
       alertsNote +
       draftsNote;
     const outcome = docsAllFailed || draftsAllFailed ? "error" : mailSyncOutcome(result);

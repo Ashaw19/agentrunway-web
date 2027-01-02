@@ -18,7 +18,7 @@ export type PolicyType =
 
 export const POLICY_VERSIONS: Record<PolicyType, string> = {
   terms:          "2026-04-25",
-  privacy:        "2026-04-25",
+  privacy:        "2027-01-02",
   acceptable_use: "2026-04-25",
   cookie:         "2026-04-25",
 };

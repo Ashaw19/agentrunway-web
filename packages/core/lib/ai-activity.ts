@@ -208,6 +208,11 @@ export const UNDO_TABLES: ReadonlySet<string> = new Set([
   "flight_plan_steps",
   "listing_appointments",
   "mileage_logs",
+  // A drive the phone noticed (00225): one row per drive, own-row RLS, no
+  // trigger but updated_at, and no table points at it. Answering "business"
+  // also inserts the mileage_logs row with the same id in the same tool call,
+  // so one undo puts both back.
+  "detected_drives",
   "newsletter_queue",
   // Offers, showings of the agent's listing and its price changes (00220):
   // one row per record, own-row RLS, no trigger but updated_at on the same
@@ -575,6 +580,7 @@ const TABLE_LABELS: Readonly<Record<string, [singular: string, plural: string]>>
   flight_plan_steps: ["Flight Plan step", "Flight Plan steps"],
   listing_appointments: ["listing appointment", "listing appointments"],
   mileage_logs: ["mileage entry", "mileage entries"],
+  detected_drives: ["drive", "drives"],
   newsletter_queue: ["newsletter draft", "newsletter drafts"],
   outreach_queue: ["outreach draft", "outreach drafts"],
   pipeline_deals: ["potential deal", "potential deals"],
@@ -640,6 +646,7 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
   updateRecurringExpense: "Changed a recurring expense",
   deleteRecurringExpense: "Deleted a recurring expense",
   logMileage: "Logged mileage",
+  answerDrive: "Answered a drive",
   updateMileage: "Changed a mileage entry",
   deleteMileage: "Deleted a mileage entry",
   recordTransaction: "Recorded a deal",
